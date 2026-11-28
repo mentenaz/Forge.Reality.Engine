@@ -1,0 +1,112 @@
+{
+  "positions": {
+    "waitForApi": [
+      645.0,
+      -86.0
+    ],
+    "until/pollStatus": [
+      20.0,
+      20.0
+    ],
+    "until/checkDone": [
+      20.0,
+      280.0
+    ],
+    "ifVip/then/applyDiscount": [
+      20.0,
+      20.0
+    ],
+    "foreach/tryCharge/catch/notifyChargeFailure": [
+      20.0,
+      150.0
+    ],
+    "fetchCustomer": [
+      239.0,
+      210.0
+    ],
+    "ifVip/then/logVip": [
+      20.0,
+      280.0
+    ],
+    "fetchOrder": [
+      899.0,
+      212.0
+    ],
+    "ifVip/else/standardPricing": [
+      20.0,
+      20.0
+    ],
+    "setRegion": [
+      -78.0,
+      -50.0
+    ],
+    "ifVip/else/logStandard": [
+      20.0,
+      280.0
+    ],
+    "until/backoff": [
+      20.0,
+      150.0
+    ],
+    "ifVip/else/notify2": [
+      220.0,
+      160.0
+    ],
+    "logFinal": [
+      393.75,
+      2525.0
+    ],
+    "foreach/tryCharge/catch/logChargeFailure": [
+      20.0,
+      20.0
+    ],
+    "ifVip/else/applyTax": [
+      20.0,
+      150.0
+    ],
+    "notifyDone": [
+      -21.25,
+      2566.25
+    ],
+    "foreach/tryCharge": [
+      20.0,
+      150.0
+    ],
+    "until/log1": [
+      220.0,
+      160.0
+    ],
+    "ifVip/then/notifyVip": [
+      20.0,
+      150.0
+    ],
+    "foreach/tryCharge/try/chargeItem": [
+      20.0,
+      20.0
+    ],
+    "validate": [
+      203.0,
+      413.0
+    ],
+    "handleError": [
+      1027.0,
+      630.0
+    ],
+    "foreach/normalize": [
+      20.0,
+      20.0
+    ],
+    "until": [
+      48.75,
+      1292.5
+    ],
+    "foreach": [
+      -166.25,
+      599.75
+    ],
+    "ifVip": [
+      -113.75,
+      1831.25
+    ]
+  }
+}

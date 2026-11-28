@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/forge_reality_engine",
+    "crates/forge_reality_renderer_wgpu",
+    "examples/gpui_demo",
+]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+
+[workspace.dependencies]
+forge_reality_engine = { package = "forge-reality-engine", path = "crates/forge_reality_engine" }
+gpui = { git = "https://github.com/mentenaz/mentenaz.Forge.Super.git", rev = "0527843a58eeeabb0b4ff6903b892f00588f7897", default-features = false }
+gpui_platform = { git = "https://github.com/mentenaz/mentenaz.Forge.Super.git", rev = "0527843a58eeeabb0b4ff6903b892f00588f7897" }

@@ -1,0 +1,30 @@
+[package]
+name = "forge-reality-engine-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "forge-reality-engine-demo"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+forge_reality_engine.workspace = true
+forge_reality_renderer_wgpu = { package = "forge-reality-renderer-wgpu", path = "../../crates/forge_reality_renderer_wgpu" }
+gpui.workspace = true
+gpui_platform.workspace = true
+image = { version = "0.25.10", default-features = false }
+serde_json = "1"
+
+[[bin]]
+name = "forge-reality-wgpu-gpui"
+path = "src/wgpu_host.rs"
+
+[[bin]]
+name = "forge-reality-schema-viewer"
+path = "src/schema_viewer.rs"
+
+[[bin]]
+name = "forge-reality-workflow-viewer"
+path = "src/workflow_viewer.rs"

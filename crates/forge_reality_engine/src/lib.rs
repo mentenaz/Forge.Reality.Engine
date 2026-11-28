@@ -1,0 +1,844 @@
+use std::collections::BTreeSet;
+use std::f32::consts::PI;
+
+mod minimap;
+mod obj;
+mod schema;
+mod screen_index;
+mod stress_scene;
+mod workflow;
+mod workflow_actions;
+
+pub use minimap::Minimap;
+pub use obj::{ObjParseError, parse_obj};
+pub use schema::{
+    Column, ColumnLink, Relation, Schema, SchemaError, SchemaMatch, SchemaNode, SchemaScene, Table,
+    parse_schema,
+};
+pub use screen_index::{ScreenIndex, box_screen_bounds};
+pub use stress_scene::{StressSceneError, StressSceneObject, build_stress_scene};
+pub use workflow::{
+    ContainerKind, LaneKind, NodeKind, Outcome, Placement, SearchMatch, Workflow, WorkflowEdge,
+    WorkflowError, WorkflowLayout, WorkflowNode, WorkflowScene, parse_workflow,
+    parse_workflow_layout,
+};
+pub use workflow_actions::{
+    MenuEntry, NodeAction, ViewerEvent, companion_component, http_body_companion_path, node_menu,
+    preview_lines, script_companion_location,
+};
+
+const MIN_ZOOM: f32 = 0.1;
+const MAX_ZOOM: f32 = 4.0;
+const CAMERA_DISTANCE: f32 = 4.5;
+const FACE_VISIBILITY_EPSILON: f32 = 0.00001;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub zoom: f32,
+    /// World-space point the camera looks at and orbits around.
+    pub target: [f32; 3],
+}
+
+impl Camera {
+    pub fn front() -> Self {
+        Self {
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            zoom: 1.0,
+            target: [0.0; 3],
+        }
+    }
+
+    /// Looks straight down on the scene (the +Y faces are visible).
+    pub fn top() -> Self {
+        Self {
+            pitch: 1.55,
+            ..Self::front()
+        }
+    }
+
+    /// Looks down on the scene from a corner (the +Y faces are visible).
+    pub fn isometric() -> Self {
+        Self {
+            yaw: PI / 4.0,
+            pitch: 0.55,
+            ..Self::front()
+        }
+    }
+
+    pub fn orbit(&mut self, horizontal_delta: f32, vertical_delta: f32) {
+        self.yaw = (self.yaw + horizontal_delta).rem_euclid(2.0 * PI);
+        self.pitch = (self.pitch + vertical_delta).clamp(-1.55, 1.55);
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
+        if factor.is_finite() && factor > 0.0 {
+            self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        }
+    }
+
+    /// Moves the target in the view plane by a screen-space pixel delta, so
+    /// the scene follows the pointer. Non-finite or degenerate input is
+    /// ignored.
+    pub fn pan_pixels(&mut self, delta_x: f32, delta_y: f32, width: f32, height: f32) {
+        let pixels_per_unit = width.min(height) * 0.34 * self.zoom;
+        if !(delta_x.is_finite() && delta_y.is_finite() && pixels_per_unit > 0.0) {
+            return;
+        }
+        let world =
+            self.unrotate_point([-delta_x / pixels_per_unit, delta_y / pixels_per_unit, 0.0]);
+        for (coordinate, offset) in self.target.iter_mut().zip(world) {
+            *coordinate += offset;
+        }
+    }
+
+    /// Intersects the view ray through a screen pixel with the horizontal
+    /// plane `y = plane_y`. Returns `None` when the ray is parallel to the
+    /// plane, points away from it, or the input is invalid.
+    pub fn unproject_to_plane(
+        &self,
+        screen: [f32; 2],
+        width: f32,
+        height: f32,
+        plane_y: f32,
+    ) -> Option<[f32; 3]> {
+        let scale = width.min(height) * 0.34 * self.zoom;
+        if !(screen.iter().all(|value| value.is_finite()) && plane_y.is_finite() && scale > 0.0) {
+            return None;
+        }
+        // A view-space point on the ray is `u * (kx, ky, -1) + (0, 0, D)`.
+        let kx = (screen[0] - width / 2.0) / (scale * CAMERA_DISTANCE);
+        let ky = (height / 2.0 - screen[1]) / (scale * CAMERA_DISTANCE);
+        let direction = self.unrotate_point([kx, ky, -1.0]);
+        let base = self.unrotate_point([0.0, 0.0, CAMERA_DISTANCE]);
+        if direction[1].abs() < 1.0e-5 {
+            return None;
+        }
+        let u = (plane_y - self.target[1] - base[1]) / direction[1];
+        if !(u.is_finite() && u > 0.0) {
+            return None;
+        }
+        Some([
+            self.target[0] + base[0] + u * direction[0],
+            plane_y,
+            self.target[2] + base[2] + u * direction[2],
+        ])
+    }
+
+    /// Centres the camera on the bounding box of `points` and sets the zoom
+    /// so they all fit in the viewport, leaving `margin` (0..1) of it free.
+    /// Does nothing for empty or non-finite input or a degenerate viewport.
+    pub fn fit_to_points(&mut self, points: &[[f32; 3]], width: f32, height: f32, margin: f32) {
+        if points.is_empty()
+            || !(width > 0.0 && height > 0.0 && margin.is_finite())
+            || points.iter().flatten().any(|value| !value.is_finite())
+        {
+            return;
+        }
+        let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for point in points {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(point[axis]);
+                max[axis] = max[axis].max(point[axis]);
+            }
+        }
+        self.target = [
+            (min[0] + max[0]) / 2.0,
+            (min[1] + max[1]) / 2.0,
+            (min[2] + max[2]) / 2.0,
+        ];
+        let (mut max_dx, mut max_dy) = (0.0_f32, 0.0_f32);
+        for point in points {
+            let [x, y] = self.project_point(*point, width, height);
+            max_dx = max_dx.max((x - width / 2.0).abs());
+            max_dy = max_dy.max((y - height / 2.0).abs());
+        }
+        let usable = (1.0 - margin.clamp(0.0, 0.9)).max(0.1);
+        let mut factor = f32::MAX;
+        if max_dx > 1.0e-3 {
+            factor = factor.min(width / 2.0 * usable / max_dx);
+        }
+        if max_dy > 1.0e-3 {
+            factor = factor.min(height / 2.0 * usable / max_dy);
+        }
+        if factor < f32::MAX {
+            self.zoom_by(factor);
+        }
+    }
+
+    /// Moves the target a fraction `factor` (0..=1) of the way toward `goal`.
+    /// Returns `true` once the target has reached the goal.
+    pub fn move_target_toward(&mut self, goal: [f32; 3], factor: f32) -> bool {
+        if !(goal.iter().all(|value| value.is_finite()) && factor.is_finite()) {
+            return true;
+        }
+        let factor = factor.clamp(0.0, 1.0);
+        let mut distance_squared = 0.0;
+        for (coordinate, goal) in self.target.iter_mut().zip(goal) {
+            *coordinate += (goal - *coordinate) * factor;
+            distance_squared += (goal - *coordinate).powi(2);
+        }
+        if distance_squared < 1.0e-8 {
+            self.target = goal;
+            return true;
+        }
+        false
+    }
+
+    pub fn project_point(&self, point: [f32; 3], width: f32, height: f32) -> [f32; 2] {
+        let view_point = self.rotate_point(point);
+        self.project_view_point(view_point, width, height)
+    }
+
+    pub fn project_point_with_depth(&self, point: [f32; 3], width: f32, height: f32) -> [f32; 3] {
+        let [x, y, z] = self.rotate_point(point);
+        let [screen_x, screen_y] = self.project_view_point([x, y, z], width, height);
+        let ndc_x = screen_x / width.max(1.0) * 2.0 - 1.0;
+        let ndc_y = 1.0 - screen_y / height.max(1.0) * 2.0;
+        let depth = ((CAMERA_DISTANCE - z) / (2.0 * CAMERA_DISTANCE)).clamp(0.0, 1.0);
+        [ndc_x, ndc_y, depth]
+    }
+
+    fn project_view_point(&self, [x, y, z]: [f32; 3], width: f32, height: f32) -> [f32; 2] {
+        let half_width = width.max(0.0) * 0.5;
+        let half_height = height.max(0.0) * 0.5;
+        let scale = width.min(height).max(0.0) * 0.34 * self.zoom;
+        let perspective = CAMERA_DISTANCE / (CAMERA_DISTANCE - z);
+
+        [
+            half_width + x * scale * perspective,
+            half_height - y * scale * perspective,
+        ]
+    }
+
+    fn rotate_point(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let [tx, ty, tz] = self.target;
+        rotate_point([x - tx, y - ty, z - tz], [self.pitch, self.yaw, self.roll])
+    }
+
+    /// Converts a view-space direction back to a world-space direction.
+    fn unrotate_point(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let (sin_roll, cos_roll) = self.roll.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        // Undo roll, then pitch, then yaw (the reverse of `rotate_point`).
+        let unrolled_x = x * cos_roll + y * sin_roll;
+        let unrolled_y = -x * sin_roll + y * cos_roll;
+        let unpitched_y = unrolled_y * cos_pitch + z * sin_pitch;
+        let unpitched_z = -unrolled_y * sin_pitch + z * cos_pitch;
+        [
+            unrolled_x * cos_yaw - unpitched_z * sin_yaw,
+            unpitched_y,
+            unrolled_x * sin_yaw + unpitched_z * cos_yaw,
+        ]
+    }
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self::isometric()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    pub translation: [f32; 3],
+    pub rotation: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+impl Transform {
+    pub fn new(translation: [f32; 3], rotation: [f32; 3], scale: [f32; 3]) -> Self {
+        Self {
+            translation,
+            rotation,
+            scale,
+        }
+    }
+
+    pub fn transform_point(self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let scaled = [x * self.scale[0], y * self.scale[1], z * self.scale[2]];
+        let rotated = rotate_point(scaled, self.rotation);
+        [
+            rotated[0] + self.translation[0],
+            rotated[1] + self.translation[1],
+            rotated[2] + self.translation[2],
+        ]
+    }
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            translation: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: [1.0; 3],
+        }
+    }
+}
+
+fn rotate_point([x, y, z]: [f32; 3], [pitch, yaw, roll]: [f32; 3]) -> [f32; 3] {
+    let (sin_yaw, cos_yaw) = yaw.sin_cos();
+    let (sin_pitch, cos_pitch) = pitch.sin_cos();
+    let (sin_roll, cos_roll) = roll.sin_cos();
+
+    let rotated_x = x * cos_yaw + z * sin_yaw;
+    let rotated_z = -x * sin_yaw + z * cos_yaw;
+    let rotated_y = y * cos_pitch - rotated_z * sin_pitch;
+    let rotated_z = y * sin_pitch + rotated_z * cos_pitch;
+    let final_x = rotated_x * cos_roll - rotated_y * sin_roll;
+    let final_y = rotated_x * sin_roll + rotated_y * cos_roll;
+
+    [final_x, final_y, rotated_z]
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshFace {
+    pub vertices: Vec<usize>,
+    pub color: u32,
+}
+
+impl MeshFace {
+    /// Creates a polygon face whose vertices are ordered counterclockwise
+    /// when viewed from outside the mesh.
+    pub fn new(vertices: impl Into<Vec<usize>>, color: u32) -> Self {
+        Self {
+            vertices: vertices.into(),
+            color,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mesh {
+    vertices: Vec<[f32; 3]>,
+    faces: Vec<MeshFace>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InvalidMeshFace {
+    TooFewVertices {
+        face_index: usize,
+    },
+    MissingVertex {
+        face_index: usize,
+        vertex_index: usize,
+    },
+}
+
+impl std::fmt::Display for InvalidMeshFace {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooFewVertices { face_index } => {
+                write!(
+                    formatter,
+                    "mesh face {face_index} has fewer than three vertices"
+                )
+            }
+            Self::MissingVertex {
+                face_index,
+                vertex_index,
+            } => write!(
+                formatter,
+                "mesh face {face_index} references missing vertex {vertex_index}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for InvalidMeshFace {}
+
+impl Mesh {
+    pub fn new(vertices: Vec<[f32; 3]>, faces: Vec<MeshFace>) -> Result<Self, InvalidMeshFace> {
+        for (face_index, face) in faces.iter().enumerate() {
+            if face.vertices.len() < 3 {
+                return Err(InvalidMeshFace::TooFewVertices { face_index });
+            }
+            for vertex_index in &face.vertices {
+                if *vertex_index >= vertices.len() {
+                    return Err(InvalidMeshFace::MissingVertex {
+                        face_index,
+                        vertex_index: *vertex_index,
+                    });
+                }
+            }
+        }
+
+        Ok(Self { vertices, faces })
+    }
+
+    pub fn cube() -> Self {
+        Self {
+            vertices: vec![
+                [-1.0, -1.0, -1.0],
+                [1.0, -1.0, -1.0],
+                [1.0, 1.0, -1.0],
+                [-1.0, 1.0, -1.0],
+                [-1.0, -1.0, 1.0],
+                [1.0, -1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [-1.0, 1.0, 1.0],
+            ],
+            faces: vec![
+                MeshFace::new(vec![0, 3, 2, 1], 0x112f63),
+                MeshFace::new(vec![4, 5, 6, 7], 0x174c82),
+                MeshFace::new(vec![0, 1, 5, 4], 0x116c78),
+                MeshFace::new(vec![3, 7, 6, 2], 0x204c91),
+                MeshFace::new(vec![0, 4, 7, 3], 0x542a83),
+                MeshFace::new(vec![1, 2, 6, 5], 0x146c91),
+            ],
+        }
+    }
+
+    pub fn pyramid() -> Self {
+        Self {
+            vertices: vec![
+                [-1.0, -1.0, -1.0],
+                [1.0, -1.0, -1.0],
+                [1.0, -1.0, 1.0],
+                [-1.0, -1.0, 1.0],
+                [0.0, 1.0, 0.0],
+            ],
+            faces: vec![
+                MeshFace::new(vec![0, 1, 2, 3], 0x5b2b88),
+                MeshFace::new(vec![0, 4, 1], 0x942f72),
+                MeshFace::new(vec![1, 4, 2], 0xc34f69),
+                MeshFace::new(vec![2, 4, 3], 0x8c4ac1),
+                MeshFace::new(vec![3, 4, 0], 0x514ac1),
+            ],
+        }
+    }
+
+    pub fn vertices(&self) -> &[[f32; 3]] {
+        &self.vertices
+    }
+
+    pub fn faces(&self) -> &[MeshFace] {
+        &self.faces
+    }
+
+    pub fn project(
+        &self,
+        camera: &Camera,
+        transform: &Transform,
+        width: f32,
+        height: f32,
+    ) -> ProjectedMesh {
+        let view_vertices = self
+            .vertices
+            .iter()
+            .map(|vertex| camera.rotate_point(transform.transform_point(*vertex)))
+            .collect::<Vec<_>>();
+        let vertices = view_vertices
+            .iter()
+            .map(|vertex| camera.project_view_point(*vertex, width, height))
+            .collect::<Vec<_>>();
+        let mut faces = self
+            .faces
+            .iter()
+            .map(|face| {
+                let center = face.vertices.iter().fold([0.0; 3], |mut center, index| {
+                    for (coordinate, value) in center.iter_mut().zip(view_vertices[*index]) {
+                        *coordinate += value / face.vertices.len() as f32;
+                    }
+                    center
+                });
+                let depth = center[2];
+                let first = view_vertices[face.vertices[0]];
+                let second = view_vertices[face.vertices[1]];
+                let third = view_vertices[face.vertices[2]];
+                let normal = cross(subtract(second, first), subtract(third, first));
+                let to_camera = [-center[0], -center[1], CAMERA_DISTANCE - depth];
+                let mirrored_transform =
+                    transform.scale[0] * transform.scale[1] * transform.scale[2] < 0.0;
+                let facing = dot(normal, to_camera) * if mirrored_transform { -1.0 } else { 1.0 };
+                ProjectedFace {
+                    vertices: face.vertices.clone(),
+                    points: face.vertices.iter().map(|index| vertices[*index]).collect(),
+                    depth,
+                    color: face.color,
+                    visible: facing > FACE_VISIBILITY_EPSILON,
+                }
+            })
+            .collect::<Vec<_>>();
+        faces.sort_by(|left, right| left.depth.total_cmp(&right.depth));
+
+        let mut edges = BTreeSet::new();
+        for face in faces.iter().filter(|face| face.visible) {
+            for index in 0..face.vertices.len() {
+                let start = face.vertices[index];
+                let end = face.vertices[(index + 1) % face.vertices.len()];
+                edges.insert((start.min(end), start.max(end)));
+            }
+        }
+
+        ProjectedMesh {
+            vertices,
+            faces,
+            edges: edges.into_iter().map(|(start, end)| [start, end]).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectedFace {
+    pub vertices: Vec<usize>,
+    pub points: Vec<[f32; 2]>,
+    pub depth: f32,
+    pub color: u32,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectedMesh {
+    pub vertices: Vec<[f32; 2]>,
+    pub faces: Vec<ProjectedFace>,
+    pub edges: Vec<[usize; 2]>,
+}
+
+fn subtract(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
+    [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
+}
+
+fn cross(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
+    [
+        left[1] * right[2] - left[2] * right[1],
+        left[2] * right[0] - left[0] * right[2],
+        left[0] * right[1] - left[1] * right[0],
+    ]
+}
+
+fn dot(left: [f32; 3], right: [f32; 3]) -> f32 {
+    left[0] * right[0] + left[1] * right[1] + left[2] * right[2]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Camera, InvalidMeshFace, MAX_ZOOM, MIN_ZOOM, Mesh, MeshFace, Transform};
+
+    #[test]
+    fn built_in_meshes_project_finite_geometry() {
+        let camera = Camera::default();
+        for mesh in [Mesh::cube(), Mesh::pyramid()] {
+            let projected = mesh.project(&camera, &Transform::default(), 800.0, 600.0);
+            assert!(!projected.vertices.is_empty());
+            assert!(!projected.faces.is_empty());
+            assert!(
+                projected
+                    .vertices
+                    .iter()
+                    .flatten()
+                    .all(|coordinate| coordinate.is_finite())
+            );
+            assert!(
+                projected
+                    .faces
+                    .iter()
+                    .flat_map(|face| face.points.iter().flatten())
+                    .all(|coordinate| coordinate.is_finite())
+            );
+        }
+    }
+
+    #[test]
+    fn front_view_excludes_back_faces_and_edges() {
+        let projected = Mesh::cube().project(&Camera::front(), &Transform::default(), 800.0, 600.0);
+
+        assert_eq!(
+            projected.faces.iter().filter(|face| face.visible).count(),
+            1
+        );
+        assert_eq!(projected.edges.len(), 4);
+    }
+
+    #[test]
+    fn isometric_view_keeps_only_edges_of_visible_cube_faces() {
+        let projected =
+            Mesh::cube().project(&Camera::isometric(), &Transform::default(), 800.0, 600.0);
+
+        assert_eq!(
+            projected.faces.iter().filter(|face| face.visible).count(),
+            3
+        );
+        assert_eq!(projected.edges.len(), 9);
+    }
+
+    #[test]
+    fn zero_sized_viewport_projects_without_non_finite_values() {
+        let projected = Mesh::cube().project(&Camera::front(), &Transform::default(), 0.0, 0.0);
+
+        assert!(
+            projected
+                .vertices
+                .iter()
+                .flatten()
+                .all(|coordinate| coordinate.is_finite())
+        );
+    }
+
+    #[test]
+    fn invalid_face_indices_are_reported() {
+        let result = Mesh::new(
+            vec![[0.0, 0.0, 0.0]],
+            vec![MeshFace::new(vec![0, 1, 0], 0xffffff)],
+        );
+
+        assert_eq!(
+            result,
+            Err(InvalidMeshFace::MissingVertex {
+                face_index: 0,
+                vertex_index: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn faces_need_at_least_three_vertices() {
+        let result = Mesh::new(
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            vec![MeshFace::new(vec![0, 1], 0xffffff)],
+        );
+
+        assert_eq!(
+            result,
+            Err(InvalidMeshFace::TooFewVertices { face_index: 0 })
+        );
+    }
+
+    #[test]
+    fn orbit_and_zoom_keep_camera_within_valid_limits() {
+        let mut camera = Camera::front();
+        camera.orbit(1.0, 10.0);
+        camera.zoom_by(f32::INFINITY);
+
+        assert!(camera.pitch <= 1.55);
+        assert!(camera.zoom <= MAX_ZOOM);
+
+        camera.zoom_by(0.001);
+        assert!(camera.zoom >= MIN_ZOOM);
+    }
+
+    #[test]
+    fn camera_presets_project_meshes_to_finite_coordinates() {
+        for camera in [Camera::front(), Camera::top(), Camera::isometric()] {
+            let projected = Mesh::cube().project(&camera, &Transform::default(), 800.0, 600.0);
+            assert!(
+                projected
+                    .vertices
+                    .iter()
+                    .flatten()
+                    .all(|coordinate| coordinate.is_finite())
+            );
+        }
+    }
+
+    #[test]
+    fn transform_translation_changes_projected_mesh_position() {
+        let camera = Camera::front();
+        let mesh = Mesh::cube();
+        let origin = mesh.project(&camera, &Transform::default(), 800.0, 600.0);
+        let translated = mesh.project(
+            &camera,
+            &Transform::new([1.0, 0.0, 0.0], [0.0; 3], [1.0; 3]),
+            800.0,
+            600.0,
+        );
+
+        assert!(translated.vertices[0][0] > origin.vertices[0][0]);
+    }
+
+    #[test]
+    fn zoom_and_orbit_change_projected_point() {
+        let point = [1.0, 0.0, 0.0];
+        let mut camera = Camera::front();
+        let front = camera.project_point(point, 800.0, 600.0);
+
+        camera.zoom_by(2.0);
+        let zoomed = camera.project_point(point, 800.0, 600.0);
+        assert!(zoomed[0] > front[0]);
+
+        camera.orbit(std::f32::consts::FRAC_PI_2, 0.0);
+        let orbited = camera.project_point(point, 800.0, 600.0);
+        assert_ne!(orbited, zoomed);
+    }
+
+    #[test]
+    fn target_recentres_projection() {
+        let mut camera = Camera::isometric();
+        camera.target = [1.5, 0.5, -0.5];
+        let [x, y] = camera.project_point([1.5, 0.5, -0.5], 800.0, 600.0);
+        assert!((x - 400.0).abs() < 1.0e-3 && (y - 300.0).abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn pan_moves_scene_with_the_pointer() {
+        for mut camera in [
+            Camera::front(),
+            Camera::top(),
+            Camera::isometric(),
+            Camera {
+                yaw: 1.2,
+                pitch: -0.8,
+                roll: 0.37,
+                zoom: 2.0,
+                target: [0.3, -0.2, 0.1],
+            },
+        ] {
+            // A point in the view plane through the target, away from its centre,
+            // so perspective does not change how far it moves.
+            let offset = camera.unrotate_point([0.4, 0.2, 0.0]);
+            let point = [
+                camera.target[0] + offset[0],
+                camera.target[1] + offset[1],
+                camera.target[2] + offset[2],
+            ];
+            let [before_x, before_y] = camera.project_point(point, 800.0, 600.0);
+            camera.pan_pixels(30.0, -20.0, 800.0, 600.0);
+            let [after_x, after_y] = camera.project_point(point, 800.0, 600.0);
+            assert!((after_x - before_x - 30.0).abs() < 0.05);
+            assert!((after_y - before_y + 20.0).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn pan_ignores_invalid_input() {
+        let mut camera = Camera::default();
+        let original = camera;
+        camera.pan_pixels(f32::NAN, 1.0, 800.0, 600.0);
+        camera.pan_pixels(1.0, 1.0, 0.0, 600.0);
+        assert_eq!(camera, original);
+    }
+
+    #[test]
+    fn target_moves_toward_goal_and_settles() {
+        let mut camera = Camera::front();
+        let goal = [2.0, 1.0, -1.0];
+        assert!(!camera.move_target_toward(goal, 0.5));
+        assert_eq!(camera.target, [1.0, 0.5, -0.5]);
+        let mut settled = false;
+        for _ in 0..100 {
+            settled = camera.move_target_toward(goal, 0.5);
+            if settled {
+                break;
+            }
+        }
+        assert!(settled);
+        assert_eq!(camera.target, goal);
+        assert!(camera.move_target_toward([f32::NAN, 0.0, 0.0], 0.5));
+        assert_eq!(camera.target, goal);
+    }
+
+    #[test]
+    fn top_and_isometric_presets_look_down_on_the_scene() {
+        for camera in [Camera::top(), Camera::isometric()] {
+            let projected = Mesh::cube().project(&camera, &Transform::default(), 800.0, 600.0);
+            let visible_y_faces = |y: f32| {
+                projected
+                    .faces
+                    .iter()
+                    .filter(|face| face.visible)
+                    .filter(|face| {
+                        face.vertices
+                            .iter()
+                            .all(|&index| Mesh::cube().vertices()[index][1] == y)
+                    })
+                    .count()
+            };
+            assert_eq!(visible_y_faces(1.0), 1, "top face should be visible");
+            assert_eq!(visible_y_faces(-1.0), 0, "bottom face should be hidden");
+        }
+    }
+
+    #[test]
+    fn higher_points_are_nearer_when_looking_down() {
+        for camera in [Camera::top(), Camera::isometric()] {
+            let low = camera.project_point_with_depth([0.0, 0.0, 0.0], 800.0, 600.0)[2];
+            let high = camera.project_point_with_depth([0.0, 1.0, 0.0], 800.0, 600.0)[2];
+            assert!(high < low, "smaller depth means nearer");
+        }
+    }
+
+    #[test]
+    fn fit_to_points_frames_everything_in_the_viewport() {
+        let points = [
+            [-2.0, 0.0, -3.0],
+            [2.0, 0.5, 3.0],
+            [1.0, 0.1, -1.0],
+            [-1.5, 0.3, 2.5],
+        ];
+        for mut camera in [Camera::front(), Camera::top(), Camera::isometric()] {
+            camera.fit_to_points(&points, 800.0, 600.0, 0.1);
+            for point in &points {
+                let [x, y] = camera.project_point(*point, 800.0, 600.0);
+                assert!(
+                    (0.0..=800.0).contains(&x) && (0.0..=600.0).contains(&y),
+                    "{point:?} projects outside the viewport: {x}, {y}"
+                );
+            }
+            assert!(camera.zoom >= MIN_ZOOM && camera.zoom <= MAX_ZOOM);
+        }
+    }
+
+    #[test]
+    fn fit_to_points_ignores_invalid_input() {
+        let mut camera = Camera::default();
+        let original = camera;
+        camera.fit_to_points(&[], 800.0, 600.0, 0.1);
+        camera.fit_to_points(&[[f32::NAN, 0.0, 0.0]], 800.0, 600.0, 0.1);
+        camera.fit_to_points(&[[1.0, 0.0, 0.0]], 0.0, 600.0, 0.1);
+        assert_eq!(camera, original);
+    }
+
+    #[test]
+    fn unproject_to_plane_inverts_projection() {
+        let points = [[0.4, 0.1, -0.3], [-1.2, 0.1, 1.5], [0.0, 0.1, 0.0]];
+        for camera in [
+            Camera::top(),
+            Camera::isometric(),
+            Camera {
+                yaw: 1.2,
+                pitch: 0.7,
+                roll: 0.2,
+                zoom: 1.6,
+                target: [0.3, 0.05, -0.4],
+            },
+        ] {
+            for point in points {
+                let screen = camera.project_point(point, 800.0, 600.0);
+                let back = camera
+                    .unproject_to_plane(screen, 800.0, 600.0, 0.1)
+                    .expect("ray hits the plane");
+                for axis in 0..3 {
+                    assert!(
+                        (back[axis] - point[axis]).abs() < 2.0e-3,
+                        "{point:?} came back as {back:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unproject_to_plane_rejects_parallel_rays_and_bad_input() {
+        // A level front view never meets the ground plane through its centre.
+        assert!(
+            Camera::front()
+                .unproject_to_plane([400.0, 300.0], 800.0, 600.0, 0.0)
+                .is_none()
+        );
+        assert!(
+            Camera::top()
+                .unproject_to_plane([f32::NAN, 0.0], 800.0, 600.0, 0.0)
+                .is_none()
+        );
+        assert!(
+            Camera::top()
+                .unproject_to_plane([1.0, 1.0], 0.0, 600.0, 0.0)
+                .is_none()
+        );
+    }
+}

@@ -1,0 +1,392 @@
+{
+  "id": "order-processing",
+  "name": "Order Processing",
+  "actions": {
+    "waitForApi": {
+      "type": "WaitForPort",
+      "label": "Wait For API",
+      "inputs": {
+        "port": 4000,
+        "timeout_ms": 30000
+      }
+    },
+    "setRegion": {
+      "type": "SetEnv",
+      "label": "Set Region",
+      "inputs": {
+        "key": "FORGE_REGION",
+        "value": "eu-west"
+      }
+    },
+    "fetchOrder": {
+      "type": "http",
+      "label": "Fetch Order",
+      "inputs": {
+        "method": "GET",
+        "url": "https://api.forge.dev/v1/order",
+        "body": {
+          "Head": "typed-body-value"
+        }
+      },
+      "runAfter": {
+        "waitForApi": [
+          "Succeeded",
+          "Failed"
+        ]
+      }
+    },
+    "fetchCustomer": {
+      "type": "http",
+      "label": "Fetch Customer",
+      "inputs": {
+        "method": "GET",
+        "url": "https://api.forge.dev/v1/customer"
+      },
+      "runAfter": {
+        "waitForApi": [
+          "Succeeded",
+          "Failed"
+        ]
+      }
+    },
+    "validate": {
+      "type": "script",
+      "label": "Validate Order",
+      "inputs": {
+        "source": {
+          "kind": "inline",
+          "runtime": "python",
+          "code": "import json\nimport sys\n\ndata = json.load(sys.stdin)\nprint(json.dumps({\"valid\": data.get(\"total\", 0) > 0}))\n"
+        },
+        "args": {
+          "total": 100
+        }
+      },
+      "runAfter": {
+        "fetchOrder": [
+          "Failed"
+        ],
+        "fetchCustomer": [
+          "Succeeded"
+        ]
+      }
+    },
+    "handleError": {
+      "type": "sendEmail",
+      "label": "Email Ops Team",
+      "inputs": {
+        "to": "ops@forge.dev",
+        "subject": "Order validation failed",
+        "body": {
+          "var": "validate.outputs.error"
+        }
+      },
+      "runAfter": {
+        "validate": [
+          "Failed"
+        ]
+      }
+    },
+    "foreach": {
+      "type": "Foreach",
+      "label": "Foreach Line Item",
+      "runAfter": {
+        "validate": [
+          "Succeeded"
+        ]
+      },
+      "foreach": {
+        "or": [
+          {
+            "var": "fetchOrder.outputs.items"
+          },
+          [
+            "ITEM-1",
+            "ITEM-2"
+          ]
+        ]
+      },
+      "actions": {
+        "normalize": {
+          "type": "transform",
+          "label": "Normalize",
+          "inputs": {
+            "expression": {
+              "var": "$item"
+            }
+          }
+        },
+        "tryCharge": {
+          "type": "Try",
+          "label": "Try Charge Line Item",
+          "runAfter": {
+            "normalize": [
+              "Succeeded"
+            ]
+          },
+          "actions": {
+            "chargeItem": {
+              "type": "http",
+              "label": "Charge Line Item",
+              "inputs": {
+                "method": "POST",
+                "url": "https://api.forge.dev/v1/charge",
+                "body": {
+                  "var": "normalize.outputs.result"
+                }
+              }
+            }
+          },
+          "catch": {
+            "actions": {
+              "logChargeFailure": {
+                "type": "log",
+                "label": "Log Charge Failure",
+                "inputs": {
+                  "level": "error",
+                  "message": {
+                    "var": "tryCharge.outputs.error.message"
+                  }
+                }
+              },
+              "notifyChargeFailure": {
+                "type": "notify",
+                "label": "Notify Ops (Charge Failed)",
+                "inputs": {
+                  "url": "https://hooks.forge.dev/services/ops",
+                  "channel": "ops",
+                  "message": "Line item charge failed — see log"
+                },
+                "runAfter": {
+                  "logChargeFailure": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "until": {
+      "type": "Until",
+      "label": "Until Confirmed",
+      "runAfter": {
+        "foreach": [
+          "Succeeded",
+          "Failed"
+        ]
+      },
+      "until": {
+        "==": [
+          {
+            "var": "checkDone.outputs.confirmed"
+          },
+          true
+        ]
+      },
+      "limit": {
+        "count": 3,
+        "timeout": "PT30S"
+      },
+      "actions": {
+        "pollStatus": {
+          "type": "http",
+          "label": "Poll Status",
+          "inputs": {
+            "method": "GET",
+            "url": "https://api.forge.dev/v1/order/status"
+          }
+        },
+        "backoff": {
+          "type": "delay",
+          "label": "Backoff",
+          "inputs": {
+            "ms": 500
+          },
+          "runAfter": {
+            "pollStatus": [
+              "Succeeded",
+              "Failed"
+            ]
+          }
+        },
+        "checkDone": {
+          "type": "transform",
+          "label": "Check Confirmed",
+          "inputs": {
+            "expression": {
+              "var": "pollStatus.outputs.body.confirmed"
+            }
+          },
+          "runAfter": {
+            "backoff": [
+              "Succeeded"
+            ]
+          }
+        },
+        "log1": {
+          "type": "log",
+          "label": "Log 1",
+          "inputs": {
+            "level": "info",
+            "message": "Polling order status"
+          }
+        }
+      }
+    },
+    "ifVip": {
+      "type": "If",
+      "label": "If VIP Customer",
+      "runAfter": {
+        "until": [
+          "Succeeded",
+          "Failed"
+        ]
+      },
+      "actions": {
+        "applyDiscount": {
+          "type": "transform",
+          "label": "Apply VIP Discount",
+          "inputs": {
+            "expression": {
+              "*": [
+                {
+                  "or": [
+                    {
+                      "var": "fetchOrder.outputs.total"
+                    },
+                    0
+                  ]
+                },
+                0.9
+              ]
+            }
+          }
+        },
+        "notifyVip": {
+          "type": "notify",
+          "label": "Notify VIP",
+          "inputs": {
+            "url": "https://hooks.forge.dev/services/vip-desk",
+            "channel": "vip-desk",
+            "message": "VIP order processed"
+          },
+          "runAfter": {
+            "applyDiscount": [
+              "Succeeded"
+            ]
+          }
+        },
+        "logVip": {
+          "type": "log",
+          "label": "Log VIP Applied",
+          "inputs": {
+            "level": "info",
+            "message": "VIP discount applied"
+          },
+          "runAfter": {
+            "notifyVip": [
+              "Succeeded"
+            ]
+          }
+        }
+      },
+      "expression": {
+        "==": [
+          {
+            "var": "fetchCustomer.outputs.tier"
+          },
+          "vip"
+        ]
+      },
+      "else": {
+        "actions": {
+          "standardPricing": {
+            "type": "transform",
+            "label": "Standard Pricing",
+            "inputs": {
+              "expression": {
+                "or": [
+                  {
+                    "var": "fetchOrder.outputs.total"
+                  },
+                  0
+                ]
+              }
+            }
+          },
+          "applyTax": {
+            "type": "transform",
+            "label": "Apply Tax",
+            "inputs": {
+              "expression": {
+                "*": [
+                  {
+                    "var": "standardPricing.outputs.result"
+                  },
+                  1.08
+                ]
+              }
+            },
+            "runAfter": {
+              "standardPricing": [
+                "Succeeded"
+              ]
+            }
+          },
+          "logStandard": {
+            "type": "log",
+            "label": "Log Standard Applied",
+            "inputs": {
+              "level": "info",
+              "message": "Standard pricing applied"
+            },
+            "runAfter": {
+              "applyTax": [
+                "Succeeded"
+              ]
+            }
+          },
+          "notify2": {
+            "type": "notify",
+            "label": "Notify 2",
+            "inputs": {
+              "url": "https://hooks.forge.dev/services/customer",
+              "channel": "customer",
+              "message": "Standard pricing applied"
+            }
+          }
+        }
+      }
+    },
+    "notifyDone": {
+      "type": "notify",
+      "label": "Notify Customer",
+      "inputs": {
+        "url": "https://hooks.forge.dev/services/customer",
+        "channel": "customer",
+        "message": "Your order has been processed"
+      },
+      "runAfter": {
+        "ifVip": [
+          "Succeeded"
+        ]
+      }
+    },
+    "logFinal": {
+      "type": "log",
+      "label": "Log Completion",
+      "inputs": {
+        "level": "info",
+        "message": "Order processing complete"
+      },
+      "runAfter": {
+        "ifVip": [
+          "Succeeded"
+        ]
+      }
+    }
+  },
+  "outputs": {}
+}

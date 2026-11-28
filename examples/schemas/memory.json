@@ -1,0 +1,90 @@
+{
+  "tables": [
+    {
+      "name": "memory_items",
+      "columns": [
+        {"name": "id", "type": "uuid"},
+        {"name": "conversation_id", "type": "uuid"},
+        {"name": "fact", "type": "text"},
+        {"name": "category", "type": "text"},
+        {"name": "confidence_score", "type": "real"},
+        {"name": "embedding", "type": "bytea"},
+        {"name": "superseded_by", "type": "uuid"},
+        {"name": "created_at", "type": "timestamp with time zone"}
+      ]
+    },
+    {
+      "name": "memory_conflicts",
+      "columns": [
+        {"name": "id", "type": "uuid"},
+        {"name": "old_fact_id", "type": "uuid"},
+        {"name": "new_fact_id", "type": "uuid"},
+        {"name": "old_fact", "type": "text"},
+        {"name": "new_fact", "type": "text"},
+        {"name": "conversation_id", "type": "uuid"},
+        {"name": "resolved_at", "type": "timestamp with time zone"}
+      ]
+    },
+    {
+      "name": "knowledge_gaps",
+      "columns": [
+        {"name": "id", "type": "uuid"},
+        {"name": "conversation_id", "type": "uuid"},
+        {"name": "question_asked", "type": "text"},
+        {"name": "gap_description", "type": "text"},
+        {"name": "topic_id", "type": "uuid"},
+        {"name": "embedding", "type": "bytea"},
+        {"name": "frequency_count", "type": "integer"},
+        {"name": "priority_score", "type": "real"},
+        {"name": "resolved", "type": "boolean"},
+        {"name": "expires_at", "type": "timestamp with time zone"},
+        {"name": "created_at", "type": "timestamp with time zone"}
+      ]
+    },
+    {
+      "name": "knowledge_items",
+      "columns": [
+        {"name": "id", "type": "uuid"},
+        {"name": "topic_id", "type": "uuid"},
+        {"name": "source_url", "type": "text"},
+        {"name": "raw_content", "type": "text"},
+        {"name": "summary", "type": "text"},
+        {"name": "embedding", "type": "bytea"},
+        {"name": "confidence_score", "type": "real"},
+        {"name": "tier", "type": "text"},
+        {"name": "last_retrieved_at", "type": "timestamp with time zone"},
+        {"name": "retrieval_count", "type": "integer"},
+        {"name": "superseded_by", "type": "uuid"},
+        {"name": "ingested_at", "type": "timestamp with time zone"}
+      ]
+    },
+    {
+      "name": "knowledge_archive",
+      "columns": [
+        {"name": "id", "type": "uuid"},
+        {"name": "original_id", "type": "uuid"},
+        {"name": "topic_id", "type": "uuid"},
+        {"name": "source_url", "type": "text"},
+        {"name": "summary", "type": "text"},
+        {"name": "embedding", "type": "bytea"},
+        {"name": "confidence_score", "type": "real"},
+        {"name": "tier", "type": "text"},
+        {"name": "archive_reason", "type": "text"},
+        {"name": "consolidated_from", "type": "integer"},
+        {"name": "source_urls", "type": "ARRAY"},
+        {"name": "date_range_start", "type": "timestamp with time zone"},
+        {"name": "date_range_end", "type": "timestamp with time zone"},
+        {"name": "cold_retrieval_count", "type": "integer"},
+        {"name": "ingested_at", "type": "timestamp with time zone"},
+        {"name": "archived_at", "type": "timestamp with time zone"},
+        {"name": "last_retrieved_at", "type": "timestamp with time zone"},
+        {"name": "retrieval_count", "type": "integer"}
+      ]
+    }
+  ],
+  "relations": [
+    {"from_table": "memory_items", "from_column": "id", "to_table": "memory_conflicts", "to_column": "old_fact_id"},
+    {"from_table": "memory_items", "from_column": "id", "to_table": "memory_conflicts", "to_column": "new_fact_id"},
+    {"from_table": "knowledge_items", "from_column": "id", "to_table": "knowledge_archive", "to_column": "original_id"}
+  ]
+}

@@ -1,0 +1,54 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+`AGENTS.md` and `docs/ENGINE_CONTEXT.md` are the authoritative project instructions; read `docs/ENGINE_CONTEXT.md` before changing the engine or demo. Preserve the review notice at the top of `README.md` unless a human removes it.
+
+## Commands
+
+Run from the repository root (PowerShell, Windows). Workspace is edition 2024.
+
+```powershell
+cargo fmt --all -- --check
+cargo test -p forge-reality-engine -j 8
+cargo test -p forge-reality-renderer-wgpu -j 8
+cargo check -p forge-reality-engine-demo -j 8
+cargo check -p forge-reality-renderer-wgpu --example render_scene -j 8
+cargo check -p forge-reality-renderer-wgpu --example window_viewer -j 8
+cargo test -p forge-reality-renderer-wgpu --example window_viewer -j 8
+cargo test -p forge-reality-renderer-wgpu --example benchmark -j 8
+cargo run --release -p forge-reality-renderer-wgpu --example benchmark -- --smoke
+```
+
+Single test: `cargo test -p forge-reality-engine <test_name>`.
+
+Run targets (the WGPU ones need an available adapter):
+
+```powershell
+cargo run -p forge-reality-engine-demo                                   # CPU-projected GPUI demo
+cargo run -p forge-reality-engine-demo --bin forge-reality-schema-viewer [-- schema.json]   # 3D DB-schema navigator
+cargo run -p forge-reality-engine-demo --bin forge-reality-workflow-viewer [-- X.flow.json]   # read-only 3D workflow viewer
+cargo run --release -p forge-reality-engine --example scale_check [-- --write <dir>]   # engine timings on generated big workflows/schemas
+cargo run -p forge-reality-engine-demo --example stress --release        # GPUI stress scene
+cargo run -p forge-reality-engine-demo --bin forge-reality-wgpu-gpui [-- --obj examples/models/cube.obj]
+cargo run -p forge-reality-renderer-wgpu --example render_scene          # writes target\depth-buffered-scene.ppm
+cargo run -p forge-reality-renderer-wgpu --example window_viewer [-- --obj <file.obj>]
+cargo run --release -p forge-reality-renderer-wgpu --example window_viewer -- --benchmark smoke|quick|standard
+```
+
+## Architecture
+
+Three workspace members (package names use hyphens, directories use underscores):
+
+- `crates/forge_reality_engine` (`forge-reality-engine`) — GPUI-free math/geometry: `Camera` (yaw/pitch/roll/zoom, front/top/isometric presets, projection), `Mesh` (vertices + polygon faces, validated on construction), `Transform` (translation, Euler rotation, scale), `obj.rs` (Wavefront OBJ import), and `stress_scene.rs` (`build_stress_scene`, the deterministic 25/100/400-object workloads), and `schema.rs` (JSON database schema -> box layout, links, picking; viewer is `examples/gpui_demo/src/schema_viewer.rs`; it and `workflow_viewer.rs` share `viewer_common.rs`, included with `#[path]`), and `workflow.rs` (`*.flow.json` + optional layout -> nested container placement, `runAfter` edges; viewer is `workflow_viewer.rs`). `Camera::top()/isometric()` look down on the scene (positive pitch; +Y faces visible); `Camera::fit_to_points` frames a set of points. Camera, mesh, transform and projection math belong here, never in the demo.
+- `crates/forge_reality_renderer_wgpu` — separate offscreen/windowed WGPU rasterizer (`src/lib.rs`): CPU transforms and triangulates faces, then draws with a color target plus `Depth32Float` depth buffer and reads RGBA back. Its `examples/` hold `render_scene`, `window_viewer` (own window, picking, inspector, lighting, near/far clipping, surface benchmarks), and `benchmark` (offscreen timings).
+- `examples/gpui_demo` (`forge-reality-engine-demo`) — GPUI presentation only. `main.rs` is the CPU-projected demo; `wgpu_host.rs` backs the `forge-reality-wgpu-gpui` binary, which copies WGPU offscreen pixels through CPU memory into a GPUI image (not zero-copy). `examples/stress.rs` is the GPUI stress example.
+
+Key invariants:
+
+- Mesh faces must be counterclockwise when viewed from outside. `Mesh::project` depth-sorts faces and emits deduplicated edges only for front-facing faces.
+- `build_stress_scene` is shared by the GPUI stress example, the WGPU viewer and the benchmarks; keep it shared so renderer inputs stay comparable.
+- Keep the engine crate independent of GPUI/UI frameworks. GPUI event handling and painting live in the demo or a UI adapter.
+- `gpui` and `gpui_platform` are pinned to the same Forge Super Git revision in the root `Cargo.toml`; keep both on that rev and never swap in crates.io versions. The WGPU crate pins the same `wgpu` Git revision as Forge Super. When integrating into Forge Super, use the host's `gpui.workspace` dependency rather than a second GPUI source.
+- Keep changes focused, avoid panic-based error handling in new code, and add tests for changed engine behavior.
+- Benchmark timings measure different work per renderer (e.g. GPUI includes face sorting/path painting; WGPU measures encode/submit), so they are directional, not apples-to-apples.

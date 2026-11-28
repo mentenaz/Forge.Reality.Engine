@@ -1,0 +1,32 @@
+[package]
+name = "forge-reality-renderer-wgpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "forge_reality_renderer_wgpu"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+font8x8 = { version = "0.3.1", default-features = false, features = ["unicode"] }
+forge_reality_engine.workspace = true
+wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false, features = ["std", "dx12", "metal", "vulkan", "gles", "wgsl"] }
+
+[dev-dependencies]
+pollster = "0.4"
+winit = "0.30.8"
+
+[[example]]
+name = "render_scene"
+path = "examples/render_scene.rs"
+
+[[example]]
+name = "window_viewer"
+path = "examples/window_viewer.rs"
+
+[[example]]
+name = "benchmark"
+path = "examples/benchmark.rs"
