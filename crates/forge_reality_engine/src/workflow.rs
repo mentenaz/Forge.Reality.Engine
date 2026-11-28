@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Workflow model: actions, nested containers and `runAfter` edges.
 //!
 //! This module is presentation-independent. It parses a `*.flow.json`

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Stress scene: a floor 5x wider than the main demo, filled with shapes.
 //!
 //! cargo run -p forge-reality-engine-demo --example stress --release

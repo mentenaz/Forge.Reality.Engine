@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Interactive 3D navigation of a database schema using the Forge Reality
 //! Engine. Projection and picking come from the engine crate; this file only
 //! paints and handles GPUI input.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Database-schema scene model: tables become boxes, relations become links.
 //!
 //! This module is presentation-independent. It parses a JSON schema,

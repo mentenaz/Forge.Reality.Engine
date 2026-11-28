@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Top-down mapping between world X/Z coordinates and a small panel, for
 //! overview maps. Presentation-independent.
 

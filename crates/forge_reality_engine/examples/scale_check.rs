@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Scale check: times the engine-side work behind the workflow and schema
 //! viewers on generated inputs. Run in release mode:
 //!

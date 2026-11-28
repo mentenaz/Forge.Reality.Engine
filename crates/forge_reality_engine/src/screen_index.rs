@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Screen-space bounds and a coarse grid index, so picking and label
 //! occlusion do not have to test every box. Presentation-independent.
 

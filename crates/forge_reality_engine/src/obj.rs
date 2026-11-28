@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{InvalidMeshFace, Mesh, MeshFace};
 
 const DEFAULT_FACE_COLOR: u32 = 0x5b85bb;

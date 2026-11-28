@@ -131,6 +131,29 @@ Forge Super Git revision. When integrating the library into that workspace,
 remove the demo's Git dependencies and use the host workspace's
 `gpui.workspace = true` dependency in the UI adapter.
 
+## Schema and workflow viewers
+
+Two read-only GPUI viewers are built on the engine crate. They never write to
+the files they open.
+
+```powershell
+# A database schema as 3D tables with relation links
+cargo run -p forge-reality-engine-demo --bin forge-reality-schema-viewer [-- path	o\schema.json]
+
+# A Forge workflow (*.flow.json, plus its *.flow.layout.json when present),
+# or a folder of workflows
+cargo run -p forge-reality-engine-demo --bin forge-reality-workflow-viewer [-- path	o\X.flow.json]
+```
+
+Both viewers support orbit (drag), pan (right, Shift or Ctrl drag), zoom,
+click to select, double-click to focus, `/` to search, a minimap, `A` to fit
+everything and `R` to reset. The workflow viewer also has a right-click node
+menu, connection inspection, script and request-body previews, and `[` `]` `O`
+to switch between flows; double-click a container to zoom into it. Sample
+inputs are in `examples/schemas` and `examples/workflows`. Details and the
+integration notes are in `docs/ENGINE_CONTEXT.md`; planned work is in
+`todo-schema-viewer.md`.
+
 ## Viewport controls
 
 - Drag with the left mouse button to orbit the camera.
@@ -141,3 +164,19 @@ remove the demo's Git dependencies and use the host workspace's
 - `Up` / `Down`: change automatic rotation speed.
 - `Space`: pause or resume automatic rotation.
 - `R`: reset the camera and rotation speed.
+
+## License
+
+Forge Reality Engine is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the [LICENSE](LICENSE) file for the full text.
+
+Copyright (C) 2026 Francois Huyzers
+
+Third-party dependencies keep their own licenses (MIT, Apache-2.0, BSD,
+MPL-2.0 and similar), all of which are compatible with GPL-3.0-or-later.

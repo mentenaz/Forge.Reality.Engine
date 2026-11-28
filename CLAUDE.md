@@ -4,6 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `AGENTS.md` and `docs/ENGINE_CONTEXT.md` are the authoritative project instructions; read `docs/ENGINE_CONTEXT.md` before changing the engine or demo. Preserve the review notice at the top of `README.md` unless a human removes it.
 
+## License
+
+The project is GPL-3.0-or-later (`LICENSE`, `license` in the root `Cargo.toml`). Start every new Rust source file with `// SPDX-License-Identifier: GPL-3.0-or-later`. Keep dependencies GPL-compatible (permissive licenses are; avoid GPL-2.0-only or proprietary ones).
+
 ## Commands
 
 Run from the repository root (PowerShell, Windows). Workspace is edition 2024.

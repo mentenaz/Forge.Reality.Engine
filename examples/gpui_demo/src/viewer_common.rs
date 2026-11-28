@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Pieces shared by the schema and workflow viewers: the minimap painter,
 //! the search-box text editing and a few small helpers. Each viewer includes
 //! this file as a module, so some items are unused in one of them.

@@ -85,7 +85,7 @@ written with `-- --write <dir>` and opened in the viewers.
 
 Target: `H:\ForgeDemo\TaskChainDemo\.zed\workflows\Order_Processing.flow.json`
 plus its `.flow.layout.json` (parent-relative positions keyed by path). Closest
-mockups: `docs/graphics/Designer (2).png` and `Designer (1).png`.
+mockups: `docs/Graphics/Designer (2).png` and `Designer (1).png`.
 
 - [x] Engine model (GPUI-free): parse actions, nested containers (Foreach,
   Until, If then/else, Try/catch) and `runAfter` edges with outcomes

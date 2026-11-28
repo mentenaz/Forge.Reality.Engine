@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Read-only 3D viewer for a `*.flow.json` workflow. Placement, projection and
 //! picking come from the engine crate; this file only paints and handles
 //! GPUI input. Nothing is ever written back to the workflow files.

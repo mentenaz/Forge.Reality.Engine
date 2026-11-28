@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! What a viewer can offer for a workflow node, as plain data: the context
 //! menu entries, the events a host application (such as Forge) can listen
 //! for, and where Forge keeps a node's companion script and HTTP body files.
