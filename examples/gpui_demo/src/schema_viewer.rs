@@ -3,6 +3,7 @@
 //! Engine. Projection and picking come from the engine crate; this file only
 //! paints and handles GPUI input.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use gpui::{
     App, Bounds, Context, FocusHandle, Focusable, FontWeight, IntoElement, KeyBinding,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Render,
     ScrollEvent, Window, WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px,
-    rgb, size,
+    rgb, rgba, size,
 };
 use gpui_platform::application;
 
@@ -21,14 +22,43 @@ use gpui_platform::application;
 mod viewer_common;
 
 use viewer_common::{
-    MINIMAP_PADDING, MiniRect, SearchKey, dim, edit_query, minimap_rect, paint_minimap, truncate,
+    MINIMAP_PADDING, MiniRect, SearchKey, clip_polygon_to_rect, dim, edit_query, minimap_rect,
+    paint_minimap, truncate,
 };
 
 const DEFAULT_SCHEMA: &str = "examples/schemas/memory.json";
 const CLICK_SLOP: f32 = 4.0;
 const SELECTED_COLOR: u32 = 0xffd24a;
 const LINK_COLOR: u32 = 0x79edff;
+/// Boxes shorter than this on screen get no name unless emphasised.
+const MIN_LABELLED_BOX_PX: f32 = 8.0;
+/// Approximate width of one label character at `text_sm`, for overlap tests.
+const LABEL_CHAR_PX: f32 = 7.5;
+/// Cell size of the grid used to detect overlapping labels.
+const LABEL_CELL_PX: f32 = 8.0;
 const DIMMED_LINK_COLOR: u32 = 0x1f3b52;
+/// Link brightness (0..1) by on-screen length bucket, shortest to longest.
+const LINK_FADE_LEVELS: [f32; 4] = [1.0, 0.7, 0.45, 0.25];
+/// A link this fraction of the viewport's larger side gets the faintest level.
+const LONG_LINK_FRACTION: f32 = 0.8;
+/// Visible link count above which links dim in proportion and lose arrowheads.
+const LINK_DENSITY_FULL: usize = 800;
+/// Link count up to which the minimap draws links at full brightness.
+const MINIMAP_LINKS_FULL: f32 = 150.0;
+/// Lowest brightness multiplier the density fade may apply.
+const MIN_DENSITY: f32 = 0.2;
+/// Boxes smaller than this (px) get thinner, dimmer outlines.
+const SMALL_BOX_PX: f32 = 12.0;
+
+/// Blends `color` toward the background; `strength` 1.0 keeps it unchanged.
+fn fade_color(color: u32, strength: f32) -> u32 {
+    let blend = |shift: u32| {
+        let channel = ((color >> shift) & 0xff) as f32;
+        let background = ((viewer_common::BACKGROUND_COLOR >> shift) & 0xff) as f32;
+        ((channel * strength + background * (1.0 - strength)) as u32) & 0xff
+    };
+    (blend(16) << 16) | (blend(8) << 8) | blend(0)
+}
 const ARROW_LENGTH: f32 = 11.0;
 const ARROW_HALF_ANGLE: f32 = 0.45;
 
@@ -461,48 +491,89 @@ impl Render for SchemaViewer {
         // One index per frame answers every label-occlusion question quickly.
         let screen_index = scene.screen_index(&camera, width, height);
 
-        let labels = scene
-            .nodes()
-            .iter()
-            .filter_map(|node| {
-                let mut top = node.transform.translation;
-                top[1] += node.transform.scale[1] + 0.12;
-                let [x, y] = camera.project_point(top, width, height);
-                if !(x >= -100.0 && x <= width + 100.0 && y >= -20.0 && y <= height + 20.0) {
-                    return None;
+        // Label declutter: gather every candidate, then place them greedily
+        // (selection first, then nearest first) and skip any whose rectangle
+        // would overlap one already placed, so names thin out when zoomed out.
+        let mut candidates = Vec::new();
+        for node in scene.nodes() {
+            let mut top = node.transform.translation;
+            // Anchor exactly on the box top; the gap is in pixels so it
+            // neither floats on shrunken big schemas nor grows with zoom.
+            top[1] += node.transform.scale[1];
+            let [x, y] = camera.project_point(top, width, height);
+            if !(x >= -100.0 && x <= width + 100.0 && y >= -20.0 && y <= height + 20.0) {
+                continue;
+            }
+            let emphasis = emphases[node.table_index];
+            if emphasis == Emphasis::Normal {
+                // Skip names of boxes too small on screen to be worth reading.
+                let mut bottom = node.transform.translation;
+                bottom[1] -= node.transform.scale[1];
+                let box_height = (camera.project_point(bottom, width, height)[1] - y).abs();
+                if box_height < MIN_LABELLED_BOX_PX {
+                    continue;
                 }
-                // Hide the label only when a nearer table is drawn over its anchor.
-                let own_depth =
-                    camera.project_point_with_depth(node.transform.translation, width, height)[2];
-                let covered_by_nearer_table = scene
-                    .pick_with_index(&screen_index, &camera, x, y + 12.0, width, height)
-                    .filter(|hit| *hit != node.table_index)
-                    .and_then(|hit| scene.node_center(hit))
-                    .is_some_and(|center| {
-                        camera.project_point_with_depth(center, width, height)[2] < own_depth
-                    });
-                if covered_by_nearer_table {
-                    return None;
+            }
+            // Hide the label only when a nearer table is drawn over its anchor.
+            let own_depth =
+                camera.project_point_with_depth(node.transform.translation, width, height)[2];
+            let covered_by_nearer_table = scene
+                .pick_with_index(&screen_index, &camera, x, y + 12.0, width, height)
+                .filter(|hit| *hit != node.table_index)
+                .and_then(|hit| scene.node_center(hit))
+                .is_some_and(|center| {
+                    camera.project_point_with_depth(center, width, height)[2] < own_depth
+                });
+            if covered_by_nearer_table {
+                continue;
+            }
+            let priority = match emphasis {
+                Emphasis::Selected => 0,
+                Emphasis::Related => 1,
+                Emphasis::Normal => 2,
+                Emphasis::Dimmed => 3,
+            };
+            candidates.push((priority, own_depth, x, y, node.table_index));
+        }
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+
+        let mut occupied: HashSet<(i32, i32)> = HashSet::new();
+        let mut labels = Vec::new();
+        for (priority, _, x, y, table_index) in candidates {
+            let name = &scene.schema().tables[table_index].name;
+            let label_width = name.chars().count() as f32 * LABEL_CHAR_PX + 8.0;
+            let (left, right) = (x - label_width / 2.0, x + label_width / 2.0);
+            let (upper, lower) = (y - 24.0, y - 4.0);
+            let cells = |cell: f32| (cell / LABEL_CELL_PX).floor() as i32;
+            let (x0, x1, y0, y1) = (cells(left), cells(right), cells(upper), cells(lower));
+            let free = (x0..=x1).all(|cx| (y0..=y1).all(|cy| !occupied.contains(&(cx, cy))));
+            // The selection always keeps its label, even over other text.
+            if !free && priority != 0 {
+                continue;
+            }
+            for cx in x0..=x1 {
+                for cy in y0..=y1 {
+                    occupied.insert((cx, cy));
                 }
-                let color = match emphases[node.table_index] {
-                    Emphasis::Selected => SELECTED_COLOR,
-                    Emphasis::Dimmed => 0x4a6580,
-                    Emphasis::Normal | Emphasis::Related => 0xdcecff,
-                };
-                Some(
-                    div()
-                        .absolute()
-                        .left(px(x - 90.0))
-                        .top(px(y - 18.0))
-                        .w(px(180.0))
-                        .text_center()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(color))
-                        .child(scene.schema().tables[node.table_index].name.clone()),
-                )
-            })
-            .collect::<Vec<_>>();
+            }
+            let color = match priority {
+                0 => SELECTED_COLOR,
+                3 => 0x4a6580,
+                _ => 0xdcecff,
+            };
+            labels.push(
+                div()
+                    .absolute()
+                    .left(px(x - 90.0))
+                    .top(px(y - 24.0))
+                    .w(px(180.0))
+                    .text_center()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(color))
+                    .child(name.clone()),
+            );
+        }
 
         let link_labels = scene
             .links()
@@ -510,6 +581,11 @@ impl Render for SchemaViewer {
             .zip(&scene.schema().relations)
             .enumerate()
             .filter_map(|(link_index, (&(from, to), relation))| {
+                // Cardinality labels only for the selected table's links; on a
+                // big schema they would otherwise litter the whole scene.
+                if selected != Some(from) && selected != Some(to) {
+                    return None;
+                }
                 let (a, b) = scene.link_anchors(link_index)?;
                 let middle = [
                     (a[0] + b[0]) / 2.0,
@@ -526,11 +602,7 @@ impl Render for SchemaViewer {
                 {
                     return None;
                 }
-                let color = match selected {
-                    Some(index) if index == from || index == to => SELECTED_COLOR,
-                    Some(_) => DIMMED_LINK_COLOR,
-                    None => LINK_COLOR,
-                };
+                let color = SELECTED_COLOR;
                 Some(
                     div()
                         .absolute()
@@ -643,6 +715,9 @@ impl Render for SchemaViewer {
                 })
                 .collect();
 
+            // Thousands of links at full brightness fill the panel solid.
+            let minimap_density =
+                (MINIMAP_LINKS_FULL / scene.links().len().max(1) as f32).clamp(0.12, 1.0);
             let lines: Vec<([f32; 2], [f32; 2], u32)> = scene
                 .links()
                 .iter()
@@ -651,30 +726,28 @@ impl Render for SchemaViewer {
                     let b = scene.node_center(to)?;
                     let dimmed =
                         emphases[from] == Emphasis::Dimmed || emphases[to] == Emphasis::Dimmed;
+                    let base = if dimmed { dim(LINK_COLOR) } else { LINK_COLOR };
                     Some((
                         map.to_panel([a[0], a[2]]),
                         map.to_panel([b[0], b[2]]),
-                        if dimmed { dim(LINK_COLOR) } else { LINK_COLOR },
+                        fade_color(base, minimap_density),
                     ))
                 })
                 .collect();
 
-            // The ground area currently on screen, when the view looks down.
+            // The ground area currently on screen, clipped to the panel so a
+            // tilted view keeps its true shape instead of hugging the edges.
             let view_area: Option<Vec<[f32; 2]>> =
                 [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]]
                     .iter()
                     .map(|corner| {
                         camera
                             .unproject_to_plane(*corner, width, height, 0.0)
-                            .map(|ground| {
-                                let at = map.to_panel([ground[0], ground[2]]);
-                                [
-                                    at[0].clamp(0.0, panel_width),
-                                    at[1].clamp(0.0, panel_height),
-                                ]
-                            })
+                            .map(|ground| map.to_panel([ground[0], ground[2]]))
                     })
-                    .collect();
+                    .collect::<Option<Vec<_>>>()
+                    .map(|corners| clip_polygon_to_rect(&corners, panel_width, panel_height))
+                    .filter(|clipped| clipped.len() >= 3);
 
             Some(
                 div()
@@ -850,8 +923,15 @@ impl Render for SchemaViewer {
             .child(
                 div()
                     .absolute()
-                    .left(px(16.0))
-                    .bottom(px(12.0))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .px(px(16.0))
+                    .py(px(6.0))
+                    // Opaque enough that links and boxes behind never muddy the text.
+                    .bg(rgba(0x07111fe6))
+                    .border_t_1()
+                    .border_color(rgb(0x1f4b73))
                     .text_sm()
                     .text_color(rgb(0x8db8da))
                     .child(
@@ -875,28 +955,57 @@ fn paint_viewport(
     let to_point = |p: [f32; 2]| point(origin.x + px(p[0]), origin.y + px(p[1]));
 
     // Relation links first so table boxes cover anything behind them. Links
-    // touching the selection are highlighted and the rest are dimmed.
-    let mut normal = PathBuilder::stroke(px(1.5));
-    let mut dimmed = PathBuilder::stroke(px(1.0));
+    // touching the selection are highlighted. The rest fade with their
+    // on-screen length (long links cause the "hairball") in a few brightness
+    // buckets, since a path has a single colour; off-screen links are skipped.
     let mut highlighted = PathBuilder::stroke(px(2.5));
-    for (link_index, &(from, to)) in scene.links().iter().enumerate() {
-        let Some((start, end)) = scene.link_anchors(link_index) else {
-            continue;
-        };
-        let start = camera.project_point(start, width, height);
-        let end = camera.project_point(end, width, height);
+    let mut faded: Vec<PathBuilder> = LINK_FADE_LEVELS
+        .iter()
+        .map(|_| PathBuilder::stroke(px(if selected.is_some() { 1.0 } else { 1.5 })))
+        .collect();
+    let long_link = width.max(height) * LONG_LINK_FRACTION;
+    // Visible links first: how many there are sets how bright each one is.
+    let visible = scene
+        .links()
+        .iter()
+        .enumerate()
+        .filter_map(|(link_index, &(from, to))| {
+            let (start, end) = scene.link_anchors(link_index)?;
+            let start = camera.project_point(start, width, height);
+            let end = camera.project_point(end, width, height);
+            let off_screen = (start[0] < 0.0 && end[0] < 0.0)
+                || (start[0] > width && end[0] > width)
+                || (start[1] < 0.0 && end[1] < 0.0)
+                || (start[1] > height && end[1] > height);
+            (!off_screen).then_some((from, to, start, end))
+        })
+        .collect::<Vec<_>>();
+    let crowded = visible.len() > LINK_DENSITY_FULL;
+    let density = (LINK_DENSITY_FULL as f32 / visible.len().max(1) as f32).clamp(MIN_DENSITY, 1.0);
+    if crowded {
+        // Thin strokes when crowded; the highlighted links keep their width.
+        faded = LINK_FADE_LEVELS
+            .iter()
+            .map(|_| PathBuilder::stroke(px(1.0)))
+            .collect();
+    }
+    for (from, to, start, end) in visible {
+        let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+        let length = dx.hypot(dy);
         let builder = match selected {
             Some(index) if index == from || index == to => &mut highlighted,
-            Some(_) => &mut dimmed,
-            None => &mut normal,
+            _ => {
+                let level =
+                    ((length / long_link).clamp(0.0, 1.0) * LINK_FADE_LEVELS.len() as f32) as usize;
+                &mut faded[level.min(LINK_FADE_LEVELS.len() - 1)]
+            }
         };
         builder.move_to(to_point(start));
         builder.line_to(to_point(end));
 
-        // Arrowhead at the `to` end, pointing along from -> to.
-        let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
-        let length = dx.hypot(dy);
-        if length > ARROW_LENGTH {
+        // Arrowhead at the `to` end, pointing along from -> to; dropped when
+        // there are so many links that the heads would just be noise.
+        if length > ARROW_LENGTH && (!crowded || selected.is_some_and(|s| s == from || s == to)) {
             let angle = dy.atan2(dx);
             for side in [-1.0_f32, 1.0] {
                 let wing = angle + std::f32::consts::PI + side * ARROW_HALF_ANGLE;
@@ -908,14 +1017,19 @@ fn paint_viewport(
             }
         }
     }
-    for (builder, color) in [
-        (dimmed, DIMMED_LINK_COLOR),
-        (normal, LINK_COLOR),
-        (highlighted, SELECTED_COLOR),
-    ] {
+    // Faintest (longest) first so brighter short links stay on top.
+    let base = if selected.is_some() {
+        DIMMED_LINK_COLOR
+    } else {
+        LINK_COLOR
+    };
+    for (builder, strength) in faded.into_iter().zip(LINK_FADE_LEVELS).rev() {
         if let Ok(path) = builder.build() {
-            window.paint_path(path, rgb(color));
+            window.paint_path(path, rgb(fade_color(base, strength * density)));
         }
+    }
+    if let Ok(path) = highlighted.build() {
+        window.paint_path(path, rgb(SELECTED_COLOR));
     }
 
     // Paint each table as a unit (faces, then outline), far to near, so the
@@ -950,10 +1064,26 @@ fn paint_viewport(
             }
         }
 
+        // Small boxes get thin, dimmer outlines so their faces stay visible
+        // instead of the whole cluster turning into one cyan mass.
+        let size = mesh
+            .vertices
+            .iter()
+            .fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |b, v| {
+                [
+                    b[0].min(v[0]),
+                    b[1].max(v[0]),
+                    b[2].min(v[1]),
+                    b[3].max(v[1]),
+                ]
+            });
+        let box_px = (size[1] - size[0]).max(size[3] - size[2]).max(0.0);
+        let small = (box_px / SMALL_BOX_PX).clamp(0.0, 1.0);
         let (width_px, color) = match emphasis {
             Emphasis::Selected => (3.0, SELECTED_COLOR),
             Emphasis::Related => (2.5, LINK_COLOR),
             Emphasis::Dimmed => (1.0, dim(LINK_COLOR)),
+            Emphasis::Normal if small < 1.0 => (1.0, fade_color(LINK_COLOR, 0.35 + 0.65 * small)),
             Emphasis::Normal => (1.5, LINK_COLOR),
         };
         let mut outline = PathBuilder::stroke(px(width_px));
