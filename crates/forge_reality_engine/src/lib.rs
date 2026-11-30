@@ -28,8 +28,8 @@ pub use workflow_actions::{
     preview_lines, script_companion_location,
 };
 
-const MIN_ZOOM: f32 = 0.1;
-const MAX_ZOOM: f32 = 4.0;
+const MIN_ZOOM: f32 = 0.005;
+const MAX_ZOOM: f32 = 200.0;
 const CAMERA_DISTANCE: f32 = 4.5;
 const FACE_VISIBILITY_EPSILON: f32 = 0.00001;
 
