@@ -107,7 +107,7 @@ pub fn paint_minimap(
     }
 
     if let Some(corners) = view_area
-        && corners.len() == 4
+        && corners.len() >= 3
     {
         let mut marker = PathBuilder::stroke(px(1.5));
         marker.move_to(to_point(corners[0]));
@@ -119,6 +119,54 @@ pub fn paint_minimap(
             window.paint_path(path, rgb(0xf5f7fa));
         }
     }
+}
+
+/// Clips `polygon` to the rectangle `[0, width] x [0, height]` (Sutherland-
+/// Hodgman). Unlike clamping each corner, this keeps the true shape of the
+/// part that lies inside, so a tilted view's outline stays meaningful.
+pub fn clip_polygon_to_rect(polygon: &[[f32; 2]], width: f32, height: f32) -> Vec<[f32; 2]> {
+    // Each edge: (axis, limit, keep the side where value >= limit?)
+    let edges = [
+        (0, 0.0, true),
+        (0, width, false),
+        (1, 0.0, true),
+        (1, height, false),
+    ];
+    let mut points = polygon.to_vec();
+    for (axis, limit, keep_greater) in edges {
+        let inside = |p: [f32; 2]| {
+            if keep_greater {
+                p[axis] >= limit
+            } else {
+                p[axis] <= limit
+            }
+        };
+        let mut clipped = Vec::with_capacity(points.len() + 2);
+        for (index, &current) in points.iter().enumerate() {
+            let previous = points[(index + points.len() - 1) % points.len()];
+            let crossing = || {
+                let t = (limit - previous[axis]) / (current[axis] - previous[axis]);
+                [
+                    previous[0] + (current[0] - previous[0]) * t,
+                    previous[1] + (current[1] - previous[1]) * t,
+                ]
+            };
+            match (inside(previous), inside(current)) {
+                (true, true) => clipped.push(current),
+                (true, false) => clipped.push(crossing()),
+                (false, true) => {
+                    clipped.push(crossing());
+                    clipped.push(current);
+                }
+                (false, false) => {}
+            }
+        }
+        points = clipped;
+        if points.is_empty() {
+            break;
+        }
+    }
+    points
 }
 
 /// What a key press meant to the search box.
@@ -169,5 +217,35 @@ pub fn edit_query(event: &KeyDownEvent, query: &mut String) -> SearchKey {
             query.push_str(&typed);
             SearchKey::Edited
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip_polygon_to_rect;
+
+    #[test]
+    fn clipping_keeps_inside_shape_instead_of_clamping_corners() {
+        // A diamond centred in a 100x100 panel but much larger than it.
+        let diamond = [[50.0, -100.0], [200.0, 50.0], [50.0, 200.0], [-100.0, 50.0]];
+        let clipped = clip_polygon_to_rect(&diamond, 100.0, 100.0);
+        assert!(clipped.len() >= 3);
+        for p in &clipped {
+            assert!((0.0..=100.0).contains(&p[0]) && (0.0..=100.0).contains(&p[1]));
+        }
+        // The diamond covers the whole panel, so every corner survives.
+        for corner in [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]] {
+            assert!(
+                clipped
+                    .iter()
+                    .any(|p| (p[0] - corner[0]).abs() < 1e-3 && (p[1] - corner[1]).abs() < 1e-3)
+            );
+        }
+    }
+
+    #[test]
+    fn polygon_fully_outside_clips_to_nothing() {
+        let outside = [[200.0, 200.0], [300.0, 200.0], [300.0, 300.0]];
+        assert!(clip_polygon_to_rect(&outside, 100.0, 100.0).is_empty());
     }
 }
