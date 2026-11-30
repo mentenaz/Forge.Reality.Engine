@@ -49,6 +49,21 @@ const MINIMAP_LINKS_FULL: f32 = 150.0;
 const MIN_DENSITY: f32 = 0.2;
 /// Boxes smaller than this (px) get thinner, dimmer outlines.
 const SMALL_BOX_PX: f32 = 12.0;
+/// Tables whose centre is this close to (or behind) the camera plane are not
+/// drawn: their projection flips and smears across the screen.
+const NEAR_CULL_DEPTH: f32 = 0.02;
+/// Most a colour fades toward the background at the far end of the scene.
+const FOG_MAX: f32 = 0.6;
+
+/// Brightness (0..1) after distance fog: nearest visible depth keeps full
+/// strength, the farthest loses `FOG_MAX`. `range` is `(nearest, farthest)`.
+fn fog_strength(depth: f32, range: (f32, f32)) -> f32 {
+    let span = range.1 - range.0;
+    if span <= f32::EPSILON {
+        return 1.0;
+    }
+    1.0 - FOG_MAX * ((depth - range.0) / span).clamp(0.0, 1.0)
+}
 
 /// Blends `color` toward the background; `strength` 1.0 keeps it unchanged.
 fn fade_color(color: u32, strength: f32) -> u32 {
@@ -536,10 +551,13 @@ impl Render for SchemaViewer {
             candidates.push((priority, own_depth, x, y, node.table_index));
         }
         candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let label_depths = candidates
+            .iter()
+            .fold((f32::MAX, f32::MIN), |r, c| (r.0.min(c.1), r.1.max(c.1)));
 
         let mut occupied: HashSet<(i32, i32)> = HashSet::new();
         let mut labels = Vec::new();
-        for (priority, _, x, y, table_index) in candidates {
+        for (priority, depth, x, y, table_index) in candidates {
             let name = &scene.schema().tables[table_index].name;
             let label_width = name.chars().count() as f32 * LABEL_CHAR_PX + 8.0;
             let (left, right) = (x - label_width / 2.0, x + label_width / 2.0);
@@ -558,8 +576,9 @@ impl Render for SchemaViewer {
             }
             let color = match priority {
                 0 => SELECTED_COLOR,
+                1 => 0xdcecff,
                 3 => 0x4a6580,
-                _ => 0xdcecff,
+                _ => fade_color(0xdcecff, fog_strength(depth, label_depths)),
             };
             labels.push(
                 div()
@@ -893,6 +912,11 @@ impl Render for SchemaViewer {
                                 if x1 < 0.0 || y1 < 0.0 || x0 > w || y0 > h {
                                     return None;
                                 }
+                                let depth = camera
+                                    .project_point_with_depth(node.transform.translation, w, h)[2];
+                                if depth <= NEAR_CULL_DEPTH {
+                                    return None;
+                                }
                                 Some((
                                     node.table_index,
                                     paint_scene.box_mesh().project(&camera, &node.transform, w, h),
@@ -1040,8 +1064,25 @@ fn paint_viewport(
     };
     order.sort_by(|left, right| mesh_depth(&left.1).total_cmp(&mesh_depth(&right.1)));
 
+    // Distance fog: blend each table toward the background by how far it is
+    // from the camera relative to the visible tables.
+    let depth_of = |index: usize| {
+        scene.node_center(index).map_or(0.0, |center| {
+            camera.project_point_with_depth(center, width, height)[2]
+        })
+    };
+    let depth_range = projected
+        .iter()
+        .map(|(index, _)| depth_of(*index))
+        .fold((f32::MAX, f32::MIN), |r, d| (r.0.min(d), r.1.max(d)));
+
     for (index, mesh) in order {
         let emphasis = emphases[*index];
+        let fog = if matches!(emphasis, Emphasis::Normal) {
+            fog_strength(depth_of(*index), depth_range)
+        } else {
+            1.0
+        };
         let mut faces = mesh.faces.iter().collect::<Vec<_>>();
         faces.sort_by(|left, right| left.depth.total_cmp(&right.depth));
         for face in faces {
@@ -1058,7 +1099,7 @@ fn paint_viewport(
                 let color = if emphasis == Emphasis::Dimmed {
                     dim(face.color)
                 } else {
-                    face.color
+                    fade_color(face.color, fog)
                 };
                 window.paint_path(path, rgb(color));
             }
@@ -1083,8 +1124,10 @@ fn paint_viewport(
             Emphasis::Selected => (3.0, SELECTED_COLOR),
             Emphasis::Related => (2.5, LINK_COLOR),
             Emphasis::Dimmed => (1.0, dim(LINK_COLOR)),
-            Emphasis::Normal if small < 1.0 => (1.0, fade_color(LINK_COLOR, 0.35 + 0.65 * small)),
-            Emphasis::Normal => (1.5, LINK_COLOR),
+            Emphasis::Normal if small < 1.0 => {
+                (1.0, fade_color(LINK_COLOR, (0.35 + 0.65 * small) * fog))
+            }
+            Emphasis::Normal => (1.5, fade_color(LINK_COLOR, fog)),
         };
         let mut outline = PathBuilder::stroke(px(width_px));
         for [start, end] in &mesh.edges {
