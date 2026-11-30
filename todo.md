@@ -50,3 +50,56 @@
   window-surface runs on an NVIDIA GeForce GTX 680. GPU timestamp runs force a
   GPU wait, so their frame intervals are diagnostic rather than normal
   interactive pacing.
+
+## Roadmap: toward a production engine
+
+Not urgent, done slowly, one item at a time. The full write-up (current state, gaps, decisions,
+risks, performance budgets, how to work through it) is in [docs/ROADMAP.md](docs/ROADMAP.md).
+Workflow and database adapters, and replacing `gpui_flow` in Forge Super, come last.
+
+Effort is in focused working days for one developer. Tick an item here when it is merged.
+
+### M0: Foundations (1 to 2 days)
+
+- [ ] CI: fmt, clippy with warnings denied, tests on Windows and Linux, docs, `cargo deny`.
+- [ ] `rust-toolchain.toml`, `rustfmt.toml`, `[workspace.lints]` inherited by every crate.
+- [ ] `deny.toml` (GPL-compatible licences, advisories, allowed git sources for `wgpu` and GPUI).
+- [ ] `CHANGELOG.md`, `SECURITY.md`, a versioning note, `#![warn(missing_docs)]` on library crates.
+- [ ] Decide how CI runs the GPU tests (software adapter, or skip with a clear message).
+
+### M1: Scene foundation (5 to 8 days)
+
+- [ ] Decide D1: own math types or a library (before any code).
+- [ ] Stable object IDs instead of list indexes.
+- [ ] Scene graph with parent and child transforms; propagate only on change.
+- [ ] Quaternions and a matrix type (keep the Euler API as a compatibility layer).
+- [ ] Bounding boxes and spheres; ray casting; picking moved onto it.
+- [ ] Tests: moving a parent keeps child local transforms; picking matches the old screen index.
+
+### M2: A graph-capable engine (12 to 19 days)
+
+- [ ] Connection primitives: lines, curves, arrows as batched geometry.
+- [ ] Instanced node rendering and incremental scene updates; split the renderer `lib.rs`.
+- [ ] Camera upgrades: projection settings, fly-to, saved views; honour the focus target.
+
+### M3: A richer engine (18 to 30 days)
+
+- [ ] Labels in 3D (decide D2 first).
+- [ ] Materials, transparency, level of detail.
+- [ ] Hover, box select, move, rotate and scale handles.
+
+### M4: Hardening (8 to 13 days)
+
+- [ ] Typed errors in library crates; input limits on every parser; a versioned scene format.
+- [ ] Document every public item.
+- [ ] Property tests, parser fuzzing, golden-image tests, benchmarks that fail CI on regressions.
+
+### M5: GPUI integration (spike 3 to 5 days, then unknown)
+
+- [ ] Spike: how GPUI presents an external texture on Windows, macOS and Linux; document it.
+- [ ] Decide D4, then implement the chosen path.
+
+### Last
+
+- [ ] Domain adapters, a shared graph model, layout providers, and moving Forge Super's
+  `gpui_flow` users onto it, in stages (see the roadmap).

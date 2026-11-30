@@ -1,0 +1,206 @@
+# Roadmap: from prototype to a production engine
+
+Status: **proposal, written 30 November 2026.** Not urgent. This is a slow-paced, long-running
+effort: one small item at a time, each one tested and usable before the next begins.
+
+Workflow and database visualisation (the adapters, the Designer and schema views, replacing
+`gpui_flow` in Forge Super) are deliberately **last**. This document is about the engine itself.
+
+## 1. Where the engine is today
+
+Facts below were read from the code and `docs/ENGINE_CONTEXT.md` on 30 November 2026. Nothing
+here was measured by building.
+
+**Core crate (`forge_reality_engine`, no GPUI or WGPU dependency, only `serde` and `serde_json`)**
+
+- `Camera`: yaw, pitch, roll, zoom and an orbit `target`. Presets (front, top, isometric), orbit,
+  zoom, pan, fit to points, animated move of the target, unproject to a plane.
+- `Transform`: translation, Euler rotation, scale. `Mesh`: vertices and polygon faces with a colour
+  per face, checked on construction. Built-in cube and pyramid. Wavefront OBJ import (positions and
+  faces only).
+- CPU projection with depth-sorted faces and outlines of front-facing faces only. A minimap, a
+  screen-space index used for picking, and a deterministic 25/100/400-object stress scene.
+- Workflow and database parsers and scene builders (`workflow.rs`, `schema.rs`, about 2,400 lines).
+  These are domain code and are out of scope for this roadmap until the end.
+
+**WGPU renderer (`forge_reality_renderer_wgpu`)**
+
+- Depth-buffered triangle rendering, flat directional lighting, near and far clipping, a depth-tested
+  selection outline, an on-screen inspector panel (8x8 bitmap font), offscreen RGBA output and
+  window-surface output, bounded benchmarks.
+- A GPUI preview exists in `examples/gpui_demo`, which reads each frame back to the CPU. It is not
+  zero-copy.
+
+**Quality baseline**
+
+- 99 tests (71 engine, 15 renderer, 13 demo). No `unsafe` and no `unwrap()`.
+- No CI, no pinned toolchain, no lint policy, no `cargo-deny`, no CHANGELOG or security policy.
+- 43 of 106 public items in the core crate have doc comments. Errors are mostly `anyhow`.
+- The parsers have no input size limits.
+- GPUI is pinned to a Forge Super commit; `wgpu` is pinned to a git revision that is the same one
+  Forge Super uses.
+
+## 2. What is missing
+
+| Layer | Missing |
+|---|---|
+| Scene model | No scene graph (parent and child transforms). No stable object IDs: selection is an index. A scene is a list of `(mesh, transform)` pairs and any change rebuilds it. No bounding volumes, no spatial index. |
+| Math | Euler angles only (no quaternions, no smooth rotation blending). No matrix type; points are `[f32; 3]`. |
+| Camera | The GPU renderer ignores the camera's focus target. No free navigation, no animated transitions, no saved views, no explicit projection or field-of-view settings. |
+| Geometry | Only cube, pyramid and OBJ. No sphere, cylinder or plane. **No line, curve or arrow primitives, which a graph needs for connections.** No text in 3D. |
+| Rendering | Flat colour per face: no materials or smooth shading. No instancing, no level of detail, no culling against the view frustum (only near and far clipping). Transparency and anti-aliasing: not confirmed either way. |
+| Interaction | Picking works on screen position per object, with no ray casting. No box select, no hover, no move, rotate or scale handles. |
+| Integration | The picture reaches GPUI through a CPU readback. On Windows GPUI draws with DirectX and on macOS with Metal; only Linux and the web use `wgpu`, so sharing the host's GPU device is not available there. |
+| Formats | OBJ positions and faces only. No scene save or load. No normals or materials. |
+| Quality | See "Quality baseline" above. |
+
+## 3. Principles
+
+1. **The core stays independent.** `forge_reality_engine` must not depend on GPUI, WGPU or Forge
+   Super. This is also the rule in `AGENTS.md`.
+2. **One item at a time.** Each item gets a branch, tests first, a working demo at the end, and a
+   CHANGELOG line. Do not start the next until the current one is merged.
+3. **Keep the working prototype working.** The existing demo, viewers and benchmarks are the
+   regression harness. Do not remove them before the replacement passes the same checks.
+4. **Small steps, measured.** Validate behaviour and platform support before adding advanced
+   features (the existing advice in `ENGINE_CONTEXT.md`).
+5. **No speculative dependencies.** A new dependency needs a written reason in the item that adds it.
+6. **Re-estimate at every milestone.** The estimates below are rough and get firmer as items land.
+7. **Parked is allowed.** An item can wait. Nothing here is on a deadline.
+
+## 4. Milestones
+
+Effort is in focused working days for one developer, tests included. Calendar time is much longer
+at a slow pace. "Risk" is the chance that the estimate is badly wrong.
+
+### M0: Foundations (1 to 2 days, low risk)
+
+Make the project safe to change. Do this first.
+
+- [ ] CI workflow: `cargo fmt --check`, `cargo clippy --workspace --all-targets` with warnings denied,
+  tests on Windows and Linux, `cargo doc`, `cargo deny check`.
+- [ ] `rust-toolchain.toml`, `rustfmt.toml`, and a `[workspace.lints]` policy inherited by every crate.
+- [ ] `deny.toml` (licences compatible with GPL-3.0-or-later, advisories, duplicate versions, the git
+  sources for `wgpu` and GPUI explicitly allowed).
+- [ ] `CHANGELOG.md`, `SECURITY.md`, a short versioning note, and `#![warn(missing_docs)]` on the
+  library crates.
+- [ ] GPU tests: decide how CI runs them (a software adapter, or skip with a clear message).
+
+Done when: every push runs the checks and they pass; the lint policy is in force.
+
+### M1: Scene foundation (5 to 8 days, low to medium risk)
+
+The base everything else sits on. All in the core crate, testable without a GPU.
+
+- [ ] **Decision D1** (below): own math types or a library, made once, before any code.
+- [ ] Stable object IDs, so selection and updates stop depending on list order.
+- [ ] Scene graph: parent and child transforms, with local and world transforms and propagation only
+  when something changed.
+- [ ] Quaternion rotation (keep the Euler API as a compatibility layer) and a matrix type.
+- [ ] Bounding boxes and spheres per object and for the whole scene.
+- [ ] Ray casting against those bounds and against meshes; picking moves onto it.
+- [ ] Tests that matter: moving a parent leaves child local transforms unchanged and updates world
+  transforms; picking agrees with the old screen-space index on the existing stress scenes.
+
+Done when: the existing demos work unchanged on the new model, and the old screen index is either
+removed or proven equal.
+
+### M2: A graph-capable engine (about 12 to 19 days, medium risk)
+
+- [ ] **Connection primitives**: lines, curves and arrows as batched geometry (4 to 6 days).
+- [ ] **Instanced node rendering and incremental scene updates**, and split the 1,900-line renderer
+  `lib.rs` into modules (5 to 8 days). Moving one node must not rebuild the scene.
+- [ ] **Camera upgrades**: projection settings, near and far control, smooth fly-to, saved views; the
+  renderer honours the focus target (3 to 5 days).
+
+Done when: a few thousand nodes and their connections render smoothly and can be selected and moved,
+measured and recorded against the performance budgets in section 6.
+
+### M3: A richer engine (about 18 to 30 days, medium to high risk)
+
+- [ ] **Labels in 3D** (6 to 10 days, high risk). Text must stay sharp and readable at distance.
+  Decision D2.
+- [ ] **Materials, transparency and level of detail** (6 to 10 days).
+- [ ] **Interaction**: hover, box select, move, rotate and scale handles (6 to 10 days).
+
+### M4: Hardening (about 8 to 13 days, low to medium risk)
+
+- [ ] Typed errors in the library crates (keep `anyhow` for examples and binaries).
+- [ ] Input limits on every parser (file size, nesting depth, node and edge counts), a versioned
+  scene format with migration, and no panics in library code.
+- [ ] Documentation of every public item.
+- [ ] Property tests for transforms and projection, fuzzing for the parsers, golden-image tests for
+  the renderer, determinism tests for layouts, benchmarks that fail CI on regressions.
+
+### M5: GPUI integration (unknown, high risk)
+
+Start with a **spike of 3 to 5 days** after M1 to learn what is actually possible, then decide.
+
+- [ ] Find out how GPUI presents an external texture on each platform, and what `wgpu` backend and
+  version each platform uses. Document the answer.
+- [ ] Decide: keep readback (acceptable for small scenes), draw through GPUI's own painting, or
+  interop with DirectX and Metal. Decision D4.
+- [ ] Implement the chosen path (5 to 15 days or more; this number is a guess until the spike).
+
+### Last: domain adapters (not estimated here)
+
+Workflow and database adapters, a shared graph model, layout providers, and moving Forge Super's
+`gpui_flow` users onto it. These come after the engine is solid. The staged approach discussed on
+30 November 2026: a GPUI-free graph core first, then one feature at a time, with the 3D view as an
+optional extra.
+
+## 5. Totals
+
+| Scope | Focused days |
+|---|---|
+| Production-quality core (M0, M1, parts of M2 and M4) | about 23 to 37 |
+| Graph-capable engine (M2 added) | add 12 to 19 |
+| Richer engine (M3 added) | add 18 to 30 |
+| Hardening (M4 in full) | add 8 to 13 |
+| GPUI integration (M5) | unknown; spike first |
+
+At a slow pace this is months, not weeks. The estimates are only a way to compare items and to notice
+when one is running far over.
+
+## 6. Performance budgets (targets to measure, not current results)
+
+| Workload | Target |
+|---|---|
+| Small | 100 nodes, 200 connections |
+| Medium | 1,000 nodes, 2,000 connections |
+| Large | 5,000 nodes, 10,000 connections (a stress test, not a minimum) |
+| Frame rate | 60 frames per second |
+| Dragging a node | No full scene rebuild |
+| Camera movement | No per-frame work that scales with unchanged geometry |
+
+The existing stress scenes (25, 100 and 400 objects) and benchmarks are the starting point. The
+renderer's CPU timings are directional only (see `ENGINE_CONTEXT.md`).
+
+## 7. Decisions to make
+
+| # | Decision | When | Notes |
+|---|---|---|---|
+| D1 | Math: keep own `[f32; 3]` helpers, or adopt a library such as `glam` | Start of M1 | Pick one representation; avoid converting between several in hot paths. The `glam` version in an earlier draft was a suggestion, not a confirmed choice. |
+| D2 | Text in 3D: an existing text-rendering library, or an own glyph or signed-distance atlas | Before M3 text | A dependency needs a written reason. |
+| D3 | Licence of new crates. Today the workspace is GPL-3.0-or-later; Forge Super's vendored `gpui_flow` is MIT | Before moving any code between them | If the goal is a library other Rust developers can use, GPL limits adoption. Do not silently change an existing crate's licence. |
+| D4 | GPUI integration path | After the M5 spike | See the platform note in section 2. |
+| D5 | Where a future graph core lives: this repository or Forge Super | Before the domain stage | Suggested: inside Forge Super first, with no GPUI or WGPU dependency. |
+| D6 | The `wgpu` pin | Ongoing | Keep it identical to Forge Super's. Move to a release when the one Forge Super uses allows it. |
+
+## 8. Risks
+
+- **Text rendering** often takes longer than expected.
+- **GPU integration on Windows** may force a design change.
+- **Performance targets** depend on instancing and on hardware not yet measured.
+- **Dependency drift**: GPUI and `wgpu` are git pins. Bumping the GPUI pin needs a rebuild and a look
+  at the demos each time (the pin was last moved to Forge Super `63894e4e66` on 30 November 2026).
+- **Scope creep**: a nicer renderer is tempting. M1 and M2 matter more than any visual effect.
+
+## 9. How to work through this slowly
+
+1. Pick the next unchecked item in order. Skip nothing in M0.
+2. Make a branch named after the item. Write the tests first where that is possible.
+3. Keep the demo and the benchmarks working. Note any change in their results in the CHANGELOG.
+4. Merge the item, tick it here and in `todo.md`, and note the date.
+5. At the end of each milestone, re-read this document and update the estimates and decisions.
+6. If an item is blocked or loses priority, write why under it and move on.
