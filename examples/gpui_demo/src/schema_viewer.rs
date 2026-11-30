@@ -5,7 +5,8 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use forge_reality_engine::{
     Camera, Minimap, ProjectedMesh, SchemaMatch, SchemaScene, box_screen_bounds, parse_schema,
@@ -49,11 +50,52 @@ const MINIMAP_LINKS_FULL: f32 = 150.0;
 const MIN_DENSITY: f32 = 0.2;
 /// Boxes smaller than this (px) get thinner, dimmer outlines.
 const SMALL_BOX_PX: f32 = 12.0;
-/// Tables whose centre is this close to (or behind) the camera plane are not
-/// drawn: their projection flips and smears across the screen.
-const NEAR_CULL_DEPTH: f32 = 0.02;
+/// Opt-in frame timing (`FORGE_FRAME_STATS=1`): average prepaint (projection)
+/// and paint time over 60 frames, printed to stderr.
+static PREPAINT_NANOS: AtomicU64 = AtomicU64::new(0);
+static PAINT_NANOS: AtomicU64 = AtomicU64::new(0);
+static LINK_NANOS: AtomicU64 = AtomicU64::new(0);
+static LINK_COUNT: AtomicUsize = AtomicUsize::new(0);
+static BOX_COUNT: AtomicUsize = AtomicUsize::new(0);
+static DOT_COUNT: AtomicUsize = AtomicUsize::new(0);
+static BOX_NANOS: AtomicU64 = AtomicU64::new(0);
+static FRAMES: AtomicUsize = AtomicUsize::new(0);
+
+fn stats_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FORGE_FRAME_STATS").is_some())
+}
+
+fn record_paint(nanos: u64, tables: usize, tiny: usize) {
+    PAINT_NANOS.fetch_add(nanos, Ordering::Relaxed);
+    BOX_COUNT.fetch_add(tables, Ordering::Relaxed);
+    DOT_COUNT.fetch_add(tiny, Ordering::Relaxed);
+    let frames = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    if frames >= 60 {
+        let prepaint = PREPAINT_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
+        let paint = PAINT_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
+        let links = LINK_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
+        let link_count = LINK_COUNT.swap(0, Ordering::Relaxed) / 60;
+        let boxes_ms = BOX_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
+        let box_count = BOX_COUNT.swap(0, Ordering::Relaxed) / 60;
+        let dot_count = DOT_COUNT.swap(0, Ordering::Relaxed) / 60;
+        FRAMES.store(0, Ordering::Relaxed);
+        eprintln!(
+            "frame stats (avg of 60): project {prepaint:.2} ms | paint {paint:.2} ms = links {links:.2} ms              (~{link_count}) + boxes {boxes_ms:.2} ms (~{box_count} full, ~{dot_count} dots)"
+        );
+    }
+}
+
 /// Most a colour fades toward the background at the far end of the scene.
 const FOG_MAX: f32 = 0.6;
+/// Plain boxes smaller than this (px) are painted as one flat dot instead of
+/// a projected mesh: fewer paths and no per-box projection.
+const TINY_BOX_PX: f32 = 10.0;
+/// Most links drawn per frame when more are visible; an evenly spaced subset
+/// is kept (the selection's links always are).
+const MAX_DRAWN_LINKS: usize = 1500;
+/// Flat colour of a tiny box before fog.
+const TINY_BOX_COLOR: u32 = 0x2f7aa8;
 
 /// Brightness (0..1) after distance fog: nearest visible depth keeps full
 /// strength, the farthest loses `FOG_MAX`. `range` is `(nearest, farthest)`.
@@ -501,7 +543,8 @@ impl Render for SchemaViewer {
         let viewport = window.viewport_size();
         let (width, height) = (viewport.width.as_f32(), viewport.height.as_f32());
 
-        let emphases = self.emphases();
+        let emphases = Rc::new(self.emphases());
+        let paint_emphases = Rc::clone(&emphases);
 
         // One index per frame answers every label-occlusion question quickly.
         let screen_index = scene.screen_index(&camera, width, height);
@@ -902,38 +945,54 @@ impl Render for SchemaViewer {
                 canvas(
                     move |bounds, _, _| {
                         let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-                        // Off-screen tables are not projected or painted.
-                        paint_scene
-                            .nodes()
-                            .iter()
-                            .filter_map(|node| {
-                                let [x0, y0, x1, y1] =
-                                    box_screen_bounds(&camera, &node.transform, w, h);
-                                if x1 < 0.0 || y1 < 0.0 || x0 > w || y0 > h {
-                                    return None;
-                                }
-                                let depth = camera
-                                    .project_point_with_depth(node.transform.translation, w, h)[2];
-                                if depth <= NEAR_CULL_DEPTH {
-                                    return None;
-                                }
-                                Some((
+                        // Off-screen and behind-the-camera tables are skipped.
+                        // Tiny plain boxes skip the full mesh projection and
+                        // are painted as flat dots.
+                        let started = stats_enabled().then(Instant::now);
+                        let mut full = Vec::new();
+                        let mut tiny = Vec::new();
+                        for node in paint_scene.nodes() {
+                            let [x0, y0, x1, y1] = box_screen_bounds(&camera, &node.transform, w, h);
+                            if x1 < 0.0 || y1 < 0.0 || x0 > w || y0 > h {
+                                continue;
+                            }
+                            if camera.is_behind_near_plane(node.transform.translation) {
+                                continue;
+                            }
+                            let extent = (x1 - x0).max(y1 - y0);
+                            if extent < TINY_BOX_PX
+                                && paint_emphases[node.table_index] == Emphasis::Normal
+                            {
+                                tiny.push((node.table_index, [x0, y0, x1, y1]));
+                            } else {
+                                full.push((
                                     node.table_index,
                                     paint_scene.box_mesh().project(&camera, &node.transform, w, h),
-                                ))
-                            })
-                            .collect::<Vec<_>>()
+                                ));
+                            }
+                        }
+                        if let Some(started) = started {
+                            PREPAINT_NANOS
+                                .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        }
+                        (full, tiny)
                     },
-                    move |bounds, projected, window, _| {
+                    move |bounds, (projected, tiny), window, _| {
+                        let started = stats_enabled().then(Instant::now);
+                        let counts = (projected.len(), tiny.len());
                         paint_viewport(
                             bounds,
                             &projected,
+                            &tiny,
                             &scene,
                             &camera,
                             selected,
                             &emphases,
                             window,
-                        )
+                        );
+                        if let Some(started) = started {
+                            record_paint(started.elapsed().as_nanos() as u64, counts.0, counts.1);
+                        }
                     },
                 )
                 .absolute()
@@ -968,6 +1027,7 @@ impl Render for SchemaViewer {
 fn paint_viewport(
     bounds: Bounds<gpui::Pixels>,
     projected: &[(usize, ProjectedMesh)],
+    tiny: &[(usize, [f32; 4])],
     scene: &SchemaScene,
     camera: &Camera,
     selected: Option<usize>,
@@ -978,6 +1038,7 @@ fn paint_viewport(
     let (width, height) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
     let to_point = |p: [f32; 2]| point(origin.x + px(p[0]), origin.y + px(p[1]));
 
+    let link_started = stats_enabled().then(Instant::now);
     // Relation links first so table boxes cover anything behind them. Links
     // touching the selection are highlighted. The rest fade with their
     // on-screen length (long links cause the "hairball") in a few brightness
@@ -1004,6 +1065,20 @@ fn paint_viewport(
             (!off_screen).then_some((from, to, start, end))
         })
         .collect::<Vec<_>>();
+    let visible = if visible.len() > MAX_DRAWN_LINKS {
+        let stride = visible.len().div_ceil(MAX_DRAWN_LINKS);
+        visible
+            .into_iter()
+            .enumerate()
+            .filter(|(position, (from, to, _, _))| {
+                position % stride == 0 || selected.is_some_and(|s| s == *from || s == *to)
+            })
+            .map(|(_, link)| link)
+            .collect()
+    } else {
+        visible
+    };
+    let visible_link_count = visible.len();
     let crowded = visible.len() > LINK_DENSITY_FULL;
     let density = (LINK_DENSITY_FULL as f32 / visible.len().max(1) as f32).clamp(MIN_DENSITY, 1.0);
     if crowded {
@@ -1056,6 +1131,11 @@ fn paint_viewport(
         window.paint_path(path, rgb(SELECTED_COLOR));
     }
 
+    if let Some(started) = link_started {
+        LINK_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        LINK_COUNT.fetch_add(visible_link_count, Ordering::Relaxed);
+    }
+
     // Paint each table as a unit (faces, then outline), far to near, so the
     // edges of a box behind another are covered by the nearer box.
     let mut order = projected.iter().collect::<Vec<_>>();
@@ -1064,6 +1144,7 @@ fn paint_viewport(
     };
     order.sort_by(|left, right| mesh_depth(&left.1).total_cmp(&mesh_depth(&right.1)));
 
+    let box_started = stats_enabled().then(Instant::now);
     // Distance fog: blend each table toward the background by how far it is
     // from the camera relative to the visible tables.
     let depth_of = |index: usize| {
@@ -1073,8 +1154,32 @@ fn paint_viewport(
     };
     let depth_range = projected
         .iter()
-        .map(|(index, _)| depth_of(*index))
+        .map(|(index, _)| *index)
+        .chain(tiny.iter().map(|(index, _)| *index))
+        .map(depth_of)
         .fold((f32::MAX, f32::MIN), |r, d| (r.0.min(d), r.1.max(d)));
+
+    // Tiny boxes: one fill path per fog bucket, painted before the full ones.
+    const DOT_BUCKETS: usize = 4;
+    let mut dots: Vec<PathBuilder> = (0..DOT_BUCKETS).map(|_| PathBuilder::fill()).collect();
+    for (index, [x0, y0, x1, y1]) in tiny {
+        let fog = fog_strength(depth_of(*index), depth_range);
+        let bucket = (((1.0 - fog) / FOG_MAX) * (DOT_BUCKETS - 1) as f32).round() as usize;
+        let dot = &mut dots[bucket.min(DOT_BUCKETS - 1)];
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (hw, hh) = (((x1 - x0) / 2.0).max(1.0), ((y1 - y0) / 2.0).max(1.0));
+        dot.move_to(to_point([cx - hw, cy - hh]));
+        dot.line_to(to_point([cx + hw, cy - hh]));
+        dot.line_to(to_point([cx + hw, cy + hh]));
+        dot.line_to(to_point([cx - hw, cy + hh]));
+        dot.close();
+    }
+    for (bucket, dot) in dots.into_iter().enumerate().rev() {
+        let fog = 1.0 - FOG_MAX * bucket as f32 / (DOT_BUCKETS - 1) as f32;
+        if let Ok(path) = dot.build() {
+            window.paint_path(path, rgb(fade_color(TINY_BOX_COLOR, fog)));
+        }
+    }
 
     for (index, mesh) in order {
         let emphasis = emphases[*index];
@@ -1086,6 +1191,11 @@ fn paint_viewport(
         let mut faces = mesh.faces.iter().collect::<Vec<_>>();
         faces.sort_by(|left, right| left.depth.total_cmp(&right.depth));
         for face in faces {
+            // Faces turned away from the camera are always hidden behind the
+            // box's own front faces, so painting them is wasted work.
+            if !face.visible {
+                continue;
+            }
             let Some(first) = face.points.first() else {
                 continue;
             };
@@ -1141,6 +1251,9 @@ fn paint_viewport(
         if let Ok(path) = outline.build() {
             window.paint_path(path, rgb(color));
         }
+    }
+    if let Some(started) = box_started {
+        BOX_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 }
 
