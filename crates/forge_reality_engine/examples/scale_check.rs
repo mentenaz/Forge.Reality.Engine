@@ -99,7 +99,7 @@ fn main() {
             std::fs::write(&name, generate_workflow(containers, children)).expect("write workflow");
             println!("wrote {name}");
         }
-        for tables in [100, 300, 1000] {
+        for tables in [100, 300, 1000, 5000] {
             let name = format!("{dir}/big-{tables}.schema.json");
             std::fs::write(&name, generate_schema(tables)).expect("write schema");
             println!("wrote {name}");
@@ -169,7 +169,7 @@ fn main() {
     }
 
     println!("== schema ==");
-    for tables in [100, 300, 1000] {
+    for tables in [100, 300, 1000, 5000] {
         let json = generate_schema(tables);
         let schema = time(&format!("parse ({tables} tables)"), || {
             parse_schema(&json).expect("generated schema is valid")

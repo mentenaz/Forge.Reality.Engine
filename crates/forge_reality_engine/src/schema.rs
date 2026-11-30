@@ -382,6 +382,9 @@ impl SchemaScene {
         }
         let mut best: Option<(f32, usize)> = None;
         for node in &self.nodes {
+            if camera.is_behind_near_plane(node.transform.translation) {
+                continue;
+            }
             // Cheap screen-bounds test before projecting the whole mesh.
             let [x0, y0, x1, y1] = box_screen_bounds(camera, &node.transform, width, height);
             if x < x0 - 1.0 || x > x1 + 1.0 || y < y0 - 1.0 || y > y1 + 1.0 {
@@ -396,12 +399,16 @@ impl SchemaScene {
     /// frame, then use it for many picks (for example label occlusion).
     pub fn screen_index(&self, camera: &Camera, width: f32, height: f32) -> ScreenIndex {
         ScreenIndex::build(
-            self.nodes.iter().enumerate().map(|(index, node)| {
-                (
-                    index,
-                    box_screen_bounds(camera, &node.transform, width, height),
-                )
-            }),
+            self.nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| !camera.is_behind_near_plane(node.transform.translation))
+                .map(|(index, node)| {
+                    (
+                        index,
+                        box_screen_bounds(camera, &node.transform, width, height),
+                    )
+                }),
             width,
             height,
         )
@@ -900,6 +907,29 @@ mod tests {
         assert_eq!(scene.pick(&camera, 2.0, 2.0, 800.0, 600.0), None);
         assert_eq!(scene.pick(&camera, f32::NAN, 0.0, 800.0, 600.0), None);
         assert_eq!(scene.pick(&camera, 1.0, 1.0, 0.0, 600.0), None);
+    }
+
+    #[test]
+    fn tables_behind_the_camera_are_neither_picked_nor_indexed() {
+        let schema = parse_schema(SAMPLE).expect("sample schema is valid");
+        let scene = SchemaScene::new(schema);
+        let mut camera = Camera::front();
+        let center = scene.node_center(1).expect("table exists");
+        let [x, y] = camera.project_point(center, 800.0, 600.0);
+        assert!(!camera.is_behind_near_plane(center));
+        assert_eq!(scene.pick(&camera, x, y, 800.0, 600.0), Some(1));
+
+        // Move the camera target far in front of the table, so the table
+        // ends up behind the camera plane.
+        camera.target = [center[0], center[1], center[2] - 8.0];
+        assert!(camera.is_behind_near_plane(center));
+        let [x, y] = camera.project_point(center, 800.0, 600.0);
+        assert_eq!(scene.pick(&camera, x, y, 800.0, 600.0), None);
+        let index = scene.screen_index(&camera, 800.0, 600.0);
+        assert_eq!(
+            scene.pick_with_index(&index, &camera, x, y, 800.0, 600.0),
+            None
+        );
     }
 
     #[test]

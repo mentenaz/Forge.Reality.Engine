@@ -31,6 +31,9 @@ pub use workflow_actions::{
 const MIN_ZOOM: f32 = 0.005;
 const MAX_ZOOM: f32 = 200.0;
 const CAMERA_DISTANCE: f32 = 4.5;
+/// Normalised depth (0 = camera plane, 1 = far) at or below which a point
+/// counts as behind the near plane: its perspective projection flips.
+pub const NEAR_CULL_DEPTH: f32 = 0.02;
 const FACE_VISIBILITY_EPSILON: f32 = 0.00001;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,6 +196,13 @@ impl Camera {
     pub fn project_point(&self, point: [f32; 3], width: f32, height: f32) -> [f32; 2] {
         let view_point = self.rotate_point(point);
         self.project_view_point(view_point, width, height)
+    }
+
+    /// `true` when `point` is at or behind the near plane, so its projection
+    /// is meaningless and it should be neither drawn nor picked.
+    pub fn is_behind_near_plane(&self, point: [f32; 3]) -> bool {
+        let [_, _, z] = self.rotate_point(point);
+        (CAMERA_DISTANCE - z) / (2.0 * CAMERA_DISTANCE) <= NEAR_CULL_DEPTH
     }
 
     pub fn project_point_with_depth(&self, point: [f32; 3], width: f32, height: f32) -> [f32; 3] {
