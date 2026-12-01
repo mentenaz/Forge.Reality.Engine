@@ -10,6 +10,8 @@ engine.
 ## Current structure
 
 - `crates/forge_reality_engine` contains GPUI-independent geometry code.
+- `crates/forge_reality_generator` writes large workflow and schema test inputs
+  (see `forge-reality-generate --help` in its source); it depends only on the engine.
 - `examples/gpui_demo` is the desktop demo and depends on both the engine
   crate and GPUI.
 - The engine's `Camera` stores yaw, pitch, roll, and zoom, provides front,

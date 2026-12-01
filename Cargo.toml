@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/forge_reality_engine",
+    "crates/forge_reality_generator",
     "crates/forge_reality_renderer_wgpu",
     "examples/gpui_demo",
 ]

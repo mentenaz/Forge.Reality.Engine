@@ -33,6 +33,8 @@ cargo run -p forge-reality-engine-demo                                   # CPU-p
 cargo run -p forge-reality-engine-demo --bin forge-reality-schema-viewer [-- schema.json]   # 3D DB-schema navigator
 cargo run -p forge-reality-engine-demo --bin forge-reality-workflow-viewer [-- X.flow.json]   # read-only 3D workflow viewer
 cargo run --release -p forge-reality-engine --example scale_check [-- --write <dir>]   # engine timings on generated big workflows/schemas
+cargo run --release -p forge-reality-generator -- workflow examples/workflows/Order_Processing.flow.json --copies 97 --lanes 14 --out <dir>/big.flow.json   # N copies of a flow (+ matching layout)
+cargo run --release -p forge-reality-generator -- schema --tables 5000 --out <dir>/big.schema.json   # a schema of any size
 cargo run -p forge-reality-engine-demo --example stress --release        # GPUI stress scene
 cargo run -p forge-reality-engine-demo --bin forge-reality-wgpu-gpui [-- --obj examples/models/cube.obj]
 cargo run -p forge-reality-renderer-wgpu --example render_scene          # writes target\depth-buffered-scene.ppm
@@ -42,9 +44,10 @@ cargo run --release -p forge-reality-renderer-wgpu --example window_viewer -- --
 
 ## Architecture
 
-Three workspace members (package names use hyphens, directories use underscores):
+Four workspace members (package names use hyphens, directories use underscores):
 
 - `crates/forge_reality_engine` (`forge-reality-engine`) — GPUI-free math/geometry: `Camera` (yaw/pitch/roll/zoom, front/top/isometric presets, projection), `Mesh` (vertices + polygon faces, validated on construction), `Transform` (translation, Euler rotation, scale), `obj.rs` (Wavefront OBJ import), and `stress_scene.rs` (`build_stress_scene`, the deterministic 25/100/400-object workloads), and `schema.rs` (JSON database schema -> box layout, links, picking; viewer is `examples/gpui_demo/src/schema_viewer.rs`; it and `workflow_viewer.rs` share `viewer_common.rs`, included with `#[path]`), and `workflow.rs` (`*.flow.json` + optional layout -> nested container placement, `runAfter` edges; viewer is `workflow_viewer.rs`). `Camera::top()/isometric()` look down on the scene (positive pitch; +Y faces visible); `Camera::fit_to_points` frames a set of points. Camera, mesh, transform and projection math belong here, never in the demo.
+- `crates/forge_reality_generator` (`forge-reality-generator`, binary `forge-reality-generate`) — writes large test inputs: `replicate_workflow` copies a `*.flow.json` N times in parallel lanes (and, if the source has a `.flow.layout.json`, a matching layout that keeps every copy's hand-arranged positions in a grid of cells), `generate_schema` builds a schema of any size. Output is checked with the engine's own parsers.
 - `crates/forge_reality_renderer_wgpu` — separate offscreen/windowed WGPU rasterizer (`src/lib.rs`): CPU transforms and triangulates faces, then draws with a color target plus `Depth32Float` depth buffer and reads RGBA back. Its `examples/` hold `render_scene`, `window_viewer` (own window, picking, inspector, lighting, near/far clipping, surface benchmarks), and `benchmark` (offscreen timings).
 - `examples/gpui_demo` (`forge-reality-engine-demo`) — GPUI presentation only. `main.rs` is the CPU-projected demo; `wgpu_host.rs` backs the `forge-reality-wgpu-gpui` binary, which copies WGPU offscreen pixels through CPU memory into a GPUI image (not zero-copy). `examples/stress.rs` is the GPUI stress example.
 

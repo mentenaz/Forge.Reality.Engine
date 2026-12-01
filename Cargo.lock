@@ -1460,6 +1460,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-reality-generator"
+version = "0.1.0"
+dependencies = [
+ "forge-reality-engine",
+ "serde_json",
+]
+
+[[package]]
 name = "forge-reality-renderer-wgpu"
 version = "0.1.0"
 dependencies = [
