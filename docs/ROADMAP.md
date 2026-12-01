@@ -77,16 +77,22 @@ at a slow pace. "Risk" is the chance that the estimate is badly wrong.
 
 Make the project safe to change. Do this first.
 
-- [ ] CI workflow: `cargo fmt --check`, `cargo clippy --workspace --all-targets` with warnings denied,
+- [x] CI workflow: `cargo fmt --check`, `cargo clippy --workspace --all-targets` with warnings denied,
   tests on Windows and Linux, `cargo doc`, `cargo deny check`.
-- [ ] `rust-toolchain.toml`, `rustfmt.toml`, and a `[workspace.lints]` policy inherited by every crate.
-- [ ] `deny.toml` (licences compatible with GPL-3.0-or-later, advisories, duplicate versions, the git
+- [x] `rust-toolchain.toml`, `rustfmt.toml`, and a `[workspace.lints]` policy inherited by every crate.
+- [x] `deny.toml` (licences compatible with GPL-3.0-or-later, advisories, duplicate versions, the git
   sources for `wgpu` and GPUI explicitly allowed).
-- [ ] `CHANGELOG.md`, `SECURITY.md`, a short versioning note, and `#![warn(missing_docs)]` on the
-  library crates.
-- [ ] GPU tests: decide how CI runs them (a software adapter, or skip with a clear message).
+- [x] `CHANGELOG.md`, `SECURITY.md` and a short versioning note.
+- [ ] `#![warn(missing_docs)]` on the library crates. Moved to M4 (1 Dec 2026): about 210 public
+  items have no doc comment and CI denies warnings. The lint is in `[workspace.lints]`, commented out.
+- [x] GPU tests: no test needs a GPU or a window, so all tests run on every runner; GPU and window
+  examples are compiled but not run (decided 1 Dec 2026).
 
 Done when: every push runs the checks and they pass; the lint policy is in force.
+
+**Status (1 Dec 2026):** done except `missing_docs`, which moved to M4. CI is green on Windows
+and Linux; `cargo deny check` passes (five "unmaintained" notices for GPUI's transitive crates are
+ignored in `deny.toml`, with reasons).
 
 ### M1: Scene foundation (5 to 8 days, low to medium risk)
 
@@ -128,7 +134,7 @@ measured and recorded against the performance budgets in section 6.
 - [ ] Typed errors in the library crates (keep `anyhow` for examples and binaries).
 - [ ] Input limits on every parser (file size, nesting depth, node and edge counts), a versioned
   scene format with migration, and no panics in library code.
-- [ ] Documentation of every public item.
+- [ ] Documentation of every public item, then switch on `missing_docs` in `[workspace.lints]`.
 - [ ] Property tests for transforms and projection, fuzzing for the parsers, golden-image tests for
   the renderer, determinism tests for layouts, benchmarks that fail CI on regressions.
 

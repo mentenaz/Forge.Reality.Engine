@@ -61,11 +61,14 @@ Effort is in focused working days for one developer. Tick an item here when it i
 
 ### M0: Foundations (1 to 2 days)
 
-- [ ] CI: fmt, clippy with warnings denied, tests on Windows and Linux, docs, `cargo deny`.
-- [ ] `rust-toolchain.toml`, `rustfmt.toml`, `[workspace.lints]` inherited by every crate.
-- [ ] `deny.toml` (GPL-compatible licences, advisories, allowed git sources for `wgpu` and GPUI).
-- [ ] `CHANGELOG.md`, `SECURITY.md`, a versioning note, `#![warn(missing_docs)]` on library crates.
-- [ ] Decide how CI runs the GPU tests (software adapter, or skip with a clear message).
+- [x] CI: fmt, clippy with warnings denied, tests on Windows and Linux, docs, `cargo deny`. (1 Dec 2026)
+- [x] `rust-toolchain.toml`, `rustfmt.toml`, `[workspace.lints]` inherited by every crate. (1 Dec 2026)
+- [x] `deny.toml` (GPL-compatible licences, advisories, allowed git sources for `wgpu` and GPUI). (1 Dec 2026)
+- [x] `CHANGELOG.md`, `SECURITY.md`, a versioning note. (1 Dec 2026)
+- [ ] `missing_docs = "warn"` on library crates. Moved to M4: about 210 public items have no
+  doc comment, and warnings are errors in CI. The lint is in `[workspace.lints]`, commented out.
+- [x] Decide how CI runs the GPU tests: no test needs a GPU or a window, so every test runs on
+  every runner; GPU and window examples are compiled but never run. (1 Dec 2026)
 
 ### M1: Scene foundation (5 to 8 days)
 
@@ -91,7 +94,7 @@ Effort is in focused working days for one developer. Tick an item here when it i
 ### M4: Hardening (8 to 13 days)
 
 - [ ] Typed errors in library crates; input limits on every parser; a versioned scene format.
-- [ ] Document every public item.
+- [ ] Document every public item, then switch on `missing_docs = "warn"` in `[workspace.lints]`.
 - [ ] Property tests, parser fuzzing, golden-image tests, benchmarks that fail CI on regressions.
 
 ### M5: GPUI integration (spike 3 to 5 days, then unknown)
