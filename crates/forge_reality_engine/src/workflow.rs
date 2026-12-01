@@ -19,13 +19,65 @@ use crate::schema::{footprint_exit, point_in_polygon};
 use crate::{Camera, Mesh, ScreenIndex, Transform, box_screen_bounds};
 
 const NODE_WIDTH: f32 = 180.0;
-const NODE_HEIGHT: f32 = 70.0;
+const NODE_HEIGHT: f32 = 100.0;
 const PADDING: f32 = 20.0;
-const LANE_GAP: f32 = 30.0;
-const AUTO_COLUMN_GAP: f32 = 40.0;
-const AUTO_ROW_GAP: f32 = 60.0;
+const LANE_GAP: f32 = 60.0;
+const AUTO_COLUMN_GAP: f32 = 90.0;
+const AUTO_ROW_GAP: f32 = 120.0;
 const MAX_LAYOUT_RADIUS: f32 = 2.4;
-const ACTION_HALF_HEIGHT: f32 = 0.07;
+/// Layout half-extent (px) up to which box heights keep their full size.
+const HEIGHT_REFERENCE_EXTENT: f32 = 1000.0;
+
+/// Which way the flow runs across the ground plane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlowDirection {
+    /// Later stages are further along +Z (the original look).
+    #[default]
+    Down,
+    /// Later stages are further along +X: a left-to-right flow.
+    Right,
+}
+
+/// Spacing and size rules for the automatic layout, in layout pixels (one
+/// node is `node_width` wide). Positions from a layout file are never changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorkflowLayoutConfig {
+    pub node_width: f32,
+    /// Footprint depth of a node (its extent along the other ground axis).
+    pub node_depth: f32,
+    /// Half the box height of an action, container and lane (world units).
+    pub action_half_height: f32,
+    pub container_half_height: f32,
+    pub lane_half_height: f32,
+    /// Space between a container's edge and what it holds.
+    pub group_padding: f32,
+    /// Gap between consecutive dependency stages (along the flow).
+    pub stage_gap: f32,
+    /// Gap between siblings in the same stage (across the flow). Also the
+    /// clearance connections get between neighbouring nodes.
+    pub sibling_gap: f32,
+    /// Gap between the branches of an If / Try.
+    pub branch_gap: f32,
+    pub direction: FlowDirection,
+}
+
+impl Default for WorkflowLayoutConfig {
+    fn default() -> Self {
+        Self {
+            node_width: NODE_WIDTH,
+            node_depth: NODE_HEIGHT,
+            action_half_height: ACTION_HALF_HEIGHT,
+            container_half_height: CONTAINER_HALF_HEIGHT,
+            lane_half_height: LANE_HALF_HEIGHT,
+            group_padding: PADDING,
+            stage_gap: AUTO_ROW_GAP,
+            sibling_gap: AUTO_COLUMN_GAP,
+            branch_gap: LANE_GAP,
+            direction: FlowDirection::Down,
+        }
+    }
+}
+const ACTION_HALF_HEIGHT: f32 = 0.045;
 const CONTAINER_HALF_HEIGHT: f32 = 0.02;
 const LANE_HALF_HEIGHT: f32 = 0.012;
 
@@ -589,7 +641,16 @@ pub struct WorkflowScene {
 
 impl WorkflowScene {
     pub fn new(workflow: Workflow, layout: Option<&WorkflowLayout>) -> Self {
-        let placements = place_nodes(&workflow, layout);
+        Self::with_config(workflow, layout, &WorkflowLayoutConfig::default())
+    }
+
+    /// Like `new`, with explicit spacing and direction rules.
+    pub fn with_config(
+        workflow: Workflow,
+        layout: Option<&WorkflowLayout>,
+        config: &WorkflowLayoutConfig,
+    ) -> Self {
+        let placements = place_nodes(&workflow, layout, config);
         Self {
             workflow,
             placements,
@@ -647,6 +708,9 @@ impl WorkflowScene {
         }
         let mut best: Option<(f32, usize)> = None;
         for placement in &self.placements {
+            if camera.is_behind_near_plane(placement.transform.translation) {
+                continue;
+            }
             // Cheap screen-bounds test before projecting the whole mesh.
             let [x0, y0, x1, y1] = box_screen_bounds(camera, &placement.transform, width, height);
             if x < x0 - 1.0 || x > x1 + 1.0 || y < y0 - 1.0 || y > y1 + 1.0 {
@@ -664,6 +728,9 @@ impl WorkflowScene {
             self.placements
                 .iter()
                 .enumerate()
+                .filter(|(_, placement)| {
+                    !camera.is_behind_near_plane(placement.transform.translation)
+                })
                 .map(|(index, placement)| {
                     (
                         index,
@@ -758,7 +825,13 @@ impl WorkflowScene {
     }
 }
 
-fn place_nodes(workflow: &Workflow, layout: Option<&WorkflowLayout>) -> Vec<Placement> {
+fn place_nodes(
+    workflow: &Workflow,
+    layout: Option<&WorkflowLayout>,
+    config: &WorkflowLayoutConfig,
+) -> Vec<Placement> {
+    let (node_width, node_depth, padding) =
+        (config.node_width, config.node_depth, config.group_padding);
     let count = workflow.nodes.len();
     if count == 0 {
         return Vec::new();
@@ -775,13 +848,13 @@ fn place_nodes(workflow: &Workflow, layout: Option<&WorkflowLayout>) -> Vec<Plac
 
     // Parents are created before their children, so walking the indices in
     // reverse measures children before the containers that hold them.
-    let mut size = vec![[NODE_WIDTH, NODE_HEIGHT]; count];
+    let mut size = vec![[node_width, node_depth]; count];
     let mut relative = vec![[0.0_f32; 2]; count];
     for index in (0..count).rev() {
         let members = &children[index];
         if members.is_empty() {
             if !matches!(workflow.nodes[index].kind, NodeKind::Action) {
-                size[index] = [NODE_WIDTH + 2.0 * PADDING, NODE_HEIGHT + 2.0 * PADDING];
+                size[index] = [node_width + 2.0 * padding, node_depth + 2.0 * padding];
             }
             continue;
         }
@@ -790,28 +863,28 @@ fn place_nodes(workflow: &Workflow, layout: Option<&WorkflowLayout>) -> Vec<Plac
             NodeKind::Container(ContainerKind::If | ContainerKind::Try)
         );
         if is_branching {
-            let mut x = PADDING;
+            let mut x = padding;
             let mut tallest = 0.0_f32;
             for &lane in members {
-                relative[lane] = [x, PADDING];
-                x += size[lane][0] + LANE_GAP;
+                relative[lane] = [x, padding];
+                x += size[lane][0] + config.branch_gap;
                 tallest = tallest.max(size[lane][1]);
             }
-            size[index] = [x - LANE_GAP + PADDING, PADDING + tallest + PADDING];
+            size[index] = [x - config.branch_gap + padding, padding + tallest + padding];
         } else {
-            let positions = group_positions(members, workflow, layout, false);
+            let positions = group_positions(members, workflow, layout, false, config);
             let (mut right, mut bottom) = (0.0_f32, 0.0_f32);
             for (&member, position) in members.iter().zip(&positions) {
                 relative[member] = *position;
                 right = right.max(position[0] + size[member][0]);
                 bottom = bottom.max(position[1] + size[member][1]);
             }
-            size[index] = [right + PADDING, bottom + PADDING];
+            size[index] = [right + padding, bottom + padding];
         }
     }
     for (&root, position) in roots
         .iter()
-        .zip(group_positions(&roots, workflow, layout, true))
+        .zip(group_positions(&roots, workflow, layout, true, config))
     {
         relative[root] = position;
     }
@@ -837,17 +910,22 @@ fn place_nodes(workflow: &Workflow, layout: Option<&WorkflowLayout>) -> Vec<Plac
     }
     let center = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0];
     let extent = ((max[0] - min[0]).max(max[1] - min[1]) / 2.0).max(1.0);
-    let scale = (MAX_LAYOUT_RADIUS / extent).min(1.0 / NODE_WIDTH);
+    let scale = (MAX_LAYOUT_RADIUS / extent).min(1.0 / node_width);
+    // Footprints shrink to fit the layout radius but heights are fixed, so a
+    // big flow would turn into towers. Past a reference size, heights shrink
+    // in step with the footprints; flows up to it are unchanged.
+    let height_factor = (HEIGHT_REFERENCE_EXTENT / extent).min(1.0);
 
     let mut tops = vec![0.0_f32; count];
     let mut placements = Vec::with_capacity(count);
     for index in 0..count {
         let node = &workflow.nodes[index];
-        let half_height = match node.kind {
-            NodeKind::Action => ACTION_HALF_HEIGHT,
-            NodeKind::Container(_) => CONTAINER_HALF_HEIGHT,
-            NodeKind::Lane(_) => LANE_HALF_HEIGHT,
-        };
+        let half_height = height_factor
+            * match node.kind {
+                NodeKind::Action => config.action_half_height,
+                NodeKind::Container(_) => config.container_half_height,
+                NodeKind::Lane(_) => config.lane_half_height,
+            };
         let base = node.parent.map_or(0.0, |parent| tops[parent]);
         let y = base + half_height;
         tops[index] = y + half_height;
@@ -871,6 +949,64 @@ fn place_nodes(workflow: &Workflow, layout: Option<&WorkflowLayout>) -> Vec<Plac
     placements
 }
 
+/// Column of every member inside its layer, plus each layer's member count.
+/// Members start in declaration order and are then reordered by the average
+/// column of their neighbours in the adjacent layer (down, then up), the usual
+/// barycentre pass: it untangles crossings so connections run between
+/// neighbouring nodes instead of through unrelated ones. Deterministic.
+fn order_within_layers(layer: &[usize], edges: &[(usize, usize)]) -> (Vec<usize>, Vec<usize>) {
+    let layers = layer.iter().copied().max().map_or(0, |deepest| deepest + 1);
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); layers];
+    for (member, &at) in layer.iter().enumerate() {
+        rows[at].push(member);
+    }
+    let mut column = vec![0_usize; layer.len()];
+    for row in &rows {
+        for (rank, &member) in row.iter().enumerate() {
+            column[member] = rank;
+        }
+    }
+    let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); layer.len()];
+    let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); layer.len()];
+    for &(from, to) in edges {
+        incoming[to].push(from);
+        outgoing[from].push(to);
+    }
+    let reorder = |row: &mut Vec<usize>, column: &mut Vec<usize>, neighbours: &[Vec<usize>]| {
+        let mut keyed: Vec<(f32, usize, usize)> = row
+            .iter()
+            .map(|&member| {
+                let near = &neighbours[member];
+                let key = if near.is_empty() {
+                    column[member] as f32
+                } else {
+                    near.iter().map(|&other| column[other] as f32).sum::<f32>() / near.len() as f32
+                };
+                (key, column[member], member)
+            })
+            .collect();
+        keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (rank, (_, _, member)) in keyed.iter().enumerate() {
+            column[*member] = rank;
+        }
+        *row = keyed.into_iter().map(|(_, _, member)| member).collect();
+    };
+    for _ in 0..2 {
+        for at in 1..layers {
+            let mut row = std::mem::take(&mut rows[at]);
+            reorder(&mut row, &mut column, &incoming);
+            rows[at] = row;
+        }
+        for at in (0..layers.saturating_sub(1)).rev() {
+            let mut row = std::mem::take(&mut rows[at]);
+            reorder(&mut row, &mut column, &outgoing);
+            rows[at] = row;
+        }
+    }
+    let counts = rows.iter().map(Vec::len).collect();
+    (column, counts)
+}
+
 /// Positions for sibling nodes: the layout file when it has an entry, and
 /// otherwise a layered placement following `runAfter` order (flow runs down).
 fn group_positions(
@@ -878,7 +1014,9 @@ fn group_positions(
     workflow: &Workflow,
     layout: Option<&WorkflowLayout>,
     is_root: bool,
+    config: &WorkflowLayoutConfig,
 ) -> Vec<[f32; 2]> {
+    let padding = config.group_padding;
     let local: HashMap<usize, usize> = members
         .iter()
         .enumerate()
@@ -904,20 +1042,36 @@ fn group_positions(
         }
     }
 
-    let mut next_column: HashMap<usize, usize> = HashMap::new();
+    let (column, per_layer) = order_within_layers(&layer, &group_edges);
+    let widest = per_layer.iter().copied().max().unwrap_or(1);
+    let (across, along) = match config.direction {
+        FlowDirection::Down => (
+            config.node_width + config.sibling_gap,
+            config.node_depth + config.stage_gap,
+        ),
+        FlowDirection::Right => (
+            config.node_depth + config.sibling_gap,
+            config.node_width + config.stage_gap,
+        ),
+    };
+
     let mut positions: Vec<[f32; 2]> = members
         .iter()
         .enumerate()
         .map(|(position, &index)| {
             let saved = layout.and_then(|layout| layout.position(&workflow.nodes[index].path));
             saved.unwrap_or_else(|| {
-                let column = next_column.entry(layer[position]).or_insert(0);
-                let at = [
-                    PADDING + *column as f32 * (NODE_WIDTH + AUTO_COLUMN_GAP),
-                    PADDING + layer[position] as f32 * (NODE_HEIGHT + AUTO_ROW_GAP),
-                ];
-                *column += 1;
-                at
+                // Each stage is centred on the widest one, so forks and joins
+                // read as a diamond instead of hugging one edge.
+                let across_at = padding
+                    + (column[position] as f32
+                        + (widest - per_layer[layer[position]]) as f32 / 2.0)
+                        * across;
+                let along_at = padding + layer[position] as f32 * along;
+                match config.direction {
+                    FlowDirection::Down => [across_at, along_at],
+                    FlowDirection::Right => [along_at, across_at],
+                }
             })
         })
         .collect();
@@ -926,7 +1080,7 @@ fn group_positions(
     if !is_root && !positions.is_empty() {
         let min_x = positions.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
         let min_y = positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
-        let shift = [(PADDING - min_x).max(0.0), (PADDING - min_y).max(0.0)];
+        let shift = [(padding - min_x).max(0.0), (padding - min_y).max(0.0)];
         for position in &mut positions {
             position[0] += shift[0];
             position[1] += shift[1];
@@ -938,6 +1092,207 @@ fn group_positions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A flow of `count` actions that each run after the previous one.
+    fn chain(count: usize) -> Workflow {
+        let actions: Vec<String> = (0..count)
+            .map(|index| {
+                let after = if index == 0 {
+                    String::new()
+                } else {
+                    format!(r#","runAfter":{{"a{}":["Succeeded"]}}"#, index - 1)
+                };
+                format!(r#""a{index}":{{"type":"log","label":"A{index}","inputs":{{}}{after}}}"#)
+            })
+            .collect();
+        parse_workflow(&format!(
+            r#"{{"id":"chain","name":"Chain","actions":{{{}}},"outputs":{{}}}}"#,
+            actions.join(",")
+        ))
+        .expect("valid workflow")
+    }
+
+    /// A flow of log actions: each `(name, runs_after)` in declaration order.
+    fn flow(actions: &[(&str, &[&str])]) -> Workflow {
+        let body: Vec<String> = actions
+            .iter()
+            .map(|(name, after)| {
+                let run_after = if after.is_empty() {
+                    String::new()
+                } else {
+                    let parts: Vec<String> = after
+                        .iter()
+                        .map(|a| format!(r#""{a}":["Succeeded"]"#))
+                        .collect();
+                    format!(r#","runAfter":{{{}}}"#, parts.join(","))
+                };
+                format!(r#""{name}":{{"type":"log","label":"{name}","inputs":{{}}{run_after}}}"#)
+            })
+            .collect();
+        parse_workflow(&format!(
+            r#"{{"id":"f","name":"F","actions":{{{}}},"outputs":{{}}}}"#,
+            body.join(",")
+        ))
+        .expect("valid workflow")
+    }
+
+    fn centre(scene: &WorkflowScene, workflow: &Workflow, path: &str) -> [f32; 3] {
+        let node = workflow
+            .nodes
+            .iter()
+            .position(|node| node.path == path)
+            .unwrap_or_else(|| panic!("no node {path}"));
+        scene.placements()[node].transform.translation
+    }
+
+    /// start -> {a, b, c, d, e} -> end
+    fn fork_join() -> Workflow {
+        flow(&[
+            ("start", &[]),
+            ("a", &["start"]),
+            ("b", &["start"]),
+            ("c", &["start"]),
+            ("d", &["start"]),
+            ("e", &["start"]),
+            ("end", &["a", "b", "c", "d", "e"]),
+        ])
+    }
+
+    #[test]
+    fn siblings_in_a_stage_keep_the_configured_clearance() {
+        let workflow = fork_join();
+        let config = WorkflowLayoutConfig::default();
+        let scene = WorkflowScene::with_config(workflow.clone(), None, &config);
+        let (a, b) = (
+            centre(&scene, &workflow, "a"),
+            centre(&scene, &workflow, "b"),
+        );
+        let half_width = scene.placements()[1].transform.scale[0];
+        // Gap between the two footprints, as a fraction of a node's width.
+        let gap = ((b[0] - a[0]).abs() - 2.0 * half_width) / (2.0 * half_width);
+        let wanted = config.sibling_gap / config.node_width;
+        assert!((gap - wanted).abs() < 0.01, "gap {gap} but wanted {wanted}");
+    }
+
+    #[test]
+    fn spacing_follows_the_config_instead_of_fixed_constants() {
+        let workflow = fork_join();
+        let tight = WorkflowLayoutConfig {
+            sibling_gap: 10.0,
+            stage_gap: 10.0,
+            ..WorkflowLayoutConfig::default()
+        };
+        let roomy = WorkflowLayoutConfig {
+            sibling_gap: 300.0,
+            stage_gap: 300.0,
+            ..WorkflowLayoutConfig::default()
+        };
+        let extent = |config: &WorkflowLayoutConfig| {
+            let scene = WorkflowScene::with_config(workflow.clone(), None, config);
+            let (min, max) = scene.footprint_bounds().unwrap();
+            // Compare in node widths so the radius fit does not hide it.
+            let node = scene.placements()[0].transform.scale[0] * 2.0;
+            ((max[0] - min[0]) / node, (max[1] - min[1]) / node)
+        };
+        let (tight_x, tight_z) = extent(&tight);
+        let (roomy_x, roomy_z) = extent(&roomy);
+        assert!(roomy_x > tight_x + 3.0, "{roomy_x} vs {tight_x}");
+        assert!(roomy_z > tight_z + 1.0, "{roomy_z} vs {tight_z}");
+    }
+
+    #[test]
+    fn left_to_right_flow_advances_along_x() {
+        let workflow = flow(&[("a", &[]), ("b", &["a"]), ("c", &["b"])]);
+        let config = WorkflowLayoutConfig {
+            direction: FlowDirection::Right,
+            ..WorkflowLayoutConfig::default()
+        };
+        let scene = WorkflowScene::with_config(workflow.clone(), None, &config);
+        let (a, b, c) = (
+            centre(&scene, &workflow, "a"),
+            centre(&scene, &workflow, "b"),
+            centre(&scene, &workflow, "c"),
+        );
+        assert!(a[0] < b[0] && b[0] < c[0]);
+        assert!((a[2] - b[2]).abs() < 1.0e-4 && (b[2] - c[2]).abs() < 1.0e-4);
+        // The default still runs along Z.
+        let down = WorkflowScene::new(workflow.clone(), None);
+        let (a, b) = (centre(&down, &workflow, "a"), centre(&down, &workflow, "b"));
+        assert!(a[2] < b[2] && (a[0] - b[0]).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn crossing_connections_are_untangled() {
+        // x1 -> y2 and x2 -> y1, with y1 declared first: in declaration order
+        // the two connections would cross.
+        let workflow = flow(&[("x1", &[]), ("x2", &[]), ("y1", &["x2"]), ("y2", &["x1"])]);
+        let scene = WorkflowScene::new(workflow.clone(), None);
+        let x = |name: &str| centre(&scene, &workflow, name)[0];
+        let (x1_left, y2_left) = (x("x1") < x("x2"), x("y2") < x("y1"));
+        assert_eq!(x1_left, y2_left, "y2 must sit under x1");
+    }
+
+    #[test]
+    fn a_fork_is_centred_on_its_widest_stage() {
+        let workflow = fork_join();
+        let scene = WorkflowScene::new(workflow.clone(), None);
+        let (start, end) = (
+            centre(&scene, &workflow, "start")[0],
+            centre(&scene, &workflow, "end")[0],
+        );
+        let (a, e) = (
+            centre(&scene, &workflow, "a")[0],
+            centre(&scene, &workflow, "e")[0],
+        );
+        let middle = (a + e) / 2.0;
+        assert!((start - middle).abs() < 1.0e-4, "start {start} vs {middle}");
+        assert!((end - middle).abs() < 1.0e-4, "end {end} vs {middle}");
+    }
+
+    #[test]
+    fn layout_is_deterministic_and_never_overlaps() {
+        let workflow = fork_join();
+        let first = WorkflowScene::new(workflow.clone(), None);
+        let second = WorkflowScene::new(workflow, None);
+        assert_eq!(first.placements(), second.placements());
+        let placements = first.placements();
+        for (i, left) in placements.iter().enumerate() {
+            for right in &placements[i + 1..] {
+                let (l, r) = (left.transform, right.transform);
+                let apart_x =
+                    (l.translation[0] - r.translation[0]).abs() >= l.scale[0] + r.scale[0];
+                let apart_z =
+                    (l.translation[2] - r.translation[2]).abs() >= l.scale[2] + r.scale[2];
+                assert!(apart_x || apart_z, "{} overlaps {}", left.node, right.node);
+            }
+        }
+    }
+
+    #[test]
+    fn huge_flows_keep_boxes_proportioned_instead_of_towering() {
+        let scene = WorkflowScene::new(chain(600), None);
+        for placement in scene.placements() {
+            let t = placement.transform;
+            assert!(
+                t.scale[1] <= t.scale[0] * 0.5,
+                "box {} is {} tall but {} wide",
+                placement.node,
+                t.scale[1],
+                t.scale[0]
+            );
+        }
+    }
+
+    #[test]
+    fn normal_sized_flows_keep_their_full_box_height() {
+        let scene = WorkflowScene::new(chain(5), None);
+        let tallest = scene
+            .placements()
+            .iter()
+            .map(|placement| placement.transform.scale[1])
+            .fold(0.0_f32, f32::max);
+        assert!((tallest - ACTION_HALF_HEIGHT).abs() < 1.0e-6, "{tallest}");
+    }
 
     const ORDER_PROCESSING: &str =
         include_str!("../../../examples/workflows/Order_Processing.flow.json");

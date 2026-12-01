@@ -19,9 +19,9 @@ pub use schema::{
 pub use screen_index::{ScreenIndex, box_screen_bounds};
 pub use stress_scene::{StressSceneError, StressSceneObject, build_stress_scene};
 pub use workflow::{
-    ContainerKind, LaneKind, NodeKind, Outcome, Placement, SearchMatch, Workflow, WorkflowEdge,
-    WorkflowError, WorkflowLayout, WorkflowNode, WorkflowScene, parse_workflow,
-    parse_workflow_layout,
+    ContainerKind, FlowDirection, LaneKind, NodeKind, Outcome, Placement, SearchMatch, Workflow,
+    WorkflowEdge, WorkflowError, WorkflowLayout, WorkflowLayoutConfig, WorkflowNode, WorkflowScene,
+    parse_workflow, parse_workflow_layout,
 };
 pub use workflow_actions::{
     MenuEntry, NodeAction, ViewerEvent, companion_component, http_body_companion_path, node_menu,
@@ -32,7 +32,10 @@ const MIN_ZOOM: f32 = 0.005;
 const MAX_ZOOM: f32 = 200.0;
 const CAMERA_DISTANCE: f32 = 4.5;
 /// Most a plane-following pan may exceed the target-depth pan by.
-const PAN_PLANE_MAX_RATIO: f32 = 8.0;
+const PAN_PLANE_MAX_RATIO: f32 = 1.5;
+/// Smallest pitch (radians, about 20 degrees) at which a pan follows the
+/// ground plane; shallower views use the plain pan.
+const PAN_PLANE_MIN_PITCH: f32 = 0.35;
 /// Normalised depth (0 = camera plane, 1 = far) at or below which a point
 /// counts as behind the near plane: its perspective projection flips.
 pub const NEAR_CULL_DEPTH: f32 = 0.02;
@@ -106,8 +109,9 @@ impl Camera {
     /// ends up under `current`: the scene under the pointer follows it
     /// exactly, even when it is much nearer the camera than the target
     /// (where `pan_pixels` would run several times faster than the pointer).
-    /// Near the horizon, where the plane projection explodes, or when either
-    /// pixel misses the plane, this falls back to `pan_pixels`.
+    /// Never faster than `PAN_PLANE_MAX_RATIO` times `pan_pixels` (the ground
+    /// point under the pointer races away toward the horizon). In level views,
+    /// or when either pixel misses the plane, it falls back to `pan_pixels`.
     pub fn pan_on_plane(
         &mut self,
         previous: [f32; 2],
@@ -124,14 +128,27 @@ impl Camera {
             fallback.target[1] - self.target[1],
             fallback.target[2] - self.target[2],
         ];
+        // A level view sees the ground edge-on; following it makes no sense.
+        if self.pitch.abs() < PAN_PLANE_MIN_PITCH {
+            self.target = fallback.target;
+            return;
+        }
         let before = self.unproject_to_plane(previous, width, height, plane_y);
         let after = self.unproject_to_plane(current, width, height, plane_y);
         if let (Some(before), Some(after)) = (before, after) {
-            let shift = [before[0] - after[0], 0.0, before[2] - after[2]];
+            let mut shift = [before[0] - after[0], 0.0, before[2] - after[2]];
             let length = shift[0].hypot(shift[2]);
             let fallback_length = fallback_shift.iter().map(|v| v * v).sum::<f32>().sqrt();
-            // Glancing views make the plane point race away; keep those sane.
-            if length.is_finite() && length <= PAN_PLANE_MAX_RATIO * fallback_length.max(1.0e-6) {
+            if length.is_finite() {
+                // Toward the horizon the ground point under the pointer races
+                // away and would fling the view off the scene; never pan
+                // faster than a little over the plain pan.
+                let limit = PAN_PLANE_MAX_RATIO * fallback_length;
+                if length > limit && length > 0.0 {
+                    let keep = limit / length;
+                    shift[0] *= keep;
+                    shift[2] *= keep;
+                }
                 for (coordinate, offset) in self.target.iter_mut().zip(shift) {
                     *coordinate += offset;
                 }
@@ -139,6 +156,22 @@ impl Camera {
             }
         }
         self.target = fallback.target;
+    }
+
+    /// Keeps the target within `[min, max]` on the ground plane (x, z) grown
+    /// by `margin` on every side, so panning can never carry the view off the
+    /// scene and leave it empty. Ignores non-finite input.
+    pub fn clamp_target_to_bounds(&mut self, min: [f32; 2], max: [f32; 2], margin: f32) {
+        let valid = min.iter().chain(&max).all(|value| value.is_finite())
+            && margin.is_finite()
+            && min[0] <= max[0]
+            && min[1] <= max[1];
+        if !valid {
+            return;
+        }
+        let margin = margin.max(0.0);
+        self.target[0] = self.target[0].clamp(min[0] - margin, max[0] + margin);
+        self.target[2] = self.target[2].clamp(min[1] - margin, max[1] + margin);
     }
 
     /// The target that makes `point` appear `offset` pixels from the screen
@@ -597,7 +630,9 @@ fn dot(left: [f32; 3], right: [f32; 3]) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Camera, InvalidMeshFace, MAX_ZOOM, MIN_ZOOM, Mesh, MeshFace, Transform};
+    use super::{
+        Camera, InvalidMeshFace, MAX_ZOOM, MIN_ZOOM, Mesh, MeshFace, PAN_PLANE_MAX_RATIO, Transform,
+    };
 
     #[test]
     fn built_in_meshes_project_finite_geometry() {
@@ -745,6 +780,53 @@ mod tests {
             (x - to[0]).abs() < 0.5 && (y - to[1]).abs() < 0.5,
             "{x},{y}"
         );
+    }
+
+    #[test]
+    fn pan_on_plane_never_flings_the_view_toward_the_horizon() {
+        // Dragging up in an isometric view moves the ground point under the
+        // pointer ever faster as it nears the horizon; the pan must stay
+        // within the cap of the plain pan however far the drag goes.
+        let (width, height) = (1290.0, 820.0);
+        let mut camera = Camera::isometric();
+        let mut plain = camera;
+        let mut pointer = [645.0_f32, 700.0];
+        for _ in 0..40 {
+            let next = [pointer[0], pointer[1] - 12.0];
+            let before = camera.target;
+            let plain_before = plain.target;
+            camera.pan_on_plane(pointer, next, width, height, 0.0);
+            plain.pan_pixels(0.0, -12.0, width, height);
+            let moved = (0..3)
+                .map(|axis| (camera.target[axis] - before[axis]).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            let plain_moved = (0..3)
+                .map(|axis| (plain.target[axis] - plain_before[axis]).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            assert!(moved.is_finite());
+            assert!(
+                moved <= PAN_PLANE_MAX_RATIO * plain_moved + 1.0e-4,
+                "{moved} vs {plain_moved}"
+            );
+            pointer = next;
+        }
+    }
+
+    #[test]
+    fn target_is_kept_within_the_scene_bounds() {
+        let mut camera = Camera::isometric();
+        camera.target = [50.0, 0.3, -80.0];
+        camera.clamp_target_to_bounds([-2.0, -3.0], [2.0, 3.0], 0.5);
+        assert_eq!(camera.target, [2.5, 0.3, -3.5]);
+        // A target already inside is untouched, and bad input is ignored.
+        camera.target = [0.1, 0.0, 0.2];
+        camera.clamp_target_to_bounds([-2.0, -3.0], [2.0, 3.0], 0.5);
+        assert_eq!(camera.target, [0.1, 0.0, 0.2]);
+        camera.clamp_target_to_bounds([f32::NAN, 0.0], [1.0, 1.0], 0.5);
+        camera.clamp_target_to_bounds([2.0, 0.0], [1.0, 1.0], 0.5);
+        assert_eq!(camera.target, [0.1, 0.0, 0.2]);
     }
 
     #[test]
