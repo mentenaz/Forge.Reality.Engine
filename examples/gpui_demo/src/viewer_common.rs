@@ -22,6 +22,29 @@ pub fn dim(color: u32) -> u32 {
     (blend(16) << 16) | (blend(8) << 8) | blend(0)
 }
 
+/// Blends `color` toward the background; `strength` 1.0 keeps it unchanged.
+pub fn fade_color(color: u32, strength: f32) -> u32 {
+    let blend = |shift: u32| {
+        let channel = ((color >> shift) & 0xff) as f32;
+        let background = ((BACKGROUND_COLOR >> shift) & 0xff) as f32;
+        ((channel * strength + background * (1.0 - strength)) as u32) & 0xff
+    };
+    (blend(16) << 16) | (blend(8) << 8) | blend(0)
+}
+
+/// Most a colour fades toward the background at the far end of the scene.
+pub const FOG_MAX: f32 = 0.6;
+
+/// Brightness (0..1) after distance fog: the nearest visible depth keeps full
+/// strength, the farthest loses `FOG_MAX`. `range` is `(nearest, farthest)`.
+pub fn fog_strength(depth: f32, range: (f32, f32)) -> f32 {
+    let span = range.1 - range.0;
+    if span <= f32::EPSILON {
+        return 1.0;
+    }
+    1.0 - FOG_MAX * ((depth - range.0) / span).clamp(0.0, 1.0)
+}
+
 /// Shortens `text` to `limit` characters, ending with an ellipsis.
 pub fn truncate(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {

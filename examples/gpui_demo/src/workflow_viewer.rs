@@ -7,19 +7,20 @@ use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use forge_reality_engine::{
-    Camera, ContainerKind, LaneKind, MenuEntry, Minimap, NodeAction, NodeKind, Outcome,
-    ProjectedMesh, SearchMatch, ViewerEvent, WorkflowEdge, WorkflowScene, box_screen_bounds,
-    http_body_companion_path, node_menu, parse_workflow, parse_workflow_layout, preview_lines,
-    script_companion_location,
+    Camera, ContainerKind, FlowDirection, LaneKind, MenuEntry, Minimap, NodeAction, NodeKind,
+    Outcome, ProjectedMesh, SearchMatch, ViewerEvent, WorkflowEdge, WorkflowLayoutConfig,
+    WorkflowScene, box_screen_bounds, http_body_companion_path, node_menu, parse_workflow,
+    parse_workflow_layout, preview_lines, script_companion_location,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PathBuilder, Render, ScrollEvent, Window, WindowBounds, WindowOptions, actions, canvas, div,
-    point, prelude::*, px, rgb, size,
+    point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 
@@ -27,8 +28,8 @@ use gpui_platform::application;
 mod viewer_common;
 
 use viewer_common::{
-    BACKGROUND_COLOR, MINIMAP_PADDING, MiniRect, SearchKey, dim, edit_query, minimap_rect,
-    paint_minimap, truncate,
+    BACKGROUND_COLOR, MINIMAP_PADDING, MiniRect, SearchKey, clip_polygon_to_rect, dim, edit_query,
+    fade_color, fog_strength, minimap_rect, paint_minimap, truncate,
 };
 
 const DEFAULT_WORKFLOW: &str = "examples/workflows/Order_Processing.flow.json";
@@ -38,7 +39,62 @@ const SUCCESS_COLOR: u32 = 0x79edff;
 const FAILURE_COLOR: u32 = 0xff5c5c;
 const MIXED_COLOR: u32 = 0xb78cff;
 /// At most this many node labels are built per frame.
-const MAX_LABELS: usize = 200;
+/// Opt-in frame timing (`FORGE_FRAME_STATS=1`): average projection and paint
+/// time over 60 frames, printed to stderr. The paint number is CPU time spent
+/// building and submitting paths, not GPU time.
+static PROJECT_NANOS: AtomicU64 = AtomicU64::new(0);
+static PAINT_NANOS: AtomicU64 = AtomicU64::new(0);
+static NODE_TOTAL: AtomicUsize = AtomicUsize::new(0);
+static FRAMES: AtomicUsize = AtomicUsize::new(0);
+
+fn stats_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FORGE_FRAME_STATS").is_some())
+}
+
+fn record_paint(nanos: u64, nodes: usize) {
+    PAINT_NANOS.fetch_add(nanos, Ordering::Relaxed);
+    NODE_TOTAL.fetch_add(nodes, Ordering::Relaxed);
+    if FRAMES.fetch_add(1, Ordering::Relaxed) + 1 >= 60 {
+        let project = PROJECT_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
+        let paint = PAINT_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
+        let nodes = NODE_TOTAL.swap(0, Ordering::Relaxed) / 60;
+        FRAMES.store(0, Ordering::Relaxed);
+        eprintln!(
+            "frame stats (avg of 60): project {project:.2} ms | paint {paint:.2} ms (~{nodes} nodes on screen)"
+        );
+    }
+}
+
+/// Most labels drawn per frame; fewer, nearer names read better.
+const MAX_LABELS: usize = 100;
+/// How far past the workflow's footprint (world units) a pan may go.
+const PAN_BOUNDS_MARGIN: f32 = 0.5;
+/// Smallest on-screen width (px) at which an action's / container's name is
+/// shown (unless selected); bigger means names appear later when zooming in.
+const MIN_ACTION_LABEL_PX: f32 = 64.0;
+const MIN_CONTAINER_LABEL_PX: f32 = 120.0;
+/// How much of the shared distance fog the workflow viewer applies (0 none,
+/// 1 the schema viewer's strength). Dense scenes read better with less.
+const FOG_SCALE: f32 = 0.5;
+/// Action boxes smaller than this (px) are painted without an outline.
+const OUTLINE_MIN_PX: f32 = 20.0;
+/// Most edges drawn per frame when more are visible; an evenly spaced subset
+/// is kept (the selection's edges always are).
+const MAX_DRAWN_EDGES: usize = 700;
+/// Visible edge count above which edges dim in proportion and lose arrowheads.
+const EDGE_DENSITY_FULL: usize = 400;
+/// Lowest brightness multiplier the density fade may apply.
+const MIN_EDGE_DENSITY: f32 = 0.3;
+/// Edge brightness (0..1) by on-screen length bucket, shortest to longest.
+const EDGE_FADE_LEVELS: [f32; 4] = [1.0, 0.75, 0.5, 0.3];
+/// An edge this fraction of the viewport's larger side gets the faintest level.
+const LONG_EDGE_FRACTION: f32 = 0.8;
+/// Edge count up to which the minimap draws edges at full brightness.
+const MINIMAP_EDGES_FULL: f32 = 150.0;
+/// Width and outer margin of the inspector panels on the right.
+const INSPECTOR_WIDTH: f32 = 360.0;
+const INSPECTOR_MARGIN: f32 = 16.0;
 /// How close (in pixels) a click must be to a connection to select it.
 const EDGE_PICK_PIXELS: f32 = 6.0;
 /// Nodes smaller than this on screen (in pixels) are drawn as one rectangle.
@@ -176,6 +232,8 @@ struct WorkflowViewer {
     press_origin: Option<[f32; 2]>,
     drag_mode: Option<DragMode>,
     focus_goal: Option<FocusGoal>,
+    /// Window size from the last render, for focusing past the inspector.
+    viewport: [f32; 2],
     /// Zoom that frames the whole workflow; Esc eases back to it.
     fit_zoom: f32,
     search: Option<SearchState>,
@@ -264,6 +322,7 @@ impl WorkflowViewer {
             press_origin: None,
             drag_mode: None,
             focus_goal: None,
+            viewport: [viewport.width.as_f32(), viewport.height.as_f32()],
         };
         viewer.fit_all(viewport.width.as_f32(), viewport.height.as_f32());
         viewer
@@ -560,8 +619,26 @@ impl WorkflowViewer {
         };
         let extent = placement.transform.scale[0].max(placement.transform.scale[2]) * 2.0;
         let zoom = fit_zoom.then(|| (0.6 / (0.34 * extent.max(0.05))).clamp(0.35, 4.0));
+        // An inspector covers the right of the window while something is
+        // selected: put the node in the middle of the free area so what it
+        // connects to stays visible. The shift is measured at the goal zoom.
+        let [width, height] = self.viewport;
+        let shift = if self.selected.is_some() || self.selected_edge.is_some() {
+            ((INSPECTOR_WIDTH + 2.0 * INSPECTOR_MARGIN) / 2.0).min(width * 0.3)
+        } else {
+            0.0
+        };
+        let mut at_goal = self.camera;
+        if let Some(zoom) = zoom {
+            at_goal.zoom = zoom;
+        }
         self.focus_goal = Some(FocusGoal {
-            target: placement.transform.translation,
+            target: at_goal.target_for_screen_offset(
+                placement.transform.translation,
+                [-shift, 0.0],
+                width,
+                height,
+            ),
             zoom,
         });
         cx.notify();
@@ -609,12 +686,20 @@ impl WorkflowViewer {
                 DragMode::Pan => {
                     let viewport = window.viewport_size();
                     self.focus_goal = None;
-                    self.camera.pan_pixels(
-                        delta[0],
-                        delta[1],
+                    // Follow the ground point under the pointer, so panning
+                    // is 1:1 even when zoomed in on the near side.
+                    self.camera.pan_on_plane(
+                        previous,
+                        current,
                         viewport.width.as_f32(),
                         viewport.height.as_f32(),
+                        0.0,
                     );
+                    // Never let a pan carry the view off the workflow.
+                    if let Some((min, max)) = self.scene.footprint_bounds() {
+                        self.camera
+                            .clamp_target_to_bounds(min, max, PAN_BOUNDS_MARGIN);
+                    }
                 }
             }
             cx.notify();
@@ -1000,6 +1085,7 @@ impl Render for WorkflowViewer {
         let workflow = scene.workflow();
         let viewport = window.viewport_size();
         let (width, height) = (viewport.width.as_f32(), viewport.height.as_f32());
+        self.viewport = [width, height];
         self.ensure_preview();
         let previews: Vec<(String, Vec<String>)> = self
             .preview
@@ -1010,10 +1096,10 @@ impl Render for WorkflowViewer {
 
         // One index per frame answers every label-occlusion question quickly.
         let screen_index = scene.screen_index(&camera, width, height);
-        let label_count = std::cell::Cell::new(0_usize);
 
-        // Node labels: actions above their box, containers at a slab corner.
-        let labels = scene
+        // Node labels: actions on their box top, containers at a slab corner.
+        // Candidates are gathered first, then placed so overlapping names thin out.
+        let candidates = scene
             .placements()
             .iter()
             .filter_map(|placement| {
@@ -1043,18 +1129,18 @@ impl Render for WorkflowViewer {
                 );
                 let screen_width =
                     (right_edge[0] - left_edge[0]).hypot(right_edge[1] - left_edge[1]);
-                let minimum = if is_action { 46.0 } else { 90.0 };
+                let minimum = if is_action {
+                    MIN_ACTION_LABEL_PX
+                } else {
+                    MIN_CONTAINER_LABEL_PX
+                };
                 if screen_width < minimum && !is_selected {
                     return None;
                 }
 
                 let anchor = if is_action {
                     camera.project_point(
-                        [
-                            transform.translation[0],
-                            top + 0.03,
-                            transform.translation[2],
-                        ],
+                        [transform.translation[0], top, transform.translation[2]],
                         width,
                         height,
                     )
@@ -1070,12 +1156,12 @@ impl Render for WorkflowViewer {
                     )
                 };
 
-                // Skip labels that are off screen or beyond the per-frame cap.
+                // Skip labels that are off screen.
                 let on_screen = anchor[0] >= -100.0
                     && anchor[0] <= width + 100.0
                     && anchor[1] >= -20.0
                     && anchor[1] <= height + 20.0;
-                if !on_screen || (label_count.get() >= MAX_LABELS && !is_selected) {
+                if !on_screen {
                     return None;
                 }
 
@@ -1105,8 +1191,14 @@ impl Render for WorkflowViewer {
                     return None;
                 }
 
-                label_count.set(label_count.get() + 1);
-                let color = match emphases[placement.node] {
+                let emphasis = emphases[placement.node];
+                let priority = match emphasis {
+                    Emphasis::Selected => 0,
+                    _ if !is_action => 1,
+                    Emphasis::Dimmed => 3,
+                    _ => 2,
+                };
+                let color = match emphasis {
                     Emphasis::Selected => SELECTED_COLOR,
                     Emphasis::Dimmed => 0x4a6580,
                     _ if is_action => 0xdcecff,
@@ -1117,23 +1209,18 @@ impl Render for WorkflowViewer {
                 } else {
                     170.0
                 };
-                let label = div()
-                    .absolute()
-                    .top(px(anchor[1] - 17.0))
-                    .w(px(label_width))
-                    .h(px(15.0))
-                    .overflow_hidden()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(color))
-                    .child(truncate(&node.label, 26));
-                Some(if is_action {
-                    label.left(px(anchor[0] - label_width / 2.0)).text_center()
-                } else {
-                    label.left(px(anchor[0]))
+                Some(LabelCandidate {
+                    priority,
+                    depth: own_depth,
+                    anchor,
+                    centered: is_action,
+                    box_width: label_width,
+                    color,
+                    text: truncate(&node.label, 26),
                 })
             })
             .collect::<Vec<_>>();
+        let labels = place_labels(candidates);
 
         let detail =
             selected.and_then(|index| {
@@ -1199,9 +1286,9 @@ impl Render for WorkflowViewer {
                 Some(
                     div()
                         .absolute()
-                        .right(px(16.0))
-                        .top(px(16.0))
-                        .w(px(360.0))
+                        .right(px(INSPECTOR_MARGIN))
+                        .top(px(INSPECTOR_MARGIN))
+                        .w(px(INSPECTOR_WIDTH))
                         .max_h(px((height - 32.0).max(120.0)))
                         .overflow_hidden()
                         .p_3()
@@ -1366,6 +1453,9 @@ impl Render for WorkflowViewer {
                 })
                 .collect();
 
+            // Thousands of edges at full brightness fill the panel solid.
+            let minimap_density =
+                (MINIMAP_EDGES_FULL / workflow.edges.len().max(1) as f32).clamp(0.12, 1.0);
             let lines: Vec<([f32; 2], [f32; 2], u32)> = workflow
                 .edges
                 .iter()
@@ -1378,27 +1468,24 @@ impl Render for WorkflowViewer {
                     Some((
                         map.to_panel([from[0], from[2]]),
                         map.to_panel([to[0], to[2]]),
-                        if dimmed { dim(color) } else { color },
+                        fade_color(if dimmed { dim(color) } else { color }, minimap_density),
                     ))
                 })
                 .collect();
 
-            // The ground area currently on screen, when the view looks down.
+            // The ground area currently on screen, clipped to the panel so a
+            // tilted view keeps its true shape instead of hugging the edges.
             let view_area: Option<Vec<[f32; 2]>> =
                 [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]]
                     .iter()
                     .map(|corner| {
                         camera
                             .unproject_to_plane(*corner, width, height, 0.0)
-                            .map(|ground| {
-                                let at = map.to_panel([ground[0], ground[2]]);
-                                [
-                                    at[0].clamp(0.0, panel_width),
-                                    at[1].clamp(0.0, panel_height),
-                                ]
-                            })
+                            .map(|ground| map.to_panel([ground[0], ground[2]]))
                     })
-                    .collect();
+                    .collect::<Option<Vec<_>>>()
+                    .map(|corners| clip_polygon_to_rect(&corners, panel_width, panel_height))
+                    .filter(|clipped| clipped.len() >= 3);
 
             Some(
                 div()
@@ -1626,15 +1713,19 @@ impl Render for WorkflowViewer {
             .child(
                 canvas(
                     move |bounds, _, _| {
+                        let started = stats_enabled().then(Instant::now);
                         let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
                         // Off-screen nodes are not projected or painted.
-                        paint_scene
+                        let projected = paint_scene
                             .placements()
                             .iter()
                             .filter_map(|placement| {
                                 let [x0, y0, x1, y1] =
                                     box_screen_bounds(&camera, &placement.transform, w, h);
                                 if x1 < 0.0 || y1 < 0.0 || x0 > w || y0 > h {
+                                    return None;
+                                }
+                                if camera.is_behind_near_plane(placement.transform.translation) {
                                     return None;
                                 }
                                 Some((
@@ -1644,10 +1735,19 @@ impl Render for WorkflowViewer {
                                         .project(&camera, &placement.transform, w, h),
                                 ))
                             })
-                            .collect::<Vec<_>>()
+                            .collect::<Vec<_>>();
+                        if let Some(started) = started {
+                            PROJECT_NANOS
+                                .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        }
+                        projected
                     },
                     move |bounds, projected, window, _| {
-                        paint_viewport(bounds, &projected, &paint_scene_b, &camera, &emphases, window)
+                        let started = stats_enabled().then(Instant::now);
+                        paint_viewport(bounds, &projected, &paint_scene_b, &camera, &emphases, window);
+                        if let Some(started) = started {
+                            record_paint(started.elapsed().as_nanos() as u64, projected.len());
+                        }
                     },
                 )
                 .absolute()
@@ -1699,8 +1799,15 @@ impl Render for WorkflowViewer {
             .child(
                 div()
                     .absolute()
-                    .left(px(16.0))
-                    .bottom(px(12.0))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .px(px(16.0))
+                    .py(px(6.0))
+                    // Opaque enough that edges and boxes behind never muddy the text.
+                    .bg(rgba(0x07111fe6))
+                    .border_t_1()
+                    .border_color(rgb(0x1f4b73))
                     .text_sm()
                     .text_color(rgb(0x8db8da))
                     .child(
@@ -1708,6 +1815,83 @@ impl Render for WorkflowViewer {
                     ),
             )
     }
+}
+
+/// A label that could be drawn this frame, before overlap checks.
+struct LabelCandidate {
+    /// 0 selected, 1 container, 2 action, 3 dimmed: placed in this order.
+    priority: u8,
+    /// Smaller is nearer; nearer labels win among equals.
+    depth: f32,
+    anchor: [f32; 2],
+    /// Actions are centred on the anchor, containers start at it.
+    centered: bool,
+    box_width: f32,
+    color: u32,
+    text: String,
+}
+
+/// Approximate width of one `text_xs` character, for overlap tests.
+const LABEL_CHAR_PX: f32 = 6.5;
+/// Cell size of the grid used to detect overlapping labels.
+const LABEL_CELL_PX: f32 = 8.0;
+
+/// Places labels greedily (selection first, then containers, actions, dimmed;
+/// nearest first within each), skipping any whose rectangle would overlap one
+/// already placed, and at most `MAX_LABELS`. The selection always keeps its
+/// label.
+fn place_labels(mut candidates: Vec<LabelCandidate>) -> Vec<gpui::Div> {
+    candidates.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then(a.depth.total_cmp(&b.depth))
+    });
+    let mut occupied: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    let mut labels = Vec::new();
+    for candidate in candidates {
+        let selected = candidate.priority == 0;
+        if labels.len() >= MAX_LABELS && !selected {
+            continue;
+        }
+        let text_width =
+            (candidate.text.chars().count() as f32 * LABEL_CHAR_PX + 6.0).min(candidate.box_width);
+        let left = if candidate.centered {
+            candidate.anchor[0] - text_width / 2.0
+        } else {
+            candidate.anchor[0]
+        };
+        let (upper, lower) = (candidate.anchor[1] - 17.0, candidate.anchor[1] - 2.0);
+        let cell = |value: f32| (value / LABEL_CELL_PX).floor() as i32;
+        let (x0, x1) = (cell(left), cell(left + text_width));
+        let (y0, y1) = (cell(upper), cell(lower));
+        let free = (x0..=x1).all(|cx| (y0..=y1).all(|cy| !occupied.contains(&(cx, cy))));
+        if !free && !selected {
+            continue;
+        }
+        for cx in x0..=x1 {
+            for cy in y0..=y1 {
+                occupied.insert((cx, cy));
+            }
+        }
+        let label = div()
+            .absolute()
+            .top(px(upper))
+            .w(px(candidate.box_width))
+            .h(px(15.0))
+            .overflow_hidden()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(candidate.color))
+            .child(candidate.text);
+        labels.push(if candidate.centered {
+            label
+                .left(px(candidate.anchor[0] - candidate.box_width / 2.0))
+                .text_center()
+        } else {
+            label.left(px(candidate.anchor[0]))
+        });
+    }
+    labels
 }
 
 fn paint_viewport(
@@ -1773,6 +1957,59 @@ fn paint_viewport(
         }
     }
 
+    // Project every edge once: off-screen edges are dropped, and when more
+    // than MAX_DRAWN_EDGES are visible an evenly spaced subset is kept (the
+    // selection's edges always are).
+    let touches_selection = |edge: &WorkflowEdge| {
+        emphases[edge.from] == Emphasis::Selected || emphases[edge.to] == Emphasis::Selected
+    };
+    let mut anchors: Vec<Option<([f32; 2], [f32; 2])>> = (0..workflow.edges.len())
+        .map(|edge_index| {
+            let (start, end) = scene.edge_anchors(edge_index)?;
+            let start = camera.project_point(start, width, height);
+            let end = camera.project_point(end, width, height);
+            let off_screen = (start[0] < 0.0 && end[0] < 0.0)
+                || (start[0] > width && end[0] > width)
+                || (start[1] < 0.0 && end[1] < 0.0)
+                || (start[1] > height && end[1] > height);
+            (!off_screen).then_some((start, end))
+        })
+        .collect();
+    let visible = anchors.iter().flatten().count();
+    if visible > MAX_DRAWN_EDGES {
+        let stride = visible.div_ceil(MAX_DRAWN_EDGES);
+        let mut position = 0;
+        for (edge_index, anchor) in anchors.iter_mut().enumerate() {
+            if anchor.is_none() {
+                continue;
+            }
+            if position % stride != 0 && !touches_selection(&workflow.edges[edge_index]) {
+                *anchor = None;
+            }
+            position += 1;
+        }
+    }
+    let drawn = anchors.iter().flatten().count();
+    let style = EdgeStyle {
+        density: (EDGE_DENSITY_FULL as f32 / drawn.max(1) as f32).clamp(MIN_EDGE_DENSITY, 1.0),
+        crowded: drawn > EDGE_DENSITY_FULL,
+        long_edge: width.max(height) * LONG_EDGE_FRACTION,
+    };
+
+    // Distance fog: blend plain nodes toward the background by how far they
+    // are from the camera relative to the visible ones.
+    let depth_of = |node: usize| {
+        scene.placements().get(node).map_or(0.0, |placement| {
+            camera.project_point_with_depth(placement.transform.translation, width, height)[2]
+        })
+    };
+    let depth_range = projected
+        .iter()
+        .map(|(node, _)| depth_of(*node))
+        .fold((f32::MAX, f32::MIN), |range, depth| {
+            (range.0.min(depth), range.1.max(depth))
+        });
+
     for (slot, (root, _)) in ordered.iter().enumerate() {
         let mut members: Vec<(usize, f32, &(usize, ProjectedMesh))> = groups[root]
             .iter()
@@ -1780,18 +2017,54 @@ fn paint_viewport(
             .collect();
         members.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.total_cmp(&right.1)));
         for (_, _, (index, mesh)) in members {
-            paint_node(window, &to_point, workflow, *index, mesh, emphases[*index]);
+            let fog = if emphases[*index] == Emphasis::Normal {
+                1.0 - (1.0 - fog_strength(depth_of(*index), depth_range)) * FOG_SCALE
+            } else {
+                1.0
+            };
+            paint_node(
+                window,
+                &to_point,
+                workflow,
+                *index,
+                mesh,
+                emphases[*index],
+                fog,
+            );
         }
         paint_edges(
             window,
             &to_point,
-            scene,
-            camera,
+            workflow,
             emphases,
             &slot_edges[slot],
-            (width, height),
+            &anchors,
+            &style,
+            EdgePass::Background,
         );
     }
+
+    // The selection's edges last: drawn with their subtree, every box in
+    // front of them would cut them into dashes.
+    let highlighted: Vec<usize> = workflow
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, edge)| {
+            emphases[edge.from] == Emphasis::Selected || emphases[edge.to] == Emphasis::Selected
+        })
+        .map(|(index, _)| index)
+        .collect();
+    paint_edges(
+        window,
+        &to_point,
+        workflow,
+        emphases,
+        &highlighted,
+        &anchors,
+        &style,
+        EdgePass::Highlighted,
+    );
 }
 
 fn paint_node(
@@ -1801,6 +2074,7 @@ fn paint_node(
     index: usize,
     mesh: &ProjectedMesh,
     emphasis: Emphasis,
+    fog: f32,
 ) {
     let node = &workflow.nodes[index];
     let base = node_color(node.kind, &node.action_type);
@@ -1851,19 +2125,25 @@ fn paint_node(
             let color = if emphasis == Emphasis::Dimmed {
                 dim(color)
             } else {
-                color
+                fade_color(color, fog)
             };
             window.paint_path(path, rgb(color));
         }
     }
 
     let is_container = !matches!(node.kind, NodeKind::Action);
+    // Mid-size plain action boxes get no outline: their shaded faces already
+    // show the form, and it saves a stroke path per box.
+    let box_px = (max[0] - min[0]).max(max[1] - min[1]);
+    if emphasis == Emphasis::Normal && !is_container && box_px < OUTLINE_MIN_PX {
+        return;
+    }
     let (line_width, color) = match emphasis {
         Emphasis::Selected => (3.0, SELECTED_COLOR),
         Emphasis::Related => (2.0, SUCCESS_COLOR),
         Emphasis::Dimmed => (1.0, dim(0x3b6a8a)),
-        Emphasis::Normal if is_container => (1.2, 0x3b6a8a),
-        Emphasis::Normal => (1.5, SUCCESS_COLOR),
+        Emphasis::Normal if is_container => (1.2, fade_color(0x3b6a8a, fog)),
+        Emphasis::Normal => (1.5, fade_color(SUCCESS_COLOR, fog)),
     };
     let mut outline = PathBuilder::stroke(px(line_width));
     for [start, end] in &mesh.edges {
@@ -1878,31 +2158,61 @@ fn paint_node(
     }
 }
 
-/// Paints the given edges: one stroke per (outcome colour, emphasis) group.
+/// Which edges a `paint_edges` call draws.
+#[derive(Clone, Copy, PartialEq)]
+enum EdgePass {
+    /// Everything except the selection's edges (painted with their subtree,
+    /// so nearer boxes cover them).
+    Background,
+    /// Only the selection's edges, painted last so no box breaks them up.
+    Highlighted,
+}
+
+/// How faint and detailed edges are drawn this frame.
+struct EdgeStyle {
+    /// Brightness multiplier from the number of visible edges.
+    density: f32,
+    /// Too many edges to afford arrowheads and thick strokes.
+    crowded: bool,
+    /// Screen length (px) at which an edge gets the faintest level.
+    long_edge: f32,
+}
+
+/// Paints the given edges: one stroke per (outcome colour, emphasis, length)
+/// group, faintest (longest) first. `anchors` holds each edge's projected end
+/// points, or `None` for edges that are off screen or thinned out.
 fn paint_edges(
     window: &mut Window,
     to_point: &impl Fn([f32; 2]) -> gpui::Point<gpui::Pixels>,
-    scene: &WorkflowScene,
-    camera: &Camera,
+    workflow: &forge_reality_engine::Workflow,
     emphases: &[Emphasis],
     edge_indices: &[usize],
-    (width, height): (f32, f32),
+    anchors: &[Option<([f32; 2], [f32; 2])>],
+    style: &EdgeStyle,
+    pass: EdgePass,
 ) {
     if edge_indices.is_empty() {
         return;
     }
-    let workflow = scene.workflow();
+    let levels = EDGE_FADE_LEVELS.len();
     let widths = [2.0_f32, 3.4, 1.0];
-    let mut strokes: Vec<PathBuilder> = (0..9)
-        .map(|slot| PathBuilder::stroke(px(widths[slot % 3])))
+    // Slot: ((category * 3 + state) * levels + level).
+    let mut strokes: Vec<PathBuilder> = (0..9 * levels)
+        .map(|slot| {
+            let state = (slot / levels) % 3;
+            let width = if style.crowded && state != 1 {
+                1.0
+            } else {
+                widths[state]
+            };
+            PathBuilder::stroke(px(width))
+        })
         .collect();
     for &edge_index in edge_indices {
         let edge = &workflow.edges[edge_index];
-        let Some((start, end)) = scene.edge_anchors(edge_index) else {
+        let Some(Some((start, end))) = anchors.get(edge_index) else {
             continue;
         };
-        let start = camera.project_point(start, width, height);
-        let end = camera.project_point(end, width, height);
         let state =
             if emphases[edge.from] == Emphasis::Dimmed || emphases[edge.to] == Emphasis::Dimmed {
                 2
@@ -1913,16 +2223,26 @@ fn paint_edges(
             } else {
                 0
             };
-        let builder = &mut strokes[edge_category(edge) * 3 + state];
-        builder.move_to(to_point(start));
-        builder.line_to(to_point(end));
-
+        if (pass == EdgePass::Background) == (state == 1) {
+            continue;
+        }
         let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
-        if dx.hypot(dy) > ARROW_LENGTH {
+        let length = dx.hypot(dy);
+        let level = if state == 1 {
+            0
+        } else {
+            (((length / style.long_edge).clamp(0.0, 1.0) * levels as f32) as usize).min(levels - 1)
+        };
+        let builder = &mut strokes[(edge_category(edge) * 3 + state) * levels + level];
+        builder.move_to(to_point(*start));
+        builder.line_to(to_point(*end));
+
+        // Arrowheads are dropped when there are so many edges they are noise.
+        if length > ARROW_LENGTH && (!style.crowded || state == 1) {
             let angle = dy.atan2(dx);
             for side in [-1.0_f32, 1.0] {
                 let wing = angle + PI + side * ARROW_HALF_ANGLE;
-                builder.move_to(to_point(end));
+                builder.move_to(to_point(*end));
                 builder.line_to(to_point([
                     end[0] + wing.cos() * ARROW_LENGTH,
                     end[1] + wing.sin() * ARROW_LENGTH,
@@ -1930,11 +2250,20 @@ fn paint_edges(
             }
         }
     }
-    for (slot, builder) in strokes.into_iter().enumerate() {
+    for (slot, builder) in strokes.into_iter().enumerate().rev() {
+        let (category, state, level) = (slot / (3 * levels), (slot / levels) % 3, slot % levels);
         if let Ok(path) = builder.build() {
-            let color = EDGE_COLORS[slot / 3];
-            let color = if slot % 3 == 2 { dim(color) } else { color };
-            window.paint_path(path, rgb(color));
+            let color = EDGE_COLORS[category];
+            let color = match state {
+                2 => dim(color),
+                _ => color,
+            };
+            let strength = if state == 1 {
+                1.0
+            } else {
+                EDGE_FADE_LEVELS[level] * style.density
+            };
+            window.paint_path(path, rgb(fade_color(color, strength)));
         }
     }
 }
@@ -2107,7 +2436,26 @@ fn load_scene(path: &Path) -> Result<WorkflowScene, String> {
         }
         _ => None,
     };
-    Ok(WorkflowScene::new(workflow, layout.as_ref()))
+    Ok(WorkflowScene::with_config(
+        workflow,
+        layout.as_ref(),
+        &layout_config(),
+    ))
+}
+
+/// Layout rules for the viewer. `FORGE_FLOW_DIRECTION=right` lays flows out
+/// left to right instead of top to bottom.
+fn layout_config() -> WorkflowLayoutConfig {
+    let right = std::env::var("FORGE_FLOW_DIRECTION")
+        .is_ok_and(|value| value.eq_ignore_ascii_case("right"));
+    WorkflowLayoutConfig {
+        direction: if right {
+            FlowDirection::Right
+        } else {
+            FlowDirection::Down
+        },
+        ..WorkflowLayoutConfig::default()
+    }
 }
 
 fn main() {

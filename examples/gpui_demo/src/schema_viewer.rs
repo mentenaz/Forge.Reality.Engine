@@ -23,12 +23,14 @@ use gpui_platform::application;
 mod viewer_common;
 
 use viewer_common::{
-    MINIMAP_PADDING, MiniRect, SearchKey, clip_polygon_to_rect, dim, edit_query, minimap_rect,
-    paint_minimap, truncate,
+    FOG_MAX, MINIMAP_PADDING, MiniRect, SearchKey, clip_polygon_to_rect, dim, edit_query,
+    fade_color, fog_strength, minimap_rect, paint_minimap, truncate,
 };
 
 const DEFAULT_SCHEMA: &str = "examples/schemas/memory.json";
 const CLICK_SLOP: f32 = 4.0;
+/// How far past the schema's footprint (world units) a pan may go.
+const PAN_BOUNDS_MARGIN: f32 = 0.5;
 /// Width and outer margin of the table inspector panel on the right.
 const INSPECTOR_WIDTH: f32 = 340.0;
 const INSPECTOR_MARGIN: f32 = 16.0;
@@ -93,8 +95,6 @@ fn record_paint(nanos: u64, tables: usize, tiny: usize) {
     }
 }
 
-/// Most a colour fades toward the background at the far end of the scene.
-const FOG_MAX: f32 = 0.6;
 /// Plain boxes smaller than this (px) are painted as one flat dot instead of
 /// a projected mesh: fewer paths and no per-box projection.
 const TINY_BOX_PX: f32 = 10.0;
@@ -104,25 +104,6 @@ const MAX_DRAWN_LINKS: usize = 1500;
 /// Flat colour of a tiny box before fog.
 const TINY_BOX_COLOR: u32 = 0x2f7aa8;
 
-/// Brightness (0..1) after distance fog: nearest visible depth keeps full
-/// strength, the farthest loses `FOG_MAX`. `range` is `(nearest, farthest)`.
-fn fog_strength(depth: f32, range: (f32, f32)) -> f32 {
-    let span = range.1 - range.0;
-    if span <= f32::EPSILON {
-        return 1.0;
-    }
-    1.0 - FOG_MAX * ((depth - range.0) / span).clamp(0.0, 1.0)
-}
-
-/// Blends `color` toward the background; `strength` 1.0 keeps it unchanged.
-fn fade_color(color: u32, strength: f32) -> u32 {
-    let blend = |shift: u32| {
-        let channel = ((color >> shift) & 0xff) as f32;
-        let background = ((viewer_common::BACKGROUND_COLOR >> shift) & 0xff) as f32;
-        ((channel * strength + background * (1.0 - strength)) as u32) & 0xff
-    };
-    (blend(16) << 16) | (blend(8) << 8) | blend(0)
-}
 const ARROW_LENGTH: f32 = 11.0;
 const ARROW_HALF_ANGLE: f32 = 0.45;
 
@@ -346,6 +327,11 @@ impl SchemaViewer {
                         viewport.height.as_f32(),
                         0.0,
                     );
+                    // Never let a pan carry the view off the schema.
+                    if let Some((min, max)) = self.scene.footprint_bounds() {
+                        self.camera
+                            .clamp_target_to_bounds(min, max, PAN_BOUNDS_MARGIN);
+                    }
                 }
             }
             cx.notify();
