@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch makes the older run redundant.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+# The toolchain comes from rust-toolchain.toml (compiler, rustfmt, clippy).
+# setup-rust-toolchain also caches dependencies and turns warnings into errors.
+#
+# GPU tests: no test creates a GPU device or a window, so every test runs on
+# every runner. Examples and binaries that need an adapter or a window
+# (render_scene, window_viewer, benchmark, the GPUI viewers) are compiled by
+# `cargo clippy --all-targets` but never run.
+
+jobs:
+  fmt:
+    name: Formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - run: cargo fmt --all -- --check
+
+  windows:
+    name: Windows (clippy, tests, docs)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Clippy, warnings denied
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
+  linux:
+    name: Linux (tests of the GPU-free crates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      # The GPUI demo needs desktop system libraries and is developed on
+      # Windows; building it on Linux belongs to roadmap milestone M5.
+      - name: Tests
+        run: >
+          cargo test
+          -p forge-reality-engine
+          -p forge-reality-generator
+          -p forge-reality-renderer-wgpu
+
+  deny:
+    name: Dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check

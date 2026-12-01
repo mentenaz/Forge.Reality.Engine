@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to this project are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## Versioning
+
+All crates share the workspace version (currently `0.1.0`) and follow
+[Semantic Versioning](https://semver.org/). While the version is below `1.0`,
+a minor bump (`0.x`) may change public APIs; the change is listed here. Nothing
+has been published to crates.io: `forge-reality-engine-demo` and
+`forge-reality-renderer-wgpu` depend on git sources and are marked
+`publish = false`.
+
+## [Unreleased]
+
+### Added
+
+- Foundations (roadmap M0): GitHub Actions CI (formatting; clippy with
+  warnings denied, tests and docs on Windows; tests of the GPU-free crates on
+  Linux; `cargo deny`), `rust-toolchain.toml` pinning Rust 1.100.0, `rustfmt.toml`,
+  `clippy.toml`, a `[workspace.lints]` policy (no `unsafe`; warn on `dbg!`,
+  `todo!`, `unimplemented!` and `unwrap()` outside tests), `deny.toml`,
+  `SECURITY.md` and this file.
+- `forge-reality-generator` crate and `forge-reality-generate` tool: copy a
+  workflow many times in parallel lanes (with a matching layout file that keeps
+  every copy's hand-arranged positions) and generate schemas of any size.
+- Workflow layout: `WorkflowLayoutConfig` (node size, stage/sibling/branch gaps,
+  `FlowDirection::{Down, Right}`) and `WorkflowScene::with_config`; connections
+  are untangled by ordering nodes within a stage, and stages are centred.
+- Camera: `pan_on_plane` (the point under the pointer follows it),
+  `clamp_target_to_bounds`, `target_for_screen_offset`, `is_behind_near_plane`.
+- Schema and workflow viewers: distance fog; connection fade by length and
+  density with a cap on connections drawn; labels anchored on the box top and
+  placed so they do not overlap; tiny boxes drawn as dots; the selection's
+  connections drawn on top; an opaque help bar; a clipped, faded minimap;
+  focusing a table or node places it left of the inspector panel;
+  `FORGE_FRAME_STATS=1` prints frame timings; `FORGE_FLOW_DIRECTION=right`.
+
+### Changed
+
+- GPUI is pinned to Forge Super `63894e4` (was `0527843`).
+- Camera zoom range widened to 0.005 to 200 so very large scenes can be framed
+  and entered.
+- Workflow auto layout: larger default gaps, action boxes thicker (depth 100)
+  and flatter, and box heights shrink with the footprints on very large flows
+  (they used to turn into towers).
+- Schema layout is about six times faster at 5000 tables (5.6 s to about 0.9 s)
+  by using the cheaper force formula and `rayon` for large groups. Layouts can
+  differ slightly from before in floating-point rounding.
+
+### Fixed
+
+- Labels floated above their boxes on large scenes (fixed world-space offset).
+- Panning toward the horizon accelerated until every node left the screen;
+  the pointer-following pan is now capped at 1.5 times the plain pan and a pan
+  is kept within the scene's bounds.
+- Picking and the screen index no longer consider nodes behind the camera.
+- Dashed selection links (boxes were drawn over them).
+- Workspace is clippy-clean with warnings denied.
