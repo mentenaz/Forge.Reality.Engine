@@ -30,7 +30,7 @@ jobs:
     name: Formatting
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: false
@@ -40,7 +40,7 @@ jobs:
     name: Windows (clippy, tests, docs)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       - name: Clippy, warnings denied
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -55,7 +55,7 @@ jobs:
     name: Linux (tests of the GPU-free crates)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       # The GPUI demo needs desktop system libraries and is developed on
       # Windows; building it on Linux belongs to roadmap milestone M5.
@@ -70,7 +70,7 @@ jobs:
     name: Dependencies (cargo-deny)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
