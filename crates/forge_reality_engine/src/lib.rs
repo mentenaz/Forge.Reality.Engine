@@ -7,6 +7,7 @@ mod bounds;
 pub mod math;
 mod minimap;
 mod obj;
+mod ray;
 mod scene;
 mod schema;
 mod screen_index;
@@ -21,7 +22,8 @@ pub use bounds::{Aabb, BoundingSphere};
 pub use glam;
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};
-pub use scene::{SceneError, SceneGraph};
+pub use ray::{Cull, MeshHit, Ray};
+pub use scene::{RayHit, SceneError, SceneGraph};
 pub use schema::{
     Column, ColumnLink, Relation, Schema, SchemaError, SchemaMatch, SchemaNode, SchemaScene, Table,
     parse_schema,
@@ -209,6 +211,35 @@ impl Camera {
             point[1] - shift[1],
             point[2] - shift[2],
         ]
+    }
+
+    /// Where the camera is: the target pushed back along the view direction by
+    /// the fixed camera distance.
+    pub fn position(&self) -> [f32; 3] {
+        let back = self.unrotate_point([0.0, 0.0, CAMERA_DISTANCE]);
+        [
+            self.target[0] + back[0],
+            self.target[1] + back[1],
+            self.target[2] + back[2],
+        ]
+    }
+
+    /// The ray from the camera through a screen pixel, consistent with
+    /// [`Camera::project_point`]: a point that projects to a pixel lies on
+    /// that pixel's ray. `None` for a non-finite pixel or an empty viewport.
+    pub fn pixel_ray(&self, screen: [f32; 2], width: f32, height: f32) -> Option<Ray> {
+        let scale = width.min(height) * 0.34 * self.zoom;
+        if !(screen.iter().all(|value| value.is_finite()) && scale > 0.0) {
+            return None;
+        }
+        // The same view-space ray `unproject_to_plane` uses.
+        let kx = (screen[0] - width / 2.0) / (scale * CAMERA_DISTANCE);
+        let ky = (height / 2.0 - screen[1]) / (scale * CAMERA_DISTANCE);
+        let direction = self.unrotate_point([kx, ky, -1.0]);
+        Ray::new(
+            glam::Vec3::from(self.position()),
+            glam::Vec3::from(direction),
+        )
     }
 
     /// Intersects the view ray through a screen pixel with the horizontal
@@ -687,7 +718,8 @@ fn dot(left: [f32; 3], right: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Camera, InvalidMeshFace, MAX_ZOOM, MIN_ZOOM, Mesh, MeshFace, PAN_PLANE_MAX_RATIO, Transform,
+        CAMERA_DISTANCE, Camera, InvalidMeshFace, MAX_ZOOM, MIN_ZOOM, Mesh, MeshFace,
+        PAN_PLANE_MAX_RATIO, Transform,
     };
 
     #[test]
@@ -949,6 +981,80 @@ mod tests {
         assert_eq!(cube.center(), glam::Vec3::ZERO);
         // The built-in cube runs from -1 to 1 on every axis.
         assert_eq!(cube.size(), glam::Vec3::splat(2.0));
+    }
+
+    /// Cameras covering the presets, a roll, and several zooms and targets.
+    fn sample_cameras() -> Vec<Camera> {
+        let mut cameras = vec![Camera::front(), Camera::top(), Camera::isometric()];
+        for (yaw, pitch, roll, zoom, target) in [
+            (0.7, 0.4, 0.0, 1.0, [0.0, 0.0, 0.0]),
+            (-2.1, -0.3, 0.5, 2.5, [1.0, -0.5, 2.0]),
+            (3.0, 1.2, -0.9, 0.3, [-4.0, 1.0, 0.5]),
+        ] {
+            cameras.push(Camera {
+                yaw,
+                pitch,
+                roll,
+                zoom,
+                target,
+            });
+        }
+        cameras
+    }
+
+    #[test]
+    fn a_pixel_ray_passes_through_every_point_that_projects_to_that_pixel() {
+        let (width, height) = (1280.0, 720.0);
+        for camera in sample_cameras() {
+            for offset in [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.5, -0.5],
+                [-1.5, 1.0, 1.0],
+                [0.3, -1.2, 0.8],
+            ] {
+                let point = glam::Vec3::from(camera.target) + glam::Vec3::from(offset);
+                let pixel = camera.project_point(point.to_array(), width, height);
+                let ray = camera.pixel_ray(pixel, width, height).expect("valid pixel");
+                let to_point = point - ray.origin();
+                let off_ray = ray.direction().cross(to_point).length();
+                assert!(
+                    off_ray < 1.0e-3,
+                    "{camera:?}: {point} is {off_ray} from its pixel ray"
+                );
+                assert!(
+                    to_point.dot(ray.direction()) > 0.0,
+                    "the point must be in front"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_rays_start_at_the_camera_and_the_centre_pixel_looks_at_the_target() {
+        let (width, height) = (800.0, 600.0);
+        for camera in sample_cameras() {
+            let ray = camera
+                .pixel_ray([width / 2.0, height / 2.0], width, height)
+                .expect("centre pixel");
+            assert!((ray.origin() - glam::Vec3::from(camera.position())).length() < 1.0e-5);
+            let target = glam::Vec3::from(camera.target);
+            assert!(ray.direction().cross(target - ray.origin()).length() < 1.0e-4);
+            // The target sits one camera distance in front of the camera.
+            assert!(((target - ray.origin()).length() - CAMERA_DISTANCE).abs() < 1.0e-4);
+        }
+    }
+
+    #[test]
+    fn pixel_rays_refuse_bad_input() {
+        let camera = Camera::isometric();
+        assert!(camera.pixel_ray([f32::NAN, 10.0], 800.0, 600.0).is_none());
+        assert!(
+            camera
+                .pixel_ray([10.0, f32::INFINITY], 800.0, 600.0)
+                .is_none()
+        );
+        assert!(camera.pixel_ray([10.0, 10.0], 0.0, 600.0).is_none());
+        assert!(camera.pixel_ray([10.0, 10.0], 800.0, -1.0).is_none());
     }
 
     #[test]

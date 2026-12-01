@@ -56,6 +56,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
   translation, rotation and uniform scale and a safe over-estimate otherwise (it grows by the matrix's
   largest stretch, which is not the same as its longest column when there is shear). Constructors return
   `None` for NaN or infinite input.
+- Ray casting (roadmap M1): `Ray` with `intersect_aabb`, `intersect_sphere`, `intersect_triangle` and
+  `intersect_mesh` (distance along the ray; `Cull::Back` skips back faces the way the renderers do, and
+  a mirrored mesh is treated as drawn, inside-out); `Camera::position` and `Camera::pixel_ray`, which is
+  consistent with `project_point`; and `SceneGraph::raycast` / `raycast_bounds`, which test bounds first
+  and then the surface, nearest first, and stop as soon as nothing nearer can remain.
 
 ### Changed
 

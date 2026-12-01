@@ -110,8 +110,10 @@ The base everything else sits on. All in the core crate, testable without a GPU.
 - [ ] Quaternion rotation (keep the Euler API as a compatibility layer) and a matrix type.
 - [x] Bounding boxes and spheres per object and for the whole scene.
   Bounding volumes done 1 Dec 2026 (`Aabb`, `BoundingSphere`, `Mesh::bounds`, per-node, subtree and
-  scene bounds on `SceneGraph`). Ray casting and moving picking onto it remain.
+  scene bounds on `SceneGraph`).
 - [ ] Ray casting against those bounds and against meshes; picking moves onto it.
+  Ray casting done 1 Dec 2026 (`Ray`, `Camera::pixel_ray`, `SceneGraph::raycast`); moving the existing
+  picking onto it, and proving it agrees with the screen-space index, remains.
 - [ ] Tests that matter: moving a parent leaves child local transforms unchanged and updates world
   transforms; picking agrees with the old screen-space index on the existing stress scenes.
 

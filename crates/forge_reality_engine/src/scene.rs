@@ -36,6 +36,7 @@ use glam::Mat4;
 use crate::Transform;
 use crate::arena::{ArenaFull, ObjectArena, ObjectId};
 use crate::bounds::Aabb;
+use crate::ray::Ray;
 
 /// Why a scene-graph operation was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +68,14 @@ impl From<ArenaFull> for SceneError {
     fn from(_: ArenaFull) -> Self {
         Self::Full
     }
+}
+
+/// A ray hit on a node of a [`SceneGraph`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    pub id: ObjectId,
+    /// Distance along the ray, in world units.
+    pub distance: f32,
 }
 
 struct Node<T> {
@@ -345,6 +354,53 @@ impl<T> SceneGraph<T> {
             .ids()
             .filter_map(|id| self.world_bounds(id))
             .reduce(|so_far, bounds| so_far.union(&bounds))
+    }
+
+    /// The nearest node the ray hits, in two steps: nodes whose world bounds
+    /// the ray misses are thrown out, then `narrow` is asked about the rest,
+    /// nearest bounds first. It gets the node's id, data and world matrix and
+    /// returns the distance to the node's real surface (for a mesh,
+    /// `ray.intersect_mesh(..)`), or `None` for a miss. Testing stops as soon
+    /// as no remaining node can be nearer than the best hit. Nodes without
+    /// bounds are never hit.
+    pub fn raycast<F>(&self, ray: &Ray, mut narrow: F) -> Option<RayHit>
+    where
+        F: FnMut(ObjectId, &T, &Mat4) -> Option<f32>,
+    {
+        let mut candidates: Vec<(f32, ObjectId)> = self
+            .nodes
+            .ids()
+            .filter_map(|id| Some((ray.intersect_aabb(&self.world_bounds(id)?)?, id)))
+            .collect();
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut best: Option<RayHit> = None;
+        for (entry, id) in candidates {
+            if best.is_some_and(|hit| entry > hit.distance) {
+                break;
+            }
+            let (Some(data), Some(world)) = (self.get(id), self.world_matrix(id)) else {
+                continue;
+            };
+            if let Some(distance) = narrow(id, data, &world)
+                && best.is_none_or(|hit| distance < hit.distance)
+            {
+                best = Some(RayHit { id, distance });
+            }
+        }
+        best
+    }
+
+    /// The node whose world bounds the ray enters first, with the distance to
+    /// the bounds (not the surface). A quick, conservative pick; use
+    /// [`SceneGraph::raycast`] for an exact one.
+    pub fn raycast_bounds(&self, ray: &Ray) -> Option<RayHit> {
+        self.nodes
+            .ids()
+            .filter_map(|id| {
+                let distance = ray.intersect_aabb(&self.world_bounds(id)?)?;
+                Some(RayHit { id, distance })
+            })
+            .min_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)))
     }
 
     /// `true` if the node's cached world matrix is out of date (an
@@ -792,6 +848,130 @@ mod tests {
         assert_eq!(scene.world_bounds(id), None);
         assert_eq!(scene.subtree_bounds(id), None);
         assert_eq!(scene.scene_bounds(), None);
+    }
+
+    // ---- ray casting
+
+    use crate::{Cull, Mesh, Ray};
+
+    fn cube_scene() -> (SceneGraph<Mesh>, ObjectId, ObjectId) {
+        // Two unit-radius cubes on the x axis, at x = 0 and x = 10.
+        let mut scene = SceneGraph::new();
+        let near = scene.add(Mesh::cube(), at(0.0, 0.0, 0.0)).expect("room");
+        let far = scene.add(Mesh::cube(), at(10.0, 0.0, 0.0)).expect("room");
+        for id in [near, far] {
+            let bounds = scene.get(id).and_then(Mesh::bounds);
+            scene.set_bounds(id, bounds);
+        }
+        (scene, near, far)
+    }
+
+    fn mesh_distance(ray: &Ray) -> impl Fn(ObjectId, &Mesh, &Mat4) -> Option<f32> + '_ {
+        move |_, mesh, world| {
+            ray.intersect_mesh(mesh, world, Cull::Back)
+                .map(|hit| hit.distance)
+        }
+    }
+
+    #[test]
+    fn a_scene_ray_returns_the_nearest_node_hit() {
+        let (scene, near, far) = cube_scene();
+        let from_left = Ray::new(Vec3::new(-5.0, 0.0, 0.0), Vec3::X).expect("ray");
+        let hit = scene
+            .raycast(&from_left, mesh_distance(&from_left))
+            .expect("hits");
+        assert_eq!(hit.id, near);
+        assert!((hit.distance - 4.0).abs() < 1.0e-4);
+
+        let from_right = Ray::new(Vec3::new(20.0, 0.0, 0.0), -Vec3::X).expect("ray");
+        let hit = scene
+            .raycast(&from_right, mesh_distance(&from_right))
+            .expect("hits");
+        assert_eq!(hit.id, far);
+        assert!((hit.distance - 9.0).abs() < 1.0e-4);
+
+        let miss = Ray::new(Vec3::new(-5.0, 5.0, 0.0), Vec3::X).expect("ray");
+        assert_eq!(scene.raycast(&miss, mesh_distance(&miss)), None);
+        assert_eq!(scene.raycast_bounds(&miss), None);
+    }
+
+    #[test]
+    fn the_narrow_phase_can_reject_a_node_whose_bounds_were_hit() {
+        let (scene, near, far) = cube_scene();
+        let ray = Ray::new(Vec3::new(-5.0, 0.0, 0.0), Vec3::X).expect("ray");
+        // Pretend the near cube's surface was missed: the far one is next.
+        let hit = scene
+            .raycast(&ray, |id, mesh, world| {
+                if id == near {
+                    None
+                } else {
+                    ray.intersect_mesh(mesh, world, Cull::Back)
+                        .map(|h| h.distance)
+                }
+            })
+            .expect("hits the far cube");
+        assert_eq!(hit.id, far);
+        assert!((hit.distance - 14.0).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn testing_stops_once_nothing_nearer_can_remain() {
+        let (scene, _, _) = cube_scene();
+        let ray = Ray::new(Vec3::new(-5.0, 0.0, 0.0), Vec3::X).expect("ray");
+        let mut asked = 0;
+        let hit = scene.raycast(&ray, |_, mesh, world| {
+            asked += 1;
+            ray.intersect_mesh(mesh, world, Cull::Back)
+                .map(|h| h.distance)
+        });
+        assert!(hit.is_some());
+        assert_eq!(
+            asked, 1,
+            "the far cube starts beyond the hit and is never tested"
+        );
+    }
+
+    #[test]
+    fn ray_hits_follow_moved_parents_removals_and_missing_bounds() {
+        let mut scene: SceneGraph<Mesh> = SceneGraph::new();
+        let parent = scene.add(Mesh::cube(), at(0.0, 0.0, 0.0)).expect("room");
+        let child = scene
+            .add_child(parent, Mesh::cube(), at(0.0, 5.0, 0.0))
+            .expect("room");
+        let bounds = Mesh::cube().bounds();
+        scene.set_bounds(child, bounds);
+        let down = Ray::new(Vec3::new(0.0, 20.0, 0.0), -Vec3::Y).expect("ray");
+        let hit = scene.raycast(&down, mesh_distance(&down)).expect("hits");
+        assert_eq!(
+            (hit.id, (hit.distance - 14.0).abs() < 1.0e-4),
+            (child, true)
+        );
+        // The parent has no bounds, so only the child can be hit.
+        assert_eq!(scene.raycast_bounds(&down).map(|h| h.id), Some(child));
+
+        // Move the parent sideways: the same ray now misses, before update().
+        scene.set_local(parent, at(30.0, 0.0, 0.0));
+        assert_eq!(scene.raycast(&down, mesh_distance(&down)), None);
+        scene.set_local(parent, at(0.0, 0.0, 0.0));
+        assert!(scene.raycast(&down, mesh_distance(&down)).is_some());
+        // A removed node cannot be hit.
+        scene.remove(child);
+        assert_eq!(scene.raycast(&down, mesh_distance(&down)), None);
+    }
+
+    #[test]
+    fn bounds_only_picking_returns_the_nearest_bounds_entry() {
+        let (scene, near, _) = cube_scene();
+        let ray = Ray::new(Vec3::new(-5.0, 0.0, 0.0), Vec3::X).expect("ray");
+        let hit = scene.raycast_bounds(&ray).expect("hits");
+        assert_eq!(hit.id, near);
+        assert!((hit.distance - 4.0).abs() < 1.0e-4);
+        // Starting between the cubes, only the far one is ahead.
+        let between = Ray::new(Vec3::new(5.0, 0.0, 0.0), Vec3::X).expect("ray");
+        assert_eq!(
+            scene.raycast_bounds(&between).map(|h| h.distance),
+            Some(4.0)
+        );
     }
 
     /// Random edits checked against recomputing every world matrix from

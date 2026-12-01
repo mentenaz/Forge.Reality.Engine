@@ -85,8 +85,10 @@ Effort is in focused working days for one developer. Tick an item here when it i
   Euler maths; the camera and renderer still use Euler. (1 Dec 2026)
 - [ ] Bounding boxes and spheres; ray casting; picking moved onto it.
   Done so far (1 Dec 2026): `Aabb` and `BoundingSphere` (exact box transform, safe sphere transform),
-  `Mesh::bounds`, and per-node, subtree and whole-scene bounds on `SceneGraph`. Ray casting and picking
-  are next.
+  `Mesh::bounds`, per-node, subtree and scene bounds; `Ray` with box, sphere, triangle and mesh tests
+  (back-face culling that agrees with the renderers, mirrored meshes handled), `Camera::pixel_ray`,
+  `SceneGraph::raycast`. Left: move the existing picking (stress scene, schema, workflow, renderer) onto
+  it, and show it matches the screen-space index.
 - [ ] Tests: moving a parent keeps child local transforms; picking matches the old screen index.
 
 ### M2: A graph-capable engine (12 to 19 days)
