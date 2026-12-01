@@ -103,8 +103,10 @@ The base everything else sits on. All in the core crate, testable without a GPU.
   In progress (1 Dec 2026): `ObjectId` (slot + generation counter, so a stale id finds nothing) and
   `ObjectArena<T>` exist and are tested. Existing scenes still use list indexes and move over with the
   scene graph.
-- [ ] Scene graph: parent and child transforms, with local and world transforms and propagation only
+- [x] Scene graph: parent and child transforms, with local and world transforms and propagation only
   when something changed.
+  Done 1 Dec 2026: `SceneGraph<T>` (nodes are `ObjectId`s; reparenting cannot make a cycle; `update()`
+  recomputes only changed subtrees and reports how many). The viewers do not use it yet.
 - [ ] Quaternion rotation (keep the Euler API as a compatibility layer) and a matrix type.
 - [ ] Bounding boxes and spheres per object and for the whole scene.
 - [ ] Ray casting against those bounds and against meshes; picking moves onto it.

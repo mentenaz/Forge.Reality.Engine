@@ -6,6 +6,7 @@ mod arena;
 pub mod math;
 mod minimap;
 mod obj;
+mod scene;
 mod schema;
 mod screen_index;
 mod stress_scene;
@@ -18,6 +19,7 @@ pub use arena::{ArenaFull, ObjectArena, ObjectId};
 pub use glam;
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};
+pub use scene::{SceneError, SceneGraph};
 pub use schema::{
     Column, ColumnLink, Relation, Schema, SchemaError, SchemaMatch, SchemaNode, SchemaScene, Table,
     parse_schema,

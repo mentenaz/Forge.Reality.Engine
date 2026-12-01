@@ -77,7 +77,9 @@ Effort is in focused working days for one developer. Tick an item here when it i
   In progress: `ObjectId` (slot + generation) and `ObjectArena<T>` exist and are tested; the stress
   scene, the schema and workflow scenes and the renderer's selection still use list indexes, and move
   over with the scene graph. (1 Dec 2026)
-- [ ] Scene graph with parent and child transforms; propagate only on change.
+- [x] Scene graph with parent and child transforms; propagate only on change. (1 Dec 2026)
+  `SceneGraph<T>`: nodes named by `ObjectId`, local transforms, cached world matrices, `update()` that
+  recomputes only what changed. Not used by the viewers yet; they move over in a later M1 step.
 - [ ] Quaternions and a matrix type (keep the Euler API as a compatibility layer).
   In progress: `Transform::to_matrix`, `rotation_quat` and `from_matrix` exist and are proven equal to the
   Euler maths; the camera and renderer still use Euler. (1 Dec 2026)

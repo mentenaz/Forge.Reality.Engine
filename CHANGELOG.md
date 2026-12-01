@@ -45,6 +45,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
   `ObjectArena<T>`. Removing an object invalidates every id that named it, even after its slot is
   reused, so selection and links can hold ids safely. Lookup, insert and remove are O(1); a slot whose
   generation would overflow is retired; running out of slots is an error, not a panic.
+- Scene graph (roadmap M1): `SceneGraph<T>` and `SceneError`. Nodes have a local transform relative to
+  their parent and a cached world matrix. Moving a parent moves its children in world space without
+  changing their local transforms; `update()` recomputes only the changed subtrees and returns how many
+  matrices it touched; `world_matrix` is always correct, even before `update()`. Reparenting refuses
+  cycles, removing a node removes its subtree, and very deep trees do not recurse.
 
 ### Changed
 
