@@ -48,8 +48,8 @@ const LINK_DENSITY_FULL: usize = 800;
 const MINIMAP_LINKS_FULL: f32 = 150.0;
 /// Lowest brightness multiplier the density fade may apply.
 const MIN_DENSITY: f32 = 0.2;
-/// Boxes smaller than this (px) get thinner, dimmer outlines.
-const SMALL_BOX_PX: f32 = 12.0;
+/// Plain boxes smaller than this (px) are painted without an outline.
+const OUTLINE_MIN_PX: f32 = 20.0;
 /// Opt-in frame timing (`FORGE_FRAME_STATS=1`): average prepaint (projection)
 /// and paint time over 60 frames, printed to stderr.
 static PREPAINT_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -58,6 +58,8 @@ static LINK_NANOS: AtomicU64 = AtomicU64::new(0);
 static LINK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static BOX_COUNT: AtomicUsize = AtomicUsize::new(0);
 static DOT_COUNT: AtomicUsize = AtomicUsize::new(0);
+static RENDER_NANOS: AtomicU64 = AtomicU64::new(0);
+static BOX_BUILD_NANOS: AtomicU64 = AtomicU64::new(0);
 static BOX_NANOS: AtomicU64 = AtomicU64::new(0);
 static FRAMES: AtomicUsize = AtomicUsize::new(0);
 
@@ -76,12 +78,14 @@ fn record_paint(nanos: u64, tables: usize, tiny: usize) {
         let paint = PAINT_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
         let links = LINK_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
         let link_count = LINK_COUNT.swap(0, Ordering::Relaxed) / 60;
+        let render = RENDER_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
+        let build_ms = BOX_BUILD_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
         let boxes_ms = BOX_NANOS.swap(0, Ordering::Relaxed) as f64 / 60.0e6;
         let box_count = BOX_COUNT.swap(0, Ordering::Relaxed) / 60;
         let dot_count = DOT_COUNT.swap(0, Ordering::Relaxed) / 60;
         FRAMES.store(0, Ordering::Relaxed);
         eprintln!(
-            "frame stats (avg of 60): project {prepaint:.2} ms | paint {paint:.2} ms = links {links:.2} ms              (~{link_count}) + boxes {boxes_ms:.2} ms (~{box_count} full, ~{dot_count} dots)"
+            "frame stats (avg of 60): render {render:.2} ms | project {prepaint:.2} ms | paint {paint:.2} ms = links {links:.2} ms              (~{link_count}) + boxes {boxes_ms:.2} ms [path build {build_ms:.2} ms] (~{box_count} full, ~{dot_count} dots)"
         );
     }
 }
@@ -543,6 +547,7 @@ impl Render for SchemaViewer {
         let viewport = window.viewport_size();
         let (width, height) = (viewport.width.as_f32(), viewport.height.as_f32());
 
+        let render_started = stats_enabled().then(Instant::now);
         let emphases = Rc::new(self.emphases());
         let paint_emphases = Rc::clone(&emphases);
 
@@ -678,6 +683,10 @@ impl Render for SchemaViewer {
                 )
             })
             .collect::<Vec<_>>();
+
+        if let Some(started) = render_started {
+            RENDER_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
 
         let detail = selected.and_then(|index| {
             let table = scene.schema().tables.get(index)?;
@@ -1181,80 +1190,113 @@ fn paint_viewport(
         }
     }
 
-    for (index, mesh) in order {
-        let emphasis = emphases[*index];
-        let fog = if matches!(emphasis, Emphasis::Normal) {
-            fog_strength(depth_of(*index), depth_range)
-        } else {
-            1.0
-        };
-        let mut faces = mesh.faces.iter().collect::<Vec<_>>();
-        faces.sort_by(|left, right| left.depth.total_cmp(&right.depth));
-        for face in faces {
-            // Faces turned away from the camera are always hidden behind the
-            // box's own front faces, so painting them is wasted work.
-            if !face.visible {
-                continue;
-            }
-            let Some(first) = face.points.first() else {
-                continue;
+    // Phase 1: build every box's paths; phase 2: paint them in far-to-near
+    // order. Measured on 5000 tables: building is ~30% of the box cost and
+    // `paint_path` (main thread only) the rest, so threading the build gained
+    // nothing and was removed.
+    let jobs = order
+        .iter()
+        .map(|(index, mesh)| {
+            let emphasis = emphases[*index];
+            let fog = if matches!(emphasis, Emphasis::Normal) {
+                fog_strength(depth_of(*index), depth_range)
+            } else {
+                1.0
             };
-            let mut path = PathBuilder::fill();
-            path.move_to(to_point(*first));
-            for vertex in face.points.iter().skip(1) {
-                path.line_to(to_point(*vertex));
-            }
-            path.close();
-            if let Ok(path) = path.build() {
-                let color = if emphasis == Emphasis::Dimmed {
-                    dim(face.color)
-                } else {
-                    fade_color(face.color, fog)
-                };
-                window.paint_path(path, rgb(color));
-            }
-        }
-
-        // Small boxes get thin, dimmer outlines so their faces stay visible
-        // instead of the whole cluster turning into one cyan mass.
-        let size = mesh
-            .vertices
-            .iter()
-            .fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |b, v| {
-                [
-                    b[0].min(v[0]),
-                    b[1].max(v[0]),
-                    b[2].min(v[1]),
-                    b[3].max(v[1]),
-                ]
-            });
-        let box_px = (size[1] - size[0]).max(size[3] - size[2]).max(0.0);
-        let small = (box_px / SMALL_BOX_PX).clamp(0.0, 1.0);
-        let (width_px, color) = match emphasis {
-            Emphasis::Selected => (3.0, SELECTED_COLOR),
-            Emphasis::Related => (2.5, LINK_COLOR),
-            Emphasis::Dimmed => (1.0, dim(LINK_COLOR)),
-            Emphasis::Normal if small < 1.0 => {
-                (1.0, fade_color(LINK_COLOR, (0.35 + 0.65 * small) * fog))
-            }
-            Emphasis::Normal => (1.5, fade_color(LINK_COLOR, fog)),
-        };
-        let mut outline = PathBuilder::stroke(px(width_px));
-        for [start, end] in &mesh.edges {
-            let (Some(start), Some(end)) = (mesh.vertices.get(*start), mesh.vertices.get(*end))
-            else {
-                continue;
-            };
-            outline.move_to(to_point(*start));
-            outline.line_to(to_point(*end));
-        }
-        if let Ok(path) = outline.build() {
+            (mesh, emphasis, fog)
+        })
+        .collect::<Vec<_>>();
+    let build_started = stats_enabled().then(Instant::now);
+    let built: Vec<Vec<(gpui::Path, u32)>> = jobs
+        .iter()
+        .map(|(mesh, emphasis, fog)| build_box_paths(mesh, *emphasis, *fog, origin))
+        .collect();
+    if let Some(started) = build_started {
+        BOX_BUILD_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+    for paths in built {
+        for (path, color) in paths {
             window.paint_path(path, rgb(color));
         }
     }
     if let Some(started) = box_started {
         BOX_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
+}
+
+/// Builds the paths for one box in paint order: visible faces far to near,
+/// then the outline (skipped for mid-size plain boxes). Pure, so boxes can be
+/// built on any thread.
+fn build_box_paths(
+    mesh: &ProjectedMesh,
+    emphasis: Emphasis,
+    fog: f32,
+    origin: gpui::Point<gpui::Pixels>,
+) -> Vec<(gpui::Path, u32)> {
+    let to_point = |p: [f32; 2]| point(origin.x + px(p[0]), origin.y + px(p[1]));
+    let mut paths = Vec::new();
+    let mut faces = mesh.faces.iter().collect::<Vec<_>>();
+    faces.sort_by(|left, right| left.depth.total_cmp(&right.depth));
+    for face in faces {
+        // Faces turned away from the camera are always hidden behind the
+        // box's own front faces, so painting them is wasted work.
+        if !face.visible {
+            continue;
+        }
+        let Some(first) = face.points.first() else {
+            continue;
+        };
+        let mut path = PathBuilder::fill();
+        path.move_to(to_point(*first));
+        for vertex in face.points.iter().skip(1) {
+            path.line_to(to_point(*vertex));
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            let color = if emphasis == Emphasis::Dimmed {
+                dim(face.color)
+            } else {
+                fade_color(face.color, fog)
+            };
+            paths.push((path, color));
+        }
+    }
+
+    let size = mesh
+        .vertices
+        .iter()
+        .fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |b, v| {
+            [
+                b[0].min(v[0]),
+                b[1].max(v[0]),
+                b[2].min(v[1]),
+                b[3].max(v[1]),
+            ]
+        });
+    let box_px = (size[1] - size[0]).max(size[3] - size[2]).max(0.0);
+    // Mid-size plain boxes get no outline: their shaded faces already show
+    // the form, and it saves a stroke path per box.
+    if emphasis == Emphasis::Normal && box_px < OUTLINE_MIN_PX {
+        return paths;
+    }
+    let (width_px, color) = match emphasis {
+        Emphasis::Selected => (3.0, SELECTED_COLOR),
+        Emphasis::Related => (2.5, LINK_COLOR),
+        Emphasis::Dimmed => (1.0, dim(LINK_COLOR)),
+        Emphasis::Normal => (1.5, fade_color(LINK_COLOR, fog)),
+    };
+    let mut outline = PathBuilder::stroke(px(width_px));
+    for [start, end] in &mesh.edges {
+        let (Some(start), Some(end)) = (mesh.vertices.get(*start), mesh.vertices.get(*end)) else {
+            continue;
+        };
+        outline.move_to(to_point(*start));
+        outline.line_to(to_point(*end));
+    }
+    if let Ok(path) = outline.build() {
+        paths.push((path, color));
+    }
+    paths
 }
 
 fn load_scene(path: &str) -> Result<SchemaScene, String> {
