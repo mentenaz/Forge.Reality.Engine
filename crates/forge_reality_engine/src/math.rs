@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Quaternion and matrix forms of the engine's Euler rotations.
+//!
+//! The engine stores rotations as `[pitch, yaw, roll]` in radians and rotates
+//! a point by yaw about Y first, then pitch about X, then roll about Z. That is
+//! the matrix `Rz(roll) * Rx(pitch) * Ry(yaw)`. These helpers express the same
+//! rotation as a [`Quat`] (and back), so the Euler API can stay as a
+//! compatibility layer while new code uses quaternions and matrices.
+//!
+//! The types come from [`glam`], re-exported from the crate root so every user
+//! of the engine shares one version.
+
+use glam::{EulerRot, Quat};
+
+/// The quaternion for `[pitch, yaw, roll]`, rotating exactly like the
+/// engine's Euler rotation does.
+pub fn euler_to_quat([pitch, yaw, roll]: [f32; 3]) -> Quat {
+    Quat::from_rotation_z(roll) * Quat::from_rotation_x(pitch) * Quat::from_rotation_y(yaw)
+}
+
+/// The `[pitch, yaw, roll]` that [`euler_to_quat`] maps to `rotation`.
+///
+/// Euler angles are not unique: the result has pitch in `[-pi/2, pi/2]`, and
+/// at exactly +-pi/2 (gimbal lock) yaw and roll can only be told apart by
+/// their sum. The rotation is always reproduced exactly; the three numbers
+/// are only guaranteed to match the originals away from that limit.
+pub fn quat_to_euler(rotation: Quat) -> [f32; 3] {
+    let (roll, pitch, yaw) = rotation.normalize().to_euler(EulerRot::ZXY);
+    [pitch, yaw, roll]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    /// The engine's own Euler rotation, applied to a point.
+    fn engine_rotate(point: [f32; 3], rotation: [f32; 3]) -> Vec3 {
+        let rotated = crate::Transform::new([0.0; 3], rotation, [1.0; 3]).transform_point(point);
+        Vec3::from(rotated)
+    }
+
+    /// Angles that include zero, negatives, and values past a right angle.
+    const ANGLES: [f32; 7] = [-2.8, -1.2, -0.4, 0.0, 0.5, 1.3, 2.9];
+
+    const POINTS: [[f32; 3]; 4] = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.7, -1.3, 2.1],
+    ];
+
+    #[test]
+    fn the_quaternion_rotates_exactly_like_the_euler_rotation() {
+        for pitch in ANGLES {
+            for yaw in ANGLES {
+                for roll in ANGLES {
+                    let rotation = [pitch, yaw, roll];
+                    let quat = euler_to_quat(rotation);
+                    for point in POINTS {
+                        let expected = engine_rotate(point, rotation);
+                        let actual = quat * Vec3::from(point);
+                        assert!(
+                            (expected - actual).length() < 1.0e-4,
+                            "{rotation:?} on {point:?}: {expected} vs {actual}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quat_to_euler_round_trips_away_from_gimbal_lock() {
+        // Pitch must stay inside (-pi/2, pi/2); yaw and roll inside (-pi, pi).
+        for pitch in [-1.4_f32, -0.6, 0.0, 0.9, 1.45] {
+            for yaw in [-2.9_f32, -1.0, 0.0, 1.7, 3.0] {
+                for roll in [-3.0_f32, -0.2, 0.0, 2.2] {
+                    let back = quat_to_euler(euler_to_quat([pitch, yaw, roll]));
+                    for (got, want) in back.iter().zip([pitch, yaw, roll]) {
+                        assert!(
+                            (got - want).abs() < 1.0e-3,
+                            "{:?} -> {back:?}",
+                            [pitch, yaw, roll]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_gimbal_lock_the_rotation_is_still_reproduced() {
+        let half_pi = std::f32::consts::FRAC_PI_2;
+        for (yaw, roll) in [(0.4_f32, 0.9_f32), (-1.1, 0.3)] {
+            for pitch in [half_pi, -half_pi] {
+                let original = [pitch, yaw, roll];
+                let rebuilt = euler_to_quat(quat_to_euler(euler_to_quat(original)));
+                for point in POINTS {
+                    let expected = engine_rotate(point, original);
+                    assert!((expected - rebuilt * Vec3::from(point)).length() < 1.0e-3);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_rotation_is_the_identity() {
+        assert!(euler_to_quat([0.0; 3]).abs_diff_eq(Quat::IDENTITY, 1.0e-6));
+        assert_eq!(quat_to_euler(Quat::IDENTITY), [0.0; 3]);
+    }
+}

@@ -2,6 +2,7 @@
 use std::collections::BTreeSet;
 use std::f32::consts::PI;
 
+pub mod math;
 mod minimap;
 mod obj;
 mod schema;
@@ -10,6 +11,9 @@ mod stress_scene;
 mod workflow;
 mod workflow_actions;
 
+/// The math library behind the engine's quaternions and matrices, re-exported
+/// so every user of the engine shares one version.
+pub use glam;
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};
 pub use schema::{
@@ -380,6 +384,35 @@ impl Transform {
             rotated[1] + self.translation[1],
             rotated[2] + self.translation[2],
         ]
+    }
+
+    /// The rotation as a quaternion (the same rotation as the Euler angles).
+    pub fn rotation_quat(&self) -> glam::Quat {
+        math::euler_to_quat(self.rotation)
+    }
+
+    /// The matrix that maps a local point to world space: scale, then
+    /// rotate, then translate. `matrix.transform_point3(p)` equals
+    /// [`Transform::transform_point`] up to rounding.
+    pub fn to_matrix(&self) -> glam::Mat4 {
+        glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::from(self.scale),
+            self.rotation_quat(),
+            glam::Vec3::from(self.translation),
+        )
+    }
+
+    /// The transform whose matrix is `matrix`. Only matrices made of a scale,
+    /// a rotation and a translation (no shear, no mirroring) can be split
+    /// apart; anything else gives the closest such transform. The Euler
+    /// angles are the equivalent set described at [`math::quat_to_euler`].
+    pub fn from_matrix(matrix: glam::Mat4) -> Self {
+        let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
+        Self {
+            translation: translation.to_array(),
+            rotation: math::quat_to_euler(rotation),
+            scale: scale.to_array(),
+        }
     }
 }
 
@@ -812,6 +845,61 @@ mod tests {
             );
             pointer = next;
         }
+    }
+
+    /// Transforms with every rotation axis, mixed signs and uneven scale.
+    fn sample_transforms() -> Vec<Transform> {
+        let mut transforms = Vec::new();
+        for rotation in [
+            [0.0, 0.0, 0.0],
+            [0.5, -0.8, 1.1],
+            [-1.2, 2.3, -0.4],
+            [1.4, 0.2, 2.9],
+        ] {
+            for scale in [[1.0, 1.0, 1.0], [2.0, 0.5, 3.0], [0.2, 4.0, 1.5]] {
+                transforms.push(Transform::new([1.5, -2.0, 0.7], rotation, scale));
+            }
+        }
+        transforms
+    }
+
+    #[test]
+    fn the_matrix_maps_points_like_transform_point() {
+        for transform in sample_transforms() {
+            let matrix = transform.to_matrix();
+            for point in [[1.0, 0.0, 0.0], [0.0, -1.0, 2.0], [0.3, 0.9, -1.7]] {
+                let expected = glam::Vec3::from(transform.transform_point(point));
+                let actual = matrix.transform_point3(glam::Vec3::from(point));
+                assert!(
+                    (expected - actual).length() < 1.0e-4,
+                    "{transform:?} on {point:?}: {expected} vs {actual}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_matrix_splits_back_into_an_equivalent_transform() {
+        for transform in sample_transforms() {
+            let rebuilt = Transform::from_matrix(transform.to_matrix());
+            for point in [[1.0, 0.0, 0.0], [0.0, -1.0, 2.0], [0.3, 0.9, -1.7]] {
+                let expected = glam::Vec3::from(transform.transform_point(point));
+                let actual = glam::Vec3::from(rebuilt.transform_point(point));
+                assert!(
+                    (expected - actual).length() < 1.0e-3,
+                    "{transform:?} -> {rebuilt:?} on {point:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_transform_is_the_identity_matrix() {
+        assert!(
+            Transform::default()
+                .to_matrix()
+                .abs_diff_eq(glam::Mat4::IDENTITY, 1.0e-6)
+        );
     }
 
     #[test]

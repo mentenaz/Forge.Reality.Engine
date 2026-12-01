@@ -186,7 +186,7 @@ renderer's CPU timings are directional only (see `ENGINE_CONTEXT.md`).
 
 | # | Decision | When | Notes |
 |---|---|---|---|
-| D1 | Math: keep own `[f32; 3]` helpers, or adopt a library such as `glam` | Start of M1 | Pick one representation; avoid converting between several in hot paths. The `glam` version in an earlier draft was a suggestion, not a confirmed choice. |
+| D1 | Math: keep own `[f32; 3]` helpers, or adopt a library such as `glam` | Start of M1 | **Decided 1 Dec 2026: `glam` (0.34).** Re-exported as `forge_reality_engine::glam` so every user shares one version. Why: quaternions and matrices are easy to get subtly wrong, and `glam` is the common, well-tested choice (MIT OR Apache-2.0, passes `cargo deny`). Public data (`Transform` fields, `Mesh` vertices) keeps `[f32; 3]` arrays for now; conversion happens at the edge, so existing code and the Euler API keep working. |
 | D2 | Text in 3D: an existing text-rendering library, or an own glyph or signed-distance atlas | Before M3 text | A dependency needs a written reason. |
 | D3 | Licence of new crates. Today the workspace is GPL-3.0-or-later; Forge Super's vendored `gpui_flow` is MIT | Before moving any code between them | If the goal is a library other Rust developers can use, GPL limits adoption. Do not silently change an existing crate's licence. |
 | D4 | GPUI integration path | After the M5 spike | See the platform note in section 2. |

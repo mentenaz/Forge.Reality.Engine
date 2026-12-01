@@ -36,6 +36,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
   connections drawn on top; an opaque help bar; a clipped, faded minimap;
   focusing a table or node places it left of the inspector panel;
   `FORGE_FRAME_STATS=1` prints frame timings; `FORGE_FLOW_DIRECTION=right`.
+- Math (roadmap M1, decision D1): `glam` 0.34 is a dependency, re-exported as
+  `forge_reality_engine::glam`. `Transform::to_matrix`, `rotation_quat` and `from_matrix`, and the
+  `math` module (`euler_to_quat`, `quat_to_euler`), give quaternion and matrix forms that match the
+  existing Euler rotation exactly (`[pitch, yaw, roll]`: yaw about Y, then pitch about X, then roll
+  about Z).
 
 ### Changed
 

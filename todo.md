@@ -72,10 +72,12 @@ Effort is in focused working days for one developer. Tick an item here when it i
 
 ### M1: Scene foundation (5 to 8 days)
 
-- [ ] Decide D1: own math types or a library (before any code).
+- [x] Decide D1: own math types or a library (before any code). Decided `glam`. (1 Dec 2026)
 - [ ] Stable object IDs instead of list indexes.
 - [ ] Scene graph with parent and child transforms; propagate only on change.
 - [ ] Quaternions and a matrix type (keep the Euler API as a compatibility layer).
+  In progress: `Transform::to_matrix`, `rotation_quat` and `from_matrix` exist and are proven equal to the
+  Euler maths; the camera and renderer still use Euler. (1 Dec 2026)
 - [ ] Bounding boxes and spheres; ray casting; picking moved onto it.
 - [ ] Tests: moving a parent keeps child local transforms; picking matches the old screen index.
 
