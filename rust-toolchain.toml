@@ -1,0 +1,6 @@
+# Pinned so every developer and CI run the same compiler, formatter and
+# lints. Move this deliberately (and re-run clippy) when upgrading.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
