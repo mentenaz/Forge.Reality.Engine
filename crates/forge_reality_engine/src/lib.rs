@@ -2,6 +2,7 @@
 use std::collections::BTreeSet;
 use std::f32::consts::PI;
 
+mod arena;
 pub mod math;
 mod minimap;
 mod obj;
@@ -13,6 +14,7 @@ mod workflow_actions;
 
 /// The math library behind the engine's quaternions and matrices, re-exported
 /// so every user of the engine shares one version.
+pub use arena::{ArenaFull, ObjectArena, ObjectId};
 pub use glam;
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};

@@ -100,6 +100,9 @@ The base everything else sits on. All in the core crate, testable without a GPU.
 
 - [ ] **Decision D1** (below): own math types or a library, made once, before any code.
 - [ ] Stable object IDs, so selection and updates stop depending on list order.
+  In progress (1 Dec 2026): `ObjectId` (slot + generation counter, so a stale id finds nothing) and
+  `ObjectArena<T>` exist and are tested. Existing scenes still use list indexes and move over with the
+  scene graph.
 - [ ] Scene graph: parent and child transforms, with local and world transforms and propagation only
   when something changed.
 - [ ] Quaternion rotation (keep the Euler API as a compatibility layer) and a matrix type.

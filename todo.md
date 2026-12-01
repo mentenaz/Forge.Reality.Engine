@@ -74,6 +74,9 @@ Effort is in focused working days for one developer. Tick an item here when it i
 
 - [x] Decide D1: own math types or a library (before any code). Decided `glam`. (1 Dec 2026)
 - [ ] Stable object IDs instead of list indexes.
+  In progress: `ObjectId` (slot + generation) and `ObjectArena<T>` exist and are tested; the stress
+  scene, the schema and workflow scenes and the renderer's selection still use list indexes, and move
+  over with the scene graph. (1 Dec 2026)
 - [ ] Scene graph with parent and child transforms; propagate only on change.
 - [ ] Quaternions and a matrix type (keep the Euler API as a compatibility layer).
   In progress: `Transform::to_matrix`, `rotation_quat` and `from_matrix` exist and are proven equal to the

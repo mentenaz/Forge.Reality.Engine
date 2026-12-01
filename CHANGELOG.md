@@ -41,6 +41,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
   `math` module (`euler_to_quat`, `quat_to_euler`), give quaternion and matrix forms that match the
   existing Euler rotation exactly (`[pitch, yaw, roll]`: yaw about Y, then pitch about X, then roll
   about Z).
+- Stable object ids (roadmap M1): `ObjectId` (a slot number plus a generation counter) and
+  `ObjectArena<T>`. Removing an object invalidates every id that named it, even after its slot is
+  reused, so selection and links can hold ids safely. Lookup, insert and remove are O(1); a slot whose
+  generation would overflow is retired; running out of slots is an error, not a panic.
 
 ### Changed
 
