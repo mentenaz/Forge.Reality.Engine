@@ -134,7 +134,9 @@ fn validate_frame(frame: &RenderMeasurement, expected_objects: usize) -> anyhow:
     );
     let rendered_pixels = frame
         .pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[..3] != BACKGROUND_RGB)
         .count();
     ensure!(

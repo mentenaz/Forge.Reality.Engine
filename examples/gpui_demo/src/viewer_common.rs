@@ -67,6 +67,10 @@ pub fn minimap_rect(_width: f32, height: f32) -> (f32, f32, f32, f32) {
     )
 }
 
+/// A minimap fitted to the scene: the map, the world bounds it covers (`min`,
+/// `max` on the ground plane), and the panel's window position (`left`, `top`).
+pub type MinimapPlacement = (forge_reality_engine::Minimap, [f32; 2], [f32; 2], f32, f32);
+
 /// One footprint on the minimap, in panel pixels.
 pub struct MiniRect {
     pub x: f32,

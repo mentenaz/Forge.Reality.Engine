@@ -23,8 +23,8 @@ use gpui_platform::application;
 mod viewer_common;
 
 use viewer_common::{
-    FOG_MAX, MINIMAP_PADDING, MiniRect, SearchKey, clip_polygon_to_rect, dim, edit_query,
-    fade_color, fog_strength, minimap_rect, paint_minimap, truncate,
+    FOG_MAX, MINIMAP_PADDING, MiniRect, MinimapPlacement, SearchKey, clip_polygon_to_rect, dim,
+    edit_query, fade_color, fog_strength, minimap_rect, paint_minimap, truncate,
 };
 
 const DEFAULT_SCHEMA: &str = "examples/schemas/memory.json";
@@ -366,7 +366,7 @@ impl SchemaViewer {
     }
 
     /// Minimap and world bounds for the current window size.
-    fn minimap_for(&self, window: &Window) -> Option<(Minimap, [f32; 2], [f32; 2], f32, f32)> {
+    fn minimap_for(&self, window: &Window) -> Option<MinimapPlacement> {
         let viewport = window.viewport_size();
         let (left, top, panel_width, panel_height) =
             minimap_rect(viewport.width.as_f32(), viewport.height.as_f32());
@@ -1037,6 +1037,9 @@ impl Render for SchemaViewer {
     }
 }
 
+// One frame's worth of inputs, each used once; a context struct would only
+// move the same eight values around.
+#[allow(clippy::too_many_arguments)]
 fn paint_viewport(
     bounds: Bounds<gpui::Pixels>,
     projected: &[(usize, ProjectedMesh)],

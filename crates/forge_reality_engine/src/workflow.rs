@@ -992,15 +992,13 @@ fn order_within_layers(layer: &[usize], edges: &[(usize, usize)]) -> (Vec<usize>
         *row = keyed.into_iter().map(|(_, _, member)| member).collect();
     };
     for _ in 0..2 {
-        for at in 1..layers {
-            let mut row = std::mem::take(&mut rows[at]);
-            reorder(&mut row, &mut column, &incoming);
-            rows[at] = row;
+        // Down: each layer after the first follows the layer above it.
+        for row in rows.iter_mut().skip(1) {
+            reorder(row, &mut column, &incoming);
         }
-        for at in (0..layers.saturating_sub(1)).rev() {
-            let mut row = std::mem::take(&mut rows[at]);
-            reorder(&mut row, &mut column, &outgoing);
-            rows[at] = row;
+        // Up: each layer except the last follows the layer below it.
+        for row in rows.iter_mut().rev().skip(1) {
+            reorder(row, &mut column, &outgoing);
         }
     }
     let counts = rows.iter().map(Vec::len).collect();

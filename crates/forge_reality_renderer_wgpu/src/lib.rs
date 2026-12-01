@@ -540,6 +540,9 @@ impl GpuMeshRenderer {
         )
     }
 
+    // Internal entry point shared by the public surface-rendering methods; the
+    // arguments are their combined options.
+    #[allow(clippy::too_many_arguments)]
     fn render_surface_texture_internal(
         &mut self,
         surface_texture: wgpu::SurfaceTexture,
@@ -654,36 +657,37 @@ impl GpuMeshRenderer {
             pass.set_vertex_buffer(0, scene_vertex_buffer.slice(..));
             pass.draw(0..self.scene_vertex_count, 0..1);
         }
-        if self.selected_object.is_some() && self.outline_vertex_count > 0 {
-            if let Some(outline_vertex_buffer) = &self.outline_vertex_buffer {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("forge_reality_selected_outline_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &color_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &depth_target.view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
+        if self.selected_object.is_some()
+            && self.outline_vertex_count > 0
+            && let Some(outline_vertex_buffer) = &self.outline_vertex_buffer
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("forge_reality_selected_outline_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_target.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
                     }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.outline_pipeline);
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_vertex_buffer(0, outline_vertex_buffer.slice(..));
-                pass.draw(0..self.outline_vertex_count, 0..1);
-            }
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.outline_pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_vertex_buffer(0, outline_vertex_buffer.slice(..));
+            pass.draw(0..self.outline_vertex_count, 0..1);
         }
         if let Some(inspector_lines) = inspector_lines {
             let vertices = make_inspector_vertices(inspector_lines, width, height, ui_scale);
@@ -942,36 +946,37 @@ impl GpuMeshRenderer {
             }
         }
 
-        if self.selected_object.is_some() && self.outline_vertex_count > 0 {
-            if let Some(outline_vertex_buffer) = &self.outline_vertex_buffer {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("forge_reality_selected_outline_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &color_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
+        if self.selected_object.is_some()
+            && self.outline_vertex_count > 0
+            && let Some(outline_vertex_buffer) = &self.outline_vertex_buffer
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("forge_reality_selected_outline_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
                     }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.outline_pipeline);
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_vertex_buffer(0, outline_vertex_buffer.slice(..));
-                pass.draw(0..self.outline_vertex_count, 0..1);
-            }
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.outline_pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_vertex_buffer(0, outline_vertex_buffer.slice(..));
+            pass.draw(0..self.outline_vertex_count, 0..1);
         }
 
         encoder.copy_texture_to_buffer(
@@ -1755,7 +1760,7 @@ mod tests {
         ];
         let vertices = make_world_vertices(&meshes).expect("built-in geometry should cache");
 
-        assert_eq!(vertices.len(), (6 * 2 + 1 * 2 + 4) * 3);
+        assert_eq!(vertices.len(), (6 * 2 + 2 + 4) * 3);
         assert_eq!(vertices[0].position, [-1.0, -1.0, -1.0]);
         assert_eq!(vertices[0].object_id, 0.0);
         assert_eq!(vertices[36].object_id, 1.0);

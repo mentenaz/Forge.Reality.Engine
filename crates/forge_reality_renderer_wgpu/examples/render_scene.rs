@@ -23,7 +23,7 @@ fn main() -> anyhow::Result<()> {
     let output_path = "target\\depth-buffered-scene.ppm";
     let mut output = BufWriter::new(File::create(output_path)?);
     write!(output, "P6\n960 640\n255\n")?;
-    for pixel in pixels.chunks_exact(4) {
+    for pixel in pixels.as_chunks::<4>().0 {
         output.write_all(&pixel[..3])?;
     }
     output.flush()?;

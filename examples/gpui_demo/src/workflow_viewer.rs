@@ -28,8 +28,8 @@ use gpui_platform::application;
 mod viewer_common;
 
 use viewer_common::{
-    BACKGROUND_COLOR, MINIMAP_PADDING, MiniRect, SearchKey, clip_polygon_to_rect, dim, edit_query,
-    fade_color, fog_strength, minimap_rect, paint_minimap, truncate,
+    BACKGROUND_COLOR, MINIMAP_PADDING, MiniRect, MinimapPlacement, SearchKey, clip_polygon_to_rect,
+    dim, edit_query, fade_color, fog_strength, minimap_rect, paint_minimap, truncate,
 };
 
 const DEFAULT_WORKFLOW: &str = "examples/workflows/Order_Processing.flow.json";
@@ -765,7 +765,7 @@ impl WorkflowViewer {
     }
 
     /// Minimap and world bounds for the current window size.
-    fn minimap_for(&self, window: &Window) -> Option<(Minimap, [f32; 2], [f32; 2], f32, f32)> {
+    fn minimap_for(&self, window: &Window) -> Option<MinimapPlacement> {
         let viewport = window.viewport_size();
         let (left, top, panel_width, panel_height) =
             minimap_rect(viewport.width.as_f32(), viewport.height.as_f32());
@@ -1990,7 +1990,8 @@ fn paint_viewport(
         }
     }
     let drawn = anchors.iter().flatten().count();
-    let style = EdgeStyle {
+    let frame = EdgeFrame {
+        anchors,
         density: (EDGE_DENSITY_FULL as f32 / drawn.max(1) as f32).clamp(MIN_EDGE_DENSITY, 1.0),
         crowded: drawn > EDGE_DENSITY_FULL,
         long_edge: width.max(height) * LONG_EDGE_FRACTION,
@@ -2038,8 +2039,7 @@ fn paint_viewport(
             workflow,
             emphases,
             &slot_edges[slot],
-            &anchors,
-            &style,
+            &frame,
             EdgePass::Background,
         );
     }
@@ -2061,8 +2061,7 @@ fn paint_viewport(
         workflow,
         emphases,
         &highlighted,
-        &anchors,
-        &style,
+        &frame,
         EdgePass::Highlighted,
     );
 }
@@ -2168,8 +2167,10 @@ enum EdgePass {
     Highlighted,
 }
 
-/// How faint and detailed edges are drawn this frame.
-struct EdgeStyle {
+/// The edges of one frame: each edge's projected end points (`None` for edges
+/// that are off screen or thinned out) and how faint and detailed they are.
+struct EdgeFrame {
+    anchors: Vec<Option<([f32; 2], [f32; 2])>>,
     /// Brightness multiplier from the number of visible edges.
     density: f32,
     /// Too many edges to afford arrowheads and thick strokes.
@@ -2179,16 +2180,14 @@ struct EdgeStyle {
 }
 
 /// Paints the given edges: one stroke per (outcome colour, emphasis, length)
-/// group, faintest (longest) first. `anchors` holds each edge's projected end
-/// points, or `None` for edges that are off screen or thinned out.
+/// group, faintest (longest) first.
 fn paint_edges(
     window: &mut Window,
     to_point: &impl Fn([f32; 2]) -> gpui::Point<gpui::Pixels>,
     workflow: &forge_reality_engine::Workflow,
     emphases: &[Emphasis],
     edge_indices: &[usize],
-    anchors: &[Option<([f32; 2], [f32; 2])>],
-    style: &EdgeStyle,
+    frame: &EdgeFrame,
     pass: EdgePass,
 ) {
     if edge_indices.is_empty() {
@@ -2200,7 +2199,7 @@ fn paint_edges(
     let mut strokes: Vec<PathBuilder> = (0..9 * levels)
         .map(|slot| {
             let state = (slot / levels) % 3;
-            let width = if style.crowded && state != 1 {
+            let width = if frame.crowded && state != 1 {
                 1.0
             } else {
                 widths[state]
@@ -2210,7 +2209,7 @@ fn paint_edges(
         .collect();
     for &edge_index in edge_indices {
         let edge = &workflow.edges[edge_index];
-        let Some(Some((start, end))) = anchors.get(edge_index) else {
+        let Some(Some((start, end))) = frame.anchors.get(edge_index) else {
             continue;
         };
         let state =
@@ -2231,14 +2230,14 @@ fn paint_edges(
         let level = if state == 1 {
             0
         } else {
-            (((length / style.long_edge).clamp(0.0, 1.0) * levels as f32) as usize).min(levels - 1)
+            (((length / frame.long_edge).clamp(0.0, 1.0) * levels as f32) as usize).min(levels - 1)
         };
         let builder = &mut strokes[(edge_category(edge) * 3 + state) * levels + level];
         builder.move_to(to_point(*start));
         builder.line_to(to_point(*end));
 
         // Arrowheads are dropped when there are so many edges they are noise.
-        if length > ARROW_LENGTH && (!style.crowded || state == 1) {
+        if length > ARROW_LENGTH && (!frame.crowded || state == 1) {
             let angle = dy.atan2(dx);
             for side in [-1.0_f32, 1.0] {
                 let wing = angle + PI + side * ARROW_HALF_ANGLE;
@@ -2261,7 +2260,7 @@ fn paint_edges(
             let strength = if state == 1 {
                 1.0
             } else {
-                EDGE_FADE_LEVELS[level] * style.density
+                EDGE_FADE_LEVELS[level] * frame.density
             };
             window.paint_path(path, rgb(fade_color(color, strength)));
         }

@@ -546,7 +546,7 @@ fn rgba_frame_to_gpui(mut pixels: Vec<u8>) -> anyhow::Result<Arc<RenderImage>> {
             == expected_length,
         "WGPU returned an image buffer with an unexpected size"
     );
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let image = RgbaImage::from_raw(FRAME_WIDTH, FRAME_HEIGHT, pixels)

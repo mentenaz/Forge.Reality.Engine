@@ -605,10 +605,8 @@ impl WindowState {
                     let clicked = self.dragging && !self.drag_moved;
                     self.dragging = false;
                     self.drag_origin = None;
-                    if clicked {
-                        if let Some(position) = self.last_cursor_position {
-                            self.select_object_at(position)?;
-                        }
+                    if clicked && let Some(position) = self.last_cursor_position {
+                        self.select_object_at(position)?;
                     }
                 }
             }
