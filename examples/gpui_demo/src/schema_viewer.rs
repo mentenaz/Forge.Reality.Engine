@@ -1066,8 +1066,8 @@ fn paint_viewport(
     let to_point = |p: [f32; 2]| point(origin.x + px(p[0]), origin.y + px(p[1]));
 
     let link_started = stats_enabled().then(Instant::now);
-    // Relation links first so table boxes cover anything behind them. Links
-    // touching the selection are highlighted. The rest fade with their
+    // Relation links first so table boxes cover anything behind them, except
+    // the selection's links (highlighted), which are painted after the boxes. The rest fade with their
     // on-screen length (long links cause the "hairball") in a few brightness
     // buckets, since a path has a single colour; off-screen links are skipped.
     let mut highlighted = PathBuilder::stroke(px(2.5));
@@ -1154,9 +1154,6 @@ fn paint_viewport(
             window.paint_path(path, rgb(fade_color(base, strength * density)));
         }
     }
-    if let Ok(path) = highlighted.build() {
-        window.paint_path(path, rgb(SELECTED_COLOR));
-    }
 
     if let Some(started) = link_started {
         LINK_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -1236,6 +1233,13 @@ fn paint_viewport(
         for (path, color) in paths {
             window.paint_path(path, rgb(color));
         }
+    }
+
+    // The selected table's links go on top of the boxes: drawn underneath,
+    // every box in front of a link would cut it into dashes and hide where
+    // it goes.
+    if let Ok(path) = highlighted.build() {
+        window.paint_path(path, rgb(SELECTED_COLOR));
     }
     if let Some(started) = box_started {
         BOX_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
