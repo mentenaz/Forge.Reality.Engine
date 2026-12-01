@@ -323,11 +323,14 @@ impl SchemaViewer {
                 DragMode::Pan => {
                     let viewport = window.viewport_size();
                     self.focus_goal = None;
-                    self.camera.pan_pixels(
-                        delta[0],
-                        delta[1],
+                    // Follow the ground point under the pointer, so panning
+                    // is 1:1 even when zoomed in on the near side.
+                    self.camera.pan_on_plane(
+                        previous,
+                        current,
                         viewport.width.as_f32(),
                         viewport.height.as_f32(),
+                        0.0,
                     );
                 }
             }

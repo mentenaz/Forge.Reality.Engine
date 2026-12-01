@@ -31,6 +31,8 @@ pub use workflow_actions::{
 const MIN_ZOOM: f32 = 0.005;
 const MAX_ZOOM: f32 = 200.0;
 const CAMERA_DISTANCE: f32 = 4.5;
+/// Most a plane-following pan may exceed the target-depth pan by.
+const PAN_PLANE_MAX_RATIO: f32 = 8.0;
 /// Normalised depth (0 = camera plane, 1 = far) at or below which a point
 /// counts as behind the near plane: its perspective projection flips.
 pub const NEAR_CULL_DEPTH: f32 = 0.02;
@@ -98,6 +100,45 @@ impl Camera {
         for (coordinate, offset) in self.target.iter_mut().zip(world) {
             *coordinate += offset;
         }
+    }
+
+    /// Pans so the point of the plane `y = plane_y` that was under `previous`
+    /// ends up under `current`: the scene under the pointer follows it
+    /// exactly, even when it is much nearer the camera than the target
+    /// (where `pan_pixels` would run several times faster than the pointer).
+    /// Near the horizon, where the plane projection explodes, or when either
+    /// pixel misses the plane, this falls back to `pan_pixels`.
+    pub fn pan_on_plane(
+        &mut self,
+        previous: [f32; 2],
+        current: [f32; 2],
+        width: f32,
+        height: f32,
+        plane_y: f32,
+    ) {
+        let delta = [current[0] - previous[0], current[1] - previous[1]];
+        let mut fallback = *self;
+        fallback.pan_pixels(delta[0], delta[1], width, height);
+        let fallback_shift = [
+            fallback.target[0] - self.target[0],
+            fallback.target[1] - self.target[1],
+            fallback.target[2] - self.target[2],
+        ];
+        let before = self.unproject_to_plane(previous, width, height, plane_y);
+        let after = self.unproject_to_plane(current, width, height, plane_y);
+        if let (Some(before), Some(after)) = (before, after) {
+            let shift = [before[0] - after[0], 0.0, before[2] - after[2]];
+            let length = shift[0].hypot(shift[2]);
+            let fallback_length = fallback_shift.iter().map(|v| v * v).sum::<f32>().sqrt();
+            // Glancing views make the plane point race away; keep those sane.
+            if length.is_finite() && length <= PAN_PLANE_MAX_RATIO * fallback_length.max(1.0e-6) {
+                for (coordinate, offset) in self.target.iter_mut().zip(shift) {
+                    *coordinate += offset;
+                }
+                return;
+            }
+        }
+        self.target = fallback.target;
     }
 
     /// Intersects the view ray through a screen pixel with the horizontal
@@ -660,6 +701,33 @@ mod tests {
         );
 
         assert!(translated.vertices[0][0] > origin.vertices[0][0]);
+    }
+
+    #[test]
+    fn pan_on_plane_keeps_the_ground_point_under_the_pointer() {
+        let mut camera = Camera::top();
+        camera.zoom_by(3.0);
+        let (width, height) = (800.0, 600.0);
+        let (from, to) = ([300.0, 250.0], [340.0, 275.0]);
+        let ground = camera
+            .unproject_to_plane(from, width, height, 0.0)
+            .expect("top view looks at the ground");
+        camera.pan_on_plane(from, to, width, height, 0.0);
+        let [x, y] = camera.project_point(ground, width, height);
+        assert!(
+            (x - to[0]).abs() < 0.5 && (y - to[1]).abs() < 0.5,
+            "{x},{y}"
+        );
+    }
+
+    #[test]
+    fn pan_on_plane_falls_back_when_the_plane_is_missed() {
+        // A level front view never meets the ground plane.
+        let mut camera = Camera::front();
+        let before = camera.target;
+        camera.pan_on_plane([100.0, 100.0], [140.0, 100.0], 800.0, 600.0, 0.0);
+        assert_ne!(camera.target, before);
+        assert!(camera.target.iter().all(|value| value.is_finite()));
     }
 
     #[test]
