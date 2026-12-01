@@ -5,6 +5,7 @@
 //! validates it, lays tables out in world space, and supports picking through
 //! the engine camera.
 
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 use serde::Deserialize;
@@ -14,6 +15,8 @@ use crate::{Camera, Mesh, ScreenIndex, Transform, box_screen_bounds};
 
 const IDEAL_DISTANCE: f32 = 1.8;
 const FOOTPRINT_MARGIN: f32 = 0.7;
+/// Groups at least this big spread the repulsion pass across threads.
+const PARALLEL_LAYOUT_MIN: usize = 400;
 const LAYOUT_ITERATIONS: usize = 250;
 const OVERLAP_PASSES: usize = 400;
 const GRAVITY: f32 = 0.08;
@@ -667,17 +670,7 @@ fn layout_component(names: &[&str], links: &[(usize, usize)]) -> Vec<[f32; 2]> {
     };
     let cooling = 0.97_f32.powf(LAYOUT_ITERATIONS as f32 / iterations as f32);
     for _ in 0..iterations {
-        let mut displacement = vec![[0.0_f32; 2]; count];
-        for i in 0..count {
-            for j in (i + 1)..count {
-                let (direction, distance) = separation(positions[i], positions[j], i, j);
-                let force = k * k / distance;
-                for axis in 0..2 {
-                    displacement[i][axis] += direction[axis] * force;
-                    displacement[j][axis] -= direction[axis] * force;
-                }
-            }
-        }
+        let mut displacement = repulsion_displacements(&positions, k * k);
         for &(a, b) in links {
             if a == b {
                 continue;
@@ -705,6 +698,52 @@ fn layout_component(names: &[&str], links: &[(usize, usize)]) -> Vec<[f32; 2]> {
 
     remove_overlaps(&mut positions);
     positions
+}
+
+/// Repulsion on every table from all the others. Each table's sum runs over
+/// the other tables in index order, so the result is the same whatever the
+/// thread count; big groups run on rayon's persistent thread pool (spawning
+/// fresh threads every iteration costs more than it saves on Windows).
+fn repulsion_displacements(positions: &[[f32; 2]], k_squared: f32) -> Vec<[f32; 2]> {
+    if positions.len() < PARALLEL_LAYOUT_MIN {
+        (0..positions.len())
+            .map(|i| repulsion_on(positions, i, k_squared))
+            .collect()
+    } else {
+        (0..positions.len())
+            .into_par_iter()
+            .map(|i| repulsion_on(positions, i, k_squared))
+            .collect()
+    }
+}
+
+/// Repulsion `k^2 / d` on table `i`: along the unit direction this equals
+/// `delta * k^2 / d^2`, which avoids a square root per pair (the hot loop).
+fn repulsion_on(positions: &[[f32; 2]], i: usize, k_squared: f32) -> [f32; 2] {
+    let here = positions[i];
+    let mut sum = [0.0_f32; 2];
+    for (j, other) in positions.iter().enumerate() {
+        if j == i {
+            continue;
+        }
+        let dx = here[0] - other[0];
+        let dy = here[1] - other[1];
+        let distance_squared = dx * dx + dy * dy;
+        if distance_squared < 1.0e-8 {
+            // Coincident points: a deterministic nudge, opposite for the pair.
+            let (low, high) = (i.min(j), i.max(j));
+            let (direction, distance) = separation(positions[low], positions[high], low, high);
+            let force = k_squared / distance;
+            let sign = if i < j { 1.0 } else { -1.0 };
+            sum[0] += sign * direction[0] * force;
+            sum[1] += sign * direction[1] * force;
+        } else {
+            let scale = k_squared / distance_squared;
+            sum[0] += dx * scale;
+            sum[1] += dy * scale;
+        }
+    }
+    sum
 }
 
 /// Unit direction from `b` to `a` and their distance, with a deterministic
@@ -930,6 +969,39 @@ mod tests {
             scene.pick_with_index(&index, &camera, x, y, 800.0, 600.0),
             None
         );
+    }
+
+    #[test]
+    fn large_group_layout_is_deterministic_across_threads() {
+        // Above PARALLEL_LAYOUT_MIN the repulsion pass runs on several
+        // threads; the result must not depend on how the work was split.
+        let tables: Vec<String> = (0..600)
+            .map(|t| format!(r#"{{"name":"t{t}","columns":[{{"name":"id","type":"int"}}]}}"#))
+            .collect();
+        let relations: Vec<String> = (1..600)
+            .map(|t| {
+                format!(
+                    r#"{{"from_table":"t{}","from_column":"id","to_table":"t{t}","to_column":"id"}}"#,
+                    t / 3
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{"tables":[{}],"relations":[{}]}}"#,
+            tables.join(","),
+            relations.join(",")
+        );
+        let layout = || {
+            SchemaScene::new(parse_schema(&json).expect("valid schema"))
+                .nodes()
+                .iter()
+                .map(|node| node.transform.translation)
+                .collect::<Vec<_>>()
+        };
+        let first = layout();
+        assert_eq!(first.len(), 600);
+        assert!(first.iter().flatten().all(|value| value.is_finite()));
+        assert_eq!(first, layout());
     }
 
     #[test]
