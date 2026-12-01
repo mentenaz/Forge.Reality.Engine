@@ -3,6 +3,8 @@ name = "forge-reality-renderer-wgpu"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# Depends on a git source (wgpu), so it cannot be published to crates.io.
+publish = false
 
 [lints]
 workspace = true

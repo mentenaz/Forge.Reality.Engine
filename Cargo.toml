@@ -24,6 +24,6 @@ unimplemented = "warn"
 unwrap_used = "warn"
 
 [workspace.dependencies]
-forge_reality_engine = { package = "forge-reality-engine", path = "crates/forge_reality_engine" }
+forge_reality_engine = { package = "forge-reality-engine", path = "crates/forge_reality_engine", version = "0.1.0" }
 gpui = { git = "https://github.com/mentenaz/mentenaz.Forge.Super.git", rev = "63894e4e6689bc008f360e47dbec96674ae850ab", default-features = false }
 gpui_platform = { git = "https://github.com/mentenaz/mentenaz.Forge.Super.git", rev = "63894e4e6689bc008f360e47dbec96674ae850ab" }
