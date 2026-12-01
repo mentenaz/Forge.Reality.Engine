@@ -141,6 +141,33 @@ impl Camera {
         self.target = fallback.target;
     }
 
+    /// The target that makes `point` appear `offset` pixels from the screen
+    /// centre (right and down are positive) at the target's depth. Use it to
+    /// focus a point in the middle of the free area when a panel covers part
+    /// of the window. Returns the current target for invalid input.
+    pub fn target_for_screen_offset(
+        &self,
+        point: [f32; 3],
+        offset: [f32; 2],
+        width: f32,
+        height: f32,
+    ) -> [f32; 3] {
+        let pixels_per_unit = width.min(height) * 0.34 * self.zoom;
+        if !(point.iter().chain(&offset).all(|value| value.is_finite()) && pixels_per_unit > 0.0) {
+            return self.target;
+        }
+        let shift = self.unrotate_point([
+            offset[0] / pixels_per_unit,
+            -offset[1] / pixels_per_unit,
+            0.0,
+        ]);
+        [
+            point[0] - shift[0],
+            point[1] - shift[1],
+            point[2] - shift[2],
+        ]
+    }
+
     /// Intersects the view ray through a screen pixel with the horizontal
     /// plane `y = plane_y`. Returns `None` when the ray is parallel to the
     /// plane, points away from it, or the input is invalid.
@@ -728,6 +755,31 @@ mod tests {
         camera.pan_on_plane([100.0, 100.0], [140.0, 100.0], 800.0, 600.0, 0.0);
         assert_ne!(camera.target, before);
         assert!(camera.target.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn target_for_screen_offset_places_the_point_at_the_offset() {
+        let mut camera = Camera::isometric();
+        camera.zoom_by(2.0);
+        let (width, height) = (800.0, 600.0);
+        let point = [0.7, 0.2, -0.4];
+        for offset in [[-178.0, 0.0], [60.0, -40.0], [0.0, 0.0]] {
+            camera.target = camera.target_for_screen_offset(point, offset, width, height);
+            let [x, y] = camera.project_point(point, width, height);
+            assert!(
+                (x - (width / 2.0 + offset[0])).abs() < 0.5,
+                "{x} for {offset:?}"
+            );
+            assert!(
+                (y - (height / 2.0 + offset[1])).abs() < 0.5,
+                "{y} for {offset:?}"
+            );
+        }
+        let kept = camera.target;
+        assert_eq!(
+            camera.target_for_screen_offset([f32::NAN, 0.0, 0.0], [0.0; 2], width, height),
+            kept
+        );
     }
 
     #[test]

@@ -29,6 +29,9 @@ use viewer_common::{
 
 const DEFAULT_SCHEMA: &str = "examples/schemas/memory.json";
 const CLICK_SLOP: f32 = 4.0;
+/// Width and outer margin of the table inspector panel on the right.
+const INSPECTOR_WIDTH: f32 = 340.0;
+const INSPECTOR_MARGIN: f32 = 16.0;
 const SELECTED_COLOR: u32 = 0xffd24a;
 const LINK_COLOR: u32 = 0x79edff;
 /// Boxes shorter than this on screen get no name unless emphasised.
@@ -171,6 +174,8 @@ struct SchemaViewer {
     press_origin: Option<[f32; 2]>,
     drag_mode: Option<DragMode>,
     focus_goal: Option<[f32; 3]>,
+    /// Window size from the last render, for focusing past the inspector.
+    viewport: [f32; 2],
     search: Option<SearchState>,
     /// `true` while the pointer is dragging the minimap view marker.
     minimap_drag: bool,
@@ -214,6 +219,7 @@ impl SchemaViewer {
             press_origin: None,
             drag_mode: None,
             focus_goal: None,
+            viewport: [viewport.width.as_f32(), viewport.height.as_f32()],
             search: None,
             minimap_drag: false,
         };
@@ -286,7 +292,15 @@ impl SchemaViewer {
             .selected
             .and_then(|index| self.scene.node_center(index))
         {
-            self.focus_goal = Some(center);
+            // The inspector covers the right of the window: put the table in
+            // the middle of the free area so its linked tables stay visible.
+            let [width, height] = self.viewport;
+            let shift = ((INSPECTOR_WIDTH + 2.0 * INSPECTOR_MARGIN) / 2.0).min(width * 0.3);
+            self.focus_goal =
+                Some(
+                    self.camera
+                        .target_for_screen_offset(center, [-shift, 0.0], width, height),
+                );
             cx.notify();
         }
     }
@@ -549,6 +563,7 @@ impl Render for SchemaViewer {
         let scene = Rc::clone(&self.scene);
         let viewport = window.viewport_size();
         let (width, height) = (viewport.width.as_f32(), viewport.height.as_f32());
+        self.viewport = [width, height];
 
         let render_started = stats_enabled().then(Instant::now);
         let emphases = Rc::new(self.emphases());
@@ -697,9 +712,9 @@ impl Render for SchemaViewer {
             Some(
                 div()
                     .absolute()
-                    .right(px(16.0))
-                    .top(px(16.0))
-                    .w(px(340.0))
+                    .right(px(INSPECTOR_MARGIN))
+                    .top(px(INSPECTOR_MARGIN))
+                    .w(px(INSPECTOR_WIDTH))
                     .max_h(px((height - 32.0).max(120.0)))
                     .overflow_hidden()
                     .p_3()
