@@ -1,6 +1,3 @@
-> [!IMPORTANT]
-> Remove this line to confirm you've reviewed this PR before submitting.
-
 # Forge Reality Engine
 
 A standalone Rust crate for 3D scene math, with a GPUI demo that renders a
