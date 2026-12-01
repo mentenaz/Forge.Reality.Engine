@@ -35,6 +35,7 @@ use glam::Mat4;
 
 use crate::Transform;
 use crate::arena::{ArenaFull, ObjectArena, ObjectId};
+use crate::bounds::Aabb;
 
 /// Why a scene-graph operation was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +72,8 @@ impl From<ArenaFull> for SceneError {
 struct Node<T> {
     data: T,
     local: Transform,
+    /// A box around the object in its own space, if it has a shape.
+    bounds: Option<Aabb>,
     /// Cached world matrix; only valid while `dirty` is `false`.
     world: Mat4,
     dirty: bool,
@@ -145,6 +148,7 @@ impl<T> SceneGraph<T> {
         let id = self.nodes.insert(Node {
             data,
             local,
+            bounds: None,
             world: Mat4::IDENTITY,
             dirty: true,
             parent,
@@ -285,6 +289,62 @@ impl<T> SceneGraph<T> {
                 .rev()
                 .fold(base, |world, local| world * local.to_matrix()),
         )
+    }
+
+    /// Sets the box around the node's own shape, in its own space (for a
+    /// mesh, `Mesh::bounds`), or removes it with `None`. Returns `false` (and
+    /// changes nothing) if `id` is stale. Nodes without bounds are skipped
+    /// when bounds are combined.
+    pub fn set_bounds(&mut self, id: ObjectId, bounds: Option<Aabb>) -> bool {
+        match self.nodes.get_mut(id) {
+            Some(node) => {
+                node.bounds = bounds;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The box set with [`SceneGraph::set_bounds`]; `None` if there is none
+    /// or `id` is stale.
+    pub fn local_bounds(&self, id: ObjectId) -> Option<Aabb> {
+        self.nodes.get(id)?.bounds
+    }
+
+    /// The node's box in world space: its own box moved by its world matrix.
+    /// Always up to date (like [`SceneGraph::world_matrix`]); `None` if the
+    /// node has no bounds or `id` is stale.
+    pub fn world_bounds(&self, id: ObjectId) -> Option<Aabb> {
+        let bounds = self.nodes.get(id)?.bounds?;
+        Some(bounds.transformed(&self.world_matrix(id)?))
+    }
+
+    /// One box around the node and everything below it, in world space;
+    /// `None` if none of them has bounds or `id` is stale. Call
+    /// [`SceneGraph::update`] first when reading many nodes: it makes each
+    /// read a lookup instead of a walk up the tree.
+    pub fn subtree_bounds(&self, id: ObjectId) -> Option<Aabb> {
+        if !self.nodes.contains(id) {
+            return None;
+        }
+        let mut combined: Option<Aabb> = None;
+        let mut stack = vec![id];
+        while let Some(current) = stack.pop() {
+            if let Some(bounds) = self.world_bounds(current) {
+                combined = Some(combined.map_or(bounds, |so_far| so_far.union(&bounds)));
+            }
+            stack.extend(self.children(current).iter().copied());
+        }
+        combined
+    }
+
+    /// One box around every node that has bounds, in world space; `None` for
+    /// a scene where nothing has bounds.
+    pub fn scene_bounds(&self) -> Option<Aabb> {
+        self.nodes
+            .ids()
+            .filter_map(|id| self.world_bounds(id))
+            .reduce(|so_far, bounds| so_far.union(&bounds))
     }
 
     /// `true` if the node's cached world matrix is out of date (an
@@ -636,6 +696,102 @@ mod tests {
         assert_eq!(scene.update(), 20_000);
         assert_eq!(scene.remove(root).len(), 20_000);
         assert!(scene.is_empty());
+    }
+
+    fn unit_box() -> Aabb {
+        Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5)).expect("valid")
+    }
+
+    #[test]
+    fn world_bounds_follow_the_node_and_its_parents() {
+        let mut scene = SceneGraph::new();
+        let parent = scene.add("parent", at(10.0, 0.0, 0.0)).expect("room");
+        let child = scene
+            .add_child(parent, "child", at(0.0, 5.0, 0.0))
+            .expect("room");
+        assert!(scene.set_bounds(child, Some(unit_box())));
+        assert_eq!(scene.local_bounds(child), Some(unit_box()));
+
+        let world = scene.world_bounds(child).expect("has bounds");
+        assert_eq!(
+            (world.min(), world.max()),
+            (Vec3::new(9.5, 4.5, -0.5), Vec3::new(10.5, 5.5, 0.5))
+        );
+        // Moving the parent moves the box at once, before any update().
+        scene.set_local(parent, at(-3.0, 0.0, 0.0));
+        let moved = scene.world_bounds(child).expect("has bounds");
+        assert_eq!(moved.center(), Vec3::new(-3.0, 5.0, 0.0));
+        // The box in the node's own space never changed.
+        assert_eq!(scene.local_bounds(child), Some(unit_box()));
+        scene.update();
+        assert_eq!(scene.world_bounds(child), Some(moved));
+    }
+
+    #[test]
+    fn a_rotated_node_s_world_box_is_the_box_around_its_rotated_corners() {
+        let mut scene = SceneGraph::new();
+        let id = scene
+            .add(
+                "spinner",
+                Transform::new([0.0; 3], [0.0, 0.0, std::f32::consts::FRAC_PI_4], [1.0; 3]),
+            )
+            .expect("room");
+        scene.set_bounds(id, Some(unit_box()));
+        let world = scene.world_bounds(id).expect("has bounds");
+        // A unit square turned 45 degrees reaches sqrt(2)/2 along x and y.
+        let reach = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((world.max().x - reach).abs() < 1.0e-5 && (world.max().y - reach).abs() < 1.0e-5);
+        assert!((world.max().z - 0.5).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn subtree_and_scene_bounds_combine_only_nodes_that_have_bounds() {
+        let mut scene = SceneGraph::new();
+        let a = scene.add("a", at(0.0, 0.0, 0.0)).expect("room");
+        let a1 = scene.add_child(a, "a1", at(5.0, 0.0, 0.0)).expect("room");
+        let a2 = scene.add_child(a, "a2", at(0.0, 7.0, 0.0)).expect("room"); // no shape
+        let b = scene.add("b", at(0.0, 0.0, 20.0)).expect("room");
+        assert_eq!(scene.scene_bounds(), None, "nothing has bounds yet");
+        assert_eq!(scene.subtree_bounds(a), None);
+
+        scene.set_bounds(a, Some(unit_box()));
+        scene.set_bounds(a1, Some(unit_box()));
+        scene.set_bounds(b, Some(unit_box()));
+        // a's subtree: itself and a1 (a2 has no shape, so its offset is ignored).
+        let under_a = scene.subtree_bounds(a).expect("bounds");
+        assert_eq!(
+            (under_a.min(), under_a.max()),
+            (Vec3::new(-0.5, -0.5, -0.5), Vec3::new(5.5, 0.5, 0.5))
+        );
+        assert_eq!(scene.subtree_bounds(a2), None);
+        assert_eq!(scene.subtree_bounds(a1), scene.world_bounds(a1));
+        // The whole scene also reaches b.
+        let all = scene.scene_bounds().expect("bounds");
+        assert_eq!(
+            (all.min(), all.max()),
+            (Vec3::new(-0.5, -0.5, -0.5), Vec3::new(5.5, 0.5, 20.5))
+        );
+        assert!(all.contains_aabb(&under_a));
+        let _ = b;
+    }
+
+    #[test]
+    fn bounds_can_be_removed_and_stale_ids_have_none() {
+        let mut scene = SceneGraph::new();
+        let id = scene.add("x", Transform::default()).expect("room");
+        scene.set_bounds(id, Some(unit_box()));
+        assert!(scene.set_bounds(id, None));
+        assert_eq!(
+            (scene.local_bounds(id), scene.world_bounds(id)),
+            (None, None)
+        );
+        scene.set_bounds(id, Some(unit_box()));
+        scene.remove(id);
+        assert!(!scene.set_bounds(id, Some(unit_box())));
+        assert_eq!(scene.local_bounds(id), None);
+        assert_eq!(scene.world_bounds(id), None);
+        assert_eq!(scene.subtree_bounds(id), None);
+        assert_eq!(scene.scene_bounds(), None);
     }
 
     /// Random edits checked against recomputing every world matrix from

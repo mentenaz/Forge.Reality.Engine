@@ -84,6 +84,9 @@ Effort is in focused working days for one developer. Tick an item here when it i
   In progress: `Transform::to_matrix`, `rotation_quat` and `from_matrix` exist and are proven equal to the
   Euler maths; the camera and renderer still use Euler. (1 Dec 2026)
 - [ ] Bounding boxes and spheres; ray casting; picking moved onto it.
+  Done so far (1 Dec 2026): `Aabb` and `BoundingSphere` (exact box transform, safe sphere transform),
+  `Mesh::bounds`, and per-node, subtree and whole-scene bounds on `SceneGraph`. Ray casting and picking
+  are next.
 - [ ] Tests: moving a parent keeps child local transforms; picking matches the old screen index.
 
 ### M2: A graph-capable engine (12 to 19 days)

@@ -50,6 +50,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
   changing their local transforms; `update()` recomputes only the changed subtrees and returns how many
   matrices it touched; `world_matrix` is always correct, even before `update()`. Reparenting refuses
   cycles, removing a node removes its subtree, and very deep trees do not recurse.
+- Bounding volumes (roadmap M1): `Aabb` and `BoundingSphere`, `Mesh::bounds` and
+  `Mesh::bounding_sphere`, and `SceneGraph::set_bounds`, `world_bounds`, `subtree_bounds` and
+  `scene_bounds`. Moving an `Aabb` by a matrix gives the exact tightest box; moving a sphere is exact for
+  translation, rotation and uniform scale and a safe over-estimate otherwise (it grows by the matrix's
+  largest stretch, which is not the same as its longest column when there is shear). Constructors return
+  `None` for NaN or infinite input.
 
 ### Changed
 

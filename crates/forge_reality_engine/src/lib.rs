@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::f32::consts::PI;
 
 mod arena;
+mod bounds;
 pub mod math;
 mod minimap;
 mod obj;
@@ -16,6 +17,7 @@ mod workflow_actions;
 /// The math library behind the engine's quaternions and matrices, re-exported
 /// so every user of the engine shares one version.
 pub use arena::{ArenaFull, ObjectArena, ObjectId};
+pub use bounds::{Aabb, BoundingSphere};
 pub use glam;
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};
@@ -566,6 +568,23 @@ impl Mesh {
         &self.vertices
     }
 
+    /// The axis-aligned box around every vertex, in the mesh's own space.
+    /// `None` for a mesh with no vertices or a non-finite one.
+    pub fn bounds(&self) -> Option<Aabb> {
+        Aabb::from_points(self.vertices.iter().map(|vertex| glam::Vec3::from(*vertex)))
+    }
+
+    /// A sphere around every vertex, in the mesh's own space (see
+    /// [`BoundingSphere::from_points`]).
+    pub fn bounding_sphere(&self) -> Option<BoundingSphere> {
+        let points: Vec<glam::Vec3> = self
+            .vertices
+            .iter()
+            .map(|vertex| glam::Vec3::from(*vertex))
+            .collect();
+        BoundingSphere::from_points(&points)
+    }
+
     pub fn faces(&self) -> &[MeshFace] {
         &self.faces
     }
@@ -904,6 +923,32 @@ mod tests {
                 .to_matrix()
                 .abs_diff_eq(glam::Mat4::IDENTITY, 1.0e-6)
         );
+    }
+
+    #[test]
+    fn mesh_bounds_surround_every_vertex() {
+        for mesh in [Mesh::cube(), Mesh::pyramid()] {
+            let bounds = mesh.bounds().expect("built-in meshes have vertices");
+            let sphere = mesh
+                .bounding_sphere()
+                .expect("built-in meshes have vertices");
+            for vertex in mesh.vertices() {
+                let point = glam::Vec3::from(*vertex);
+                assert!(bounds.contains_point(point), "{point} outside {bounds:?}");
+                assert!(point.distance(sphere.center()) <= sphere.radius() + 1.0e-5);
+            }
+            // The box is tight: each face of it touches a vertex.
+            let lows = mesh
+                .vertices()
+                .iter()
+                .map(|v| v[0])
+                .fold(f32::MAX, f32::min);
+            assert_eq!(bounds.min().x, lows);
+        }
+        let cube = Mesh::cube().bounds().expect("vertices");
+        assert_eq!(cube.center(), glam::Vec3::ZERO);
+        // The built-in cube runs from -1 to 1 on every axis.
+        assert_eq!(cube.size(), glam::Vec3::splat(2.0));
     }
 
     #[test]
