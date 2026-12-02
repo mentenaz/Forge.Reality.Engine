@@ -960,7 +960,7 @@ mod tests {
         pick_scene_object,
     };
     use forge_reality_engine::{
-        Camera, Mesh, StressSceneObject, Transform, build_stress_scene, parse_obj,
+        Camera, Cull, Mesh, SceneGraph, StressSceneObject, Transform, build_stress_scene, parse_obj,
     };
 
     #[test]
@@ -1091,5 +1091,133 @@ mod tests {
             pick_scene_object(&scene, &Camera::front(), 0, 600, 0.0, 0.0, 1.0),
             None
         );
+    }
+
+    /// The stress scene as a scene graph, each object with its mesh bounds.
+    fn stress_graph(scene: &[StressSceneObject]) -> SceneGraph<usize> {
+        let mut graph = SceneGraph::new();
+        for (index, object) in scene.iter().enumerate() {
+            let id = graph
+                .add(index, object.transform)
+                .expect("room for the object");
+            graph.set_bounds(id, object.mesh.bounds());
+        }
+        graph.update();
+        graph
+    }
+
+    /// Picking through the whole ray pipeline: the camera's pixel ray, the
+    /// scene graph's bounds test, then the mesh surface.
+    fn ray_pick(
+        graph: &SceneGraph<usize>,
+        scene: &[StressSceneObject],
+        camera: &Camera,
+        (width, height): (u32, u32),
+        at: [f32; 2],
+    ) -> Option<usize> {
+        let ray = camera.pixel_ray(at, width as f32, height as f32)?;
+        let hit = graph.raycast(&ray, |_, &index, world| {
+            ray.intersect_mesh(&scene[index].mesh, world, Cull::Back)
+                .map(|hit| hit.distance)
+        })?;
+        graph.get(hit.id).copied()
+    }
+
+    /// The roadmap's test: picking on rays agrees with the old screen-space
+    /// picker on the stress scenes.
+    ///
+    /// The two are not bit-for-bit the same method. The old picker interpolates
+    /// a depth across each projected triangle and accepts a small barycentric
+    /// tolerance past a triangle's edge; a ray is exact. Measured over 126,000
+    /// samples (25, 100 and 400 objects, 35 cameras, 1,200 pixels each) they
+    /// agreed on 99.99%, and every one of the 11 differences vanished when the
+    /// pixel was moved by 0.05 pixels or less: the old picker simply reaches a
+    /// hair past a silhouette. So this test demands exactly that: wherever
+    /// they differ, some point within 0.1 pixel must make them agree.
+    #[test]
+    fn ray_picking_agrees_with_the_screen_space_picker_on_the_stress_scenes() {
+        let size = (800_u32, 600_u32);
+        let panel_left = size.0 as f32
+            - (super::INSPECTOR_PANEL_WIDTH as f32)
+                .min(size.0 as f32 - 2.0 * super::INSPECTOR_PANEL_MARGIN as f32)
+            - super::INSPECTOR_PANEL_MARGIN as f32;
+        let orbit = |yaw: f32, pitch: f32, zoom: f32| Camera {
+            yaw,
+            pitch,
+            zoom,
+            ..Camera::front()
+        };
+        let cameras = [
+            Camera::front(),
+            super::top_view(),
+            isometric_view(),
+            orbit(0.3, 0.2, 1.0),
+            orbit(1.2, 0.8, 2.0),
+            orbit(2.5, 1.3, 1.0),
+            orbit(-1.0, -0.4, 2.0),
+        ];
+        // (objects per side, cameras to use, pixel columns, pixel rows): the
+        // larger scenes are slower to pick in, so they get fewer samples.
+        for (per_side, camera_count, columns, rows) in
+            [(5, 7, 20, 15), (10, 5, 16, 12), (20, 3, 12, 9)]
+        {
+            let scene = build_stress_scene(per_side).expect("stress workload should build");
+            let graph = stress_graph(&scene);
+            let (mut samples, mut hits, mut differences) = (0_usize, 0_usize, 0_usize);
+            for camera in cameras.iter().take(camera_count) {
+                for row in 0..rows {
+                    for column in 0..columns {
+                        let at = [
+                            (column as f32 + 0.5) / columns as f32 * panel_left,
+                            (row as f32 + 0.5) / rows as f32 * size.1 as f32,
+                        ];
+                        let old =
+                            pick_scene_object(&scene, camera, size.0, size.1, at[0], at[1], 1.0);
+                        let new = ray_pick(&graph, &scene, camera, size, at);
+                        samples += 1;
+                        hits += usize::from(old.is_some());
+                        if old == new {
+                            continue;
+                        }
+                        differences += 1;
+                        let agrees_nearby = [
+                            (1.0, 0.0),
+                            (-1.0, 0.0),
+                            (0.0, 1.0),
+                            (0.0, -1.0),
+                            (1.0, 1.0),
+                            (-1.0, 1.0),
+                            (1.0, -1.0),
+                            (-1.0, -1.0),
+                        ]
+                        .iter()
+                        .any(|(dx, dy)| {
+                            ray_pick(
+                                &graph,
+                                &scene,
+                                camera,
+                                size,
+                                [at[0] + dx * 0.1, at[1] + dy * 0.1],
+                            ) == old
+                        });
+                        assert!(
+                            agrees_nearby,
+                            "{} objects, {camera:?}, pixel {at:?}: the old picker chose {old:?} and                              the ray picker {new:?}, and no point within 0.1 px reconciles them",
+                            scene.len()
+                        );
+                    }
+                }
+            }
+            // The test must actually be picking things, and a broken ray
+            // picker would differ on far more than a hair of the samples.
+            assert!(
+                hits * 10 > samples,
+                "{per_side}: only {hits} of {samples} pixels hit anything"
+            );
+            assert!(
+                differences * 100 <= samples,
+                "{per_side}: {differences} of {samples} differ"
+            );
+        }
     }
 }

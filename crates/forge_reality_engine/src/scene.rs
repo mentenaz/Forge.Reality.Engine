@@ -932,6 +932,32 @@ mod tests {
     }
 
     #[test]
+    fn a_nearer_surface_inside_a_later_overlapping_box_is_still_found() {
+        // Seen along +x from x = -5, the "deep" node's box is entered first
+        // (at 4) but its surface is far inside it (11). The "shallow" node's
+        // box overlaps it and is entered later (at 6), yet its surface (7) is
+        // nearer. Testing may only stop once a box is entered *after* the best
+        // hit, never merely because a hit exists.
+        let mut scene: SceneGraph<&'static str> = SceneGraph::new();
+        let deep = scene.add("deep", Transform::default()).expect("room");
+        let shallow = scene.add("shallow", Transform::default()).expect("room");
+        let box_of = |lo: f32, hi: f32| {
+            Aabb::new(Vec3::new(lo, -1.0, -1.0), Vec3::new(hi, 1.0, 1.0)).expect("valid")
+        };
+        scene.set_bounds(deep, Some(box_of(-1.0, 7.0)));
+        scene.set_bounds(shallow, Some(box_of(1.0, 3.0)));
+        let ray = Ray::new(Vec3::new(-5.0, 0.0, 0.0), Vec3::X).expect("ray");
+        let hit = scene
+            .raycast(&ray, |_, name, _| match *name {
+                "deep" => Some(11.0),
+                _ => Some(7.0),
+            })
+            .expect("hits");
+        assert_eq!(hit.id, shallow);
+        assert_eq!(hit.distance, 7.0);
+    }
+
+    #[test]
     fn ray_hits_follow_moved_parents_removals_and_missing_bounds() {
         let mut scene: SceneGraph<Mesh> = SceneGraph::new();
         let parent = scene.add(Mesh::cube(), at(0.0, 0.0, 0.0)).expect("room");

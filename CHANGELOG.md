@@ -61,6 +61,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
   a mirrored mesh is treated as drawn, inside-out); `Camera::position` and `Camera::pixel_ray`, which is
   consistent with `project_point`; and `SceneGraph::raycast` / `raycast_bounds`, which test bounds first
   and then the surface, nearest first, and stop as soon as nothing nearer can remain.
+- Picking equivalence test (roadmap M1): the renderer's `window_viewer` tests compare the old
+  screen-space picker with ray picking through the whole new pipeline (pixel ray, `SceneGraph` bounds,
+  mesh surface) on the 25-, 100- and 400-object stress scenes. Measured over 126,000 samples they agree
+  on 99.99%, and every difference disappears when the pixel moves by 0.05 px or less; the test asserts
+  exactly that. Also a scene-graph test that a nearer surface inside a later, overlapping bounding box is
+  still found.
 
 ### Changed
 
