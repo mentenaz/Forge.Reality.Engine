@@ -78,6 +78,7 @@ pub struct RayHit {
     pub distance: f32,
 }
 
+#[derive(Clone, Debug)]
 struct Node<T> {
     data: T,
     local: Transform,
@@ -91,6 +92,7 @@ struct Node<T> {
 }
 
 /// Objects of type `T` arranged in a tree, each with a local transform.
+#[derive(Clone, Debug)]
 pub struct SceneGraph<T> {
     nodes: ObjectArena<Node<T>>,
     /// Nodes whose local transform or parent changed since the last update.

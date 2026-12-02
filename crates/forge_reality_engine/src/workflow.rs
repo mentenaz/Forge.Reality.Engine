@@ -15,8 +15,11 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
+use crate::glam::Vec3;
 use crate::schema::footprint_exit;
-use crate::{Camera, Cull, Mesh, Ray, ScreenIndex, Transform, box_screen_bounds};
+use crate::{
+    Aabb, Camera, Cull, Mesh, ObjectId, Ray, SceneGraph, ScreenIndex, Transform, box_screen_bounds,
+};
 
 const NODE_WIDTH: f32 = 180.0;
 const NODE_HEIGHT: f32 = 100.0;
@@ -637,6 +640,10 @@ pub struct WorkflowScene {
     workflow: Workflow,
     placements: Vec<Placement>,
     mesh: Mesh,
+    /// The same boxes as a hierarchy: see [`WorkflowScene::graph`].
+    graph: SceneGraph<usize>,
+    /// Graph id of each workflow node, by node index.
+    ids: Vec<Option<ObjectId>>,
 }
 
 impl WorkflowScene {
@@ -651,11 +658,28 @@ impl WorkflowScene {
         config: &WorkflowLayoutConfig,
     ) -> Self {
         let placements = place_nodes(&workflow, layout, config);
+        let (graph, ids) = build_graph(&workflow, &placements);
         Self {
             workflow,
             placements,
             mesh: Mesh::cube(),
+            graph,
+            ids,
         }
+    }
+
+    /// The nodes as a scene graph with the workflow's nesting: a node's data
+    /// is its workflow node index, its parent is its container, its local
+    /// transform is its position relative to that container (no scale, so a
+    /// container's size never stretches what it holds), and its bounds are
+    /// its box. In world space every box equals the node's [`Placement`].
+    pub fn graph(&self) -> &SceneGraph<usize> {
+        &self.graph
+    }
+
+    /// The graph id of a workflow node.
+    pub fn object_id(&self, node: usize) -> Option<ObjectId> {
+        self.ids.get(node).copied().flatten()
     }
 
     pub fn workflow(&self) -> &Workflow {
@@ -710,19 +734,14 @@ impl WorkflowScene {
     /// view.) Nodes behind the camera are ignored.
     pub fn pick(&self, camera: &Camera, x: f32, y: f32, width: f32, height: f32) -> Option<usize> {
         let ray = camera.pixel_ray([x, y], width, height)?;
-        let mut best: Option<(f32, usize)> = None;
-        for placement in &self.placements {
+        let hit = self.graph.raycast(&ray, |_, &node, _| {
+            let placement = self.placements.get(node)?;
             if camera.is_behind_near_plane(placement.transform.translation) {
-                continue;
+                return None;
             }
-            // Cheap screen-bounds test before the exact one.
-            let [x0, y0, x1, y1] = box_screen_bounds(camera, &placement.transform, width, height);
-            if x < x0 - 1.0 || x > x1 + 1.0 || y < y0 - 1.0 || y > y1 + 1.0 {
-                continue;
-            }
-            self.consider(placement, &ray, &mut best);
-        }
-        best.map(|(_, node)| node)
+            self.hit_distance(placement, &ray)
+        })?;
+        self.graph.get(hit.id).copied()
     }
 
     /// Builds a screen-space index for `pick_with_index`. Build it once per
@@ -768,12 +787,18 @@ impl WorkflowScene {
 
     /// Keeps the nearer of `best` and the node's surface along `ray`.
     fn consider(&self, placement: &Placement, ray: &Ray, best: &mut Option<(f32, usize)>) {
-        let world = placement.transform.to_matrix();
-        if let Some(hit) = ray.intersect_mesh(&self.mesh, &world, Cull::Back)
-            && best.is_none_or(|(distance, _)| hit.distance < distance)
+        if let Some(distance) = self.hit_distance(placement, ray)
+            && best.is_none_or(|(nearest, _)| distance < nearest)
         {
-            *best = Some((hit.distance, placement.node));
+            *best = Some((distance, placement.node));
         }
+    }
+
+    /// Distance along `ray` to the node's box surface.
+    fn hit_distance(&self, placement: &Placement, ray: &Ray) -> Option<f32> {
+        let world = placement.transform.to_matrix();
+        ray.intersect_mesh(&self.mesh, &world, Cull::Back)
+            .map(|hit| hit.distance)
     }
 
     /// Returns the connection nearest the screen point, if one passes within
@@ -815,6 +840,38 @@ impl WorkflowScene {
             footprint_exit(to, from.translation),
         ))
     }
+}
+
+/// Mirrors the placements as a scene graph following the workflow's nesting.
+/// Parents come before their children in node order.
+fn build_graph(
+    workflow: &Workflow,
+    placements: &[Placement],
+) -> (SceneGraph<usize>, Vec<Option<ObjectId>>) {
+    let mut graph = SceneGraph::new();
+    let mut ids: Vec<Option<ObjectId>> = Vec::with_capacity(placements.len());
+    for (node, placement) in placements.iter().enumerate() {
+        let centre = Vec3::from(placement.transform.translation);
+        let parent = workflow.nodes[node]
+            .parent
+            .and_then(|parent| Some((ids.get(parent).copied().flatten()?, parent)));
+        let origin = parent.map_or(Vec3::ZERO, |(_, parent)| {
+            Vec3::from(placements[parent].transform.translation)
+        });
+        let local = Transform::new((centre - origin).to_array(), [0.0; 3], [1.0; 3]);
+        let id = match parent {
+            Some((parent, _)) => graph.add_child(parent, node, local),
+            None => graph.add(node, local),
+        }
+        .ok();
+        if let Some(id) = id {
+            let half = Vec3::from(placement.transform.scale).abs();
+            graph.set_bounds(id, Aabb::new(-half, half));
+        }
+        ids.push(id);
+    }
+    graph.update();
+    (graph, ids)
 }
 
 fn place_nodes(
@@ -1546,6 +1603,84 @@ mod tests {
         assert!(max[1] - min[1] > max[0] - min[0]);
         let empty = parse_workflow(r#"{"actions":{}}"#).expect("valid");
         assert!(WorkflowScene::new(empty, None).footprint_bounds().is_none());
+    }
+
+    /// Order Processing with its saved layout and the automatic one, and a
+    /// long chain whose layout is scaled to fit.
+    fn graph_scenes() -> Vec<WorkflowScene> {
+        let workflow = parse_workflow(ORDER_PROCESSING).expect("fixture is valid");
+        let layout = parse_workflow_layout(ORDER_LAYOUT).expect("layout is valid");
+        vec![
+            WorkflowScene::new(workflow.clone(), Some(&layout)),
+            WorkflowScene::new(workflow, None),
+            WorkflowScene::new(chain(300), None),
+        ]
+    }
+
+    #[test]
+    fn the_scene_graph_mirrors_the_nesting_and_the_placements() {
+        for scene in graph_scenes() {
+            let graph = scene.graph();
+            assert_eq!(graph.len(), scene.placements().len());
+            for placement in scene.placements() {
+                let node = placement.node;
+                let id = scene.object_id(node).expect("every node is in the graph");
+                assert_eq!(graph.get(id), Some(&node));
+                assert_eq!(
+                    graph.parent(id),
+                    scene.workflow().nodes[node]
+                        .parent
+                        .and_then(|parent| scene.object_id(parent)),
+                    "node {node}"
+                );
+                let world = graph.world_bounds(id).expect("every node has a box");
+                let t = placement.transform;
+                let centre = Vec3::from(t.translation);
+                let half = Vec3::from(t.scale);
+                assert!((world.center() - centre).length() < 1.0e-5, "node {node}");
+                assert!(
+                    (world.half_extents() - half).length() < 1.0e-5,
+                    "node {node}"
+                );
+            }
+            assert_eq!(scene.object_id(scene.placements().len()), None);
+        }
+    }
+
+    #[test]
+    fn moving_a_container_in_the_graph_moves_exactly_what_it_holds() {
+        let scene = graph_scenes().remove(0);
+        let container = scene
+            .placements()
+            .iter()
+            .map(|p| p.node)
+            .find(|&node| {
+                scene.workflow().nodes[node].parent.is_none()
+                    && scene
+                        .workflow()
+                        .nodes
+                        .iter()
+                        .any(|n| n.parent == Some(node))
+            })
+            .expect("Order Processing has containers");
+        let mut graph = scene.graph().clone();
+        let id = scene.object_id(container).expect("in the graph");
+        let mut local = *graph.local(id).expect("live");
+        local.translation[0] += 3.0;
+        graph.set_local(id, local);
+        let mut moved = 0;
+        for placement in scene.placements() {
+            let other = scene.object_id(placement.node).expect("in the graph");
+            let before = scene.graph().world_bounds(other).expect("box").center();
+            let after = graph.world_bounds(other).expect("box").center();
+            if scene.is_within(placement.node, container) {
+                moved += 1;
+                assert!((after - before - Vec3::new(3.0, 0.0, 0.0)).length() < 1.0e-5);
+            } else {
+                assert!((after - before).length() < 1.0e-6);
+            }
+        }
+        assert!(moved > 1, "the container and its contents moved");
     }
 
     #[test]

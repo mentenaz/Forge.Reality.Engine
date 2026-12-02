@@ -87,6 +87,7 @@ impl fmt::Display for ArenaFull {
 
 impl std::error::Error for ArenaFull {}
 
+#[derive(Clone, Debug)]
 struct Slot<T> {
     /// The generation of the object in this slot, or of the next one to be
     /// stored here while it is empty. Never zero.
@@ -99,6 +100,7 @@ struct Slot<T> {
 /// Lookup, insert and remove are O(1). Iteration is in slot order, which is
 /// deterministic for a given sequence of operations. Freed slots are reused
 /// last-freed first.
+#[derive(Clone, Debug)]
 pub struct ObjectArena<T> {
     slots: Vec<Slot<T>>,
     free: Vec<u32>,

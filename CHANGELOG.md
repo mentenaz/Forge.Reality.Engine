@@ -70,6 +70,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - Picker comparison tests (roadmap M1), `crates/forge_reality_engine/tests/pick_equivalence.rs`: the
   schema and workflow pickers must return what ray picking returns, on every sampled pixel, plus a
   regression test that clicking the visible top of a child picks the child (see Fixed).
+- `WorkflowScene::graph` and `object_id` (roadmap M1): the workflow's nodes as a `SceneGraph` with the
+  flow's nesting (a container is its children's parent; box size is held as bounds, so it never scales
+  them). Picking goes through `SceneGraph::raycast`. At 3,000 nodes a click takes about 0.16 ms (was
+  0.45 to 0.8 ms). The graph mirrors `placements()`, which remains what the viewers read.
+  `SceneGraph` and `ObjectArena` are now `Clone` and `Debug`.
 
 ### Changed
 
