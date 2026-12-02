@@ -182,6 +182,14 @@ impl Ray {
     }
 }
 
+/// How far outside a triangle's edge (as a fraction of the triangle) a ray may
+/// land and still count as inside. A ray aimed exactly at an edge two
+/// triangles share, such as the diagonal of a quad face, is on the edge of
+/// both; rounding could reject it from both and let the ray slip through the
+/// crack. This is far below a pixel (1e-5 of a triangle that spans a whole
+/// 1000-pixel screen is 0.01 px).
+const EDGE_TOLERANCE: f32 = 1.0e-5;
+
 /// Moller-Trumbore. The direction need not have length one; the distance is
 /// in units of that direction.
 fn triangle_distance(
@@ -203,12 +211,12 @@ fn triangle_distance(
     let inverse = 1.0 / determinant;
     let from_a = origin - a;
     let u = from_a.dot(pvec) * inverse;
-    if !(0.0..=1.0).contains(&u) {
+    if !(-EDGE_TOLERANCE..=1.0 + EDGE_TOLERANCE).contains(&u) {
         return None;
     }
     let qvec = from_a.cross(edge1);
     let v = direction.dot(qvec) * inverse;
-    if v < 0.0 || u + v > 1.0 {
+    if v < -EDGE_TOLERANCE || u + v > 1.0 + EDGE_TOLERANCE {
         return None;
     }
     let distance = edge2.dot(qvec) * inverse;
@@ -617,6 +625,64 @@ mod tests {
                         other => panic!("disagreement {other:?} (round {round}, {cull:?})"),
                     }
                 }
+            }
+        }
+    }
+
+    /// Every quad face is two triangles, and the face's centre lies exactly on
+    /// the diagonal they share. A ray through that point is on the edge of both
+    /// triangles; without a tolerance, rounding can make both reject it and the
+    /// ray slips through the crack to whatever is behind.
+    #[test]
+    fn rays_through_a_face_centre_and_a_cube_corner_do_not_leak_through_the_mesh() {
+        let mesh = Mesh::cube();
+        let mut next = numbers(77);
+        for _ in 0..400 {
+            let rotation = glam::Quat::from_euler(
+                glam::EulerRot::XYZ,
+                next() * 3.0,
+                next() * 3.0,
+                next() * 3.0,
+            );
+            let scale = Vec3::new(
+                0.2 + next().abs() * 2.0,
+                0.2 + next().abs() * 2.0,
+                0.2 + next().abs() * 2.0,
+            );
+            let world = Mat4::from_scale_rotation_translation(
+                scale,
+                rotation,
+                Vec3::new(next(), next(), next()) * 4.0,
+            );
+            let vertex = |index: usize| world.transform_point3(Vec3::from(mesh.vertices()[index]));
+            for (face_index, face) in mesh.faces().iter().enumerate() {
+                let corners: Vec<Vec3> = face.vertices.iter().map(|&i| vertex(i)).collect();
+                let centre = corners.iter().copied().sum::<Vec3>() / corners.len() as f32;
+                let outward = (corners[1] - corners[0])
+                    .cross(corners[2] - corners[0])
+                    .normalize();
+                let ray =
+                    Ray::from_points(centre + outward * 3.0, centre).expect("distinct points");
+                let hit = ray
+                    .intersect_mesh(&mesh, &world, Cull::Back)
+                    .unwrap_or_else(|| {
+                        panic!("the ray through the centre of face {face_index} leaked through")
+                    });
+                assert!(
+                    (hit.distance - 3.0).abs() < 1.0e-3,
+                    "{} (face {face_index})",
+                    hit.distance
+                );
+            }
+            // Aimed head-on at a corner, where three faces and their diagonals meet.
+            for corner in 0..8 {
+                let point = vertex(corner);
+                let outward = (point - world.transform_point3(Vec3::ZERO)).normalize();
+                let ray = Ray::from_points(point + outward * 3.0, point).expect("distinct points");
+                assert!(
+                    ray.intersect_mesh(&mesh, &world, Cull::Back).is_some(),
+                    "the ray at corner {corner} leaked through"
+                );
             }
         }
     }

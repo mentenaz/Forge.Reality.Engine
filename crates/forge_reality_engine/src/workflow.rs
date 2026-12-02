@@ -15,8 +15,8 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use crate::schema::{footprint_exit, point_in_polygon};
-use crate::{Camera, Mesh, ScreenIndex, Transform, box_screen_bounds};
+use crate::schema::footprint_exit;
+use crate::{Camera, Cull, Mesh, Ray, ScreenIndex, Transform, box_screen_bounds};
 
 const NODE_WIDTH: f32 = 180.0;
 const NODE_HEIGHT: f32 = 100.0;
@@ -700,23 +700,27 @@ impl WorkflowScene {
         false
     }
 
-    /// Returns the nearest node under the screen point, if any. Children sit
-    /// above their containers, so a child wins over the slab beneath it.
+    /// Returns the nearest node under the screen point, if any.
+    ///
+    /// The camera's ray through the point is cast at every node's box and the
+    /// nearest surface wins, so a child sitting on a container is picked where
+    /// it is visible and the container only around it. (Comparing the depth at
+    /// each face's centre, as this once did, picked the container over the
+    /// child for about a quarter of the pixels of a child in the isometric
+    /// view.) Nodes behind the camera are ignored.
     pub fn pick(&self, camera: &Camera, x: f32, y: f32, width: f32, height: f32) -> Option<usize> {
-        if !(x.is_finite() && y.is_finite() && width > 0.0 && height > 0.0) {
-            return None;
-        }
+        let ray = camera.pixel_ray([x, y], width, height)?;
         let mut best: Option<(f32, usize)> = None;
         for placement in &self.placements {
             if camera.is_behind_near_plane(placement.transform.translation) {
                 continue;
             }
-            // Cheap screen-bounds test before projecting the whole mesh.
+            // Cheap screen-bounds test before the exact one.
             let [x0, y0, x1, y1] = box_screen_bounds(camera, &placement.transform, width, height);
             if x < x0 - 1.0 || x > x1 + 1.0 || y < y0 - 1.0 || y > y1 + 1.0 {
                 continue;
             }
-            self.consider(placement, camera, [x, y], [width, height], &mut best);
+            self.consider(placement, &ray, &mut best);
         }
         best.map(|(_, node)| node)
     }
@@ -752,35 +756,23 @@ impl WorkflowScene {
         width: f32,
         height: f32,
     ) -> Option<usize> {
-        if !(x.is_finite() && y.is_finite() && width > 0.0 && height > 0.0) {
-            return None;
-        }
+        let ray = camera.pixel_ray([x, y], width, height)?;
         let mut best: Option<(f32, usize)> = None;
         for candidate in index.candidates(x, y) {
             if let Some(placement) = self.placements.get(candidate) {
-                self.consider(placement, camera, [x, y], [width, height], &mut best);
+                self.consider(placement, &ray, &mut best);
             }
         }
         best.map(|(_, node)| node)
     }
 
-    fn consider(
-        &self,
-        placement: &Placement,
-        camera: &Camera,
-        point: [f32; 2],
-        viewport: [f32; 2],
-        best: &mut Option<(f32, usize)>,
-    ) {
-        let projected = self
-            .mesh
-            .project(camera, &placement.transform, viewport[0], viewport[1]);
-        for face in projected.faces.iter().filter(|face| face.visible) {
-            if point_in_polygon(point, &face.points)
-                && best.is_none_or(|(depth, _)| face.depth > depth)
-            {
-                *best = Some((face.depth, placement.node));
-            }
+    /// Keeps the nearer of `best` and the node's surface along `ray`.
+    fn consider(&self, placement: &Placement, ray: &Ray, best: &mut Option<(f32, usize)>) {
+        let world = placement.transform.to_matrix();
+        if let Some(hit) = ray.intersect_mesh(&self.mesh, &world, Cull::Back)
+            && best.is_none_or(|(distance, _)| hit.distance < distance)
+        {
+            *best = Some((hit.distance, placement.node));
         }
     }
 
@@ -1566,9 +1558,12 @@ mod tests {
             for gx in 0..32 {
                 for gy in 0..22 {
                     let (x, y) = (gx as f32 * 37.0 + 3.0, gy as f32 * 37.0 + 5.0);
+                    let ray = camera
+                        .pixel_ray([x, y], 1200.0, 800.0)
+                        .expect("a valid pixel and viewport");
                     let mut brute: Option<(f32, usize)> = None;
                     for placement in scene.placements() {
-                        scene.consider(placement, &camera, [x, y], [1200.0, 800.0], &mut brute);
+                        scene.consider(placement, &ray, &mut brute);
                     }
                     let expected = brute.map(|(_, node)| node);
                     assert_eq!(scene.pick(&camera, x, y, 1200.0, 800.0), expected);

@@ -1,25 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! How the schema and workflow pickers compare with ray picking.
+//! The schema and workflow pickers against ray picking.
 //!
-//! `SchemaScene::pick` and `WorkflowScene::pick` find the face under a screen
-//! point by projecting every box and comparing the depth at each face's
-//! *centre*. Ray picking (`Camera::pixel_ray` + `SceneGraph::raycast`) finds
-//! the exact nearest surface. These tests pin down how the two relate, using
-//! only the engine's public API.
+//! `SchemaScene::pick` and `WorkflowScene::pick` find the node under a screen
+//! point. Ray picking (`Camera::pixel_ray` + `SceneGraph::raycast`) finds the
+//! exact nearest surface. These tests check that the pickers return what the
+//! ray does, using only the engine's public API.
 //!
-//! Measured over 62,208 samples per scene (23 cameras, 2,304 pixels each):
-//!
-//! * Schemas of 30, 120 and 400 tables: the pickers agree on every sample.
-//! * Order Processing with its saved layout: they differ on 15.9% of the pixels
-//!   that pick anything (25.6% in the isometric view, 0% from the front or the
-//!   top). In every case the workflow picker chose a *container* where the ray
-//!   chose the child that sits on top of it.
-//! * Order Processing with the automatic layout: 37% of picked pixels
-//!   (43.8% in the isometric view); containers over children, and also
-//!   overlapping unrelated nodes.
-//!
-//! In every difference the ray's surface is the nearer one (or an exact tie),
-//! so the workflow picker's answer is the one that is wrong, not the ray's.
+//! History: `WorkflowScene::pick` used to project every box and compare the
+//! depth at each face's *centre*. Measured over 62,208 samples per scene (23
+//! cameras), that chose a container instead of the child sitting on it for
+//! 15.9% of the pixels that pick anything on Order Processing with its saved
+//! layout (25.6% in the isometric view, 0% from the front or top), and for 37%
+//! with the automatic layout (43.8% isometric), which also confused
+//! overlapping unrelated nodes. It now casts the ray itself and agrees with
+//! the ray on every sample; the schema picker always did.
 
 use forge_reality_engine::{
     Camera, Cull, Mesh, Ray, SceneGraph, SchemaScene, Transform, WorkflowScene, parse_schema,
@@ -206,12 +200,22 @@ fn ray_picking_matches_the_schema_picker_exactly() {
     }
 }
 
-#[test]
-fn ray_picking_is_never_farther_than_the_workflow_picker() {
+/// Order Processing with its saved layout, and with the automatic one.
+fn order_processing_scenes() -> Vec<(&'static str, WorkflowScene)> {
     let workflow = parse_workflow(ORDER).expect("valid workflow");
     let layout = parse_workflow_layout(ORDER_LAYOUT).expect("valid layout");
-    for (label, layout) in [("saved layout", Some(&layout)), ("automatic layout", None)] {
-        let scene = WorkflowScene::new(workflow.clone(), layout);
+    vec![
+        (
+            "saved layout",
+            WorkflowScene::new(workflow.clone(), Some(&layout)),
+        ),
+        ("automatic layout", WorkflowScene::new(workflow, None)),
+    ]
+}
+
+#[test]
+fn ray_picking_matches_the_workflow_picker_exactly() {
+    for (label, scene) in order_processing_scenes() {
         let ids: Vec<usize> = scene.placements().iter().map(|p| p.node).collect();
         let transforms: Vec<Transform> = scene.placements().iter().map(|p| p.transform).collect();
         let outcome = compare(
@@ -225,19 +229,69 @@ fn ray_picking_is_never_farther_than_the_workflow_picker() {
             outcome.picked >= 50,
             "{label}: too few real picks for the comparison to mean anything: {outcome:?}"
         );
-        // Whatever the workflow picker does, the ray never loses to it: it
-        // never finds a farther surface, never misses something the picker
-        // found, and never finds nothing where the picker found something.
-        assert_eq!(outcome.ray_farther, 0, "{label}: {outcome:?}");
-        assert_eq!(outcome.old_not_hit, 0, "{label}: {outcome:?}");
-        assert_eq!(outcome.presence_mismatch, 0, "{label}: {outcome:?}");
-        if label == "saved layout" {
-            // The one way the picker errs on the designed layout: choosing a
-            // container where the ray chose the node sitting on it.
-            assert_eq!(
-                outcome.old_farther, outcome.container_over_child,
-                "{label}: {outcome:?}"
-            );
+        assert_eq!(
+            outcome.agree, outcome.samples,
+            "{label}: the pickers differ: {outcome:?}"
+        );
+    }
+}
+
+/// The bug itself: click the top of a child that sits on a container and the
+/// child must be picked, not the container beneath it. Looks at every child
+/// whose top-face centre is visible (nothing nearer along the ray) from
+/// several cameras, including the isometric view where the old picker went
+/// wrong for about a quarter of the pixels.
+#[test]
+fn clicking_the_top_of_a_visible_child_picks_the_child_not_its_container() {
+    let (width, height) = VIEWPORT;
+    for (label, scene) in order_processing_scenes() {
+        let mut checked = 0;
+        for camera in cameras() {
+            for placement in scene.placements() {
+                let node = placement.node;
+                if scene.workflow().nodes[node].parent.is_none() {
+                    continue; // only nodes that sit on a container
+                }
+                let t = placement.transform;
+                let top = [
+                    t.translation[0],
+                    t.translation[1] + t.scale[1],
+                    t.translation[2],
+                ];
+                let [x, y] = camera.project_point(top, width, height);
+                if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
+                    continue;
+                }
+                let Some(ray) = camera.pixel_ray([x, y], width, height) else {
+                    continue;
+                };
+                let to_top = ray
+                    .origin()
+                    .distance(forge_reality_engine::glam::Vec3::from(top));
+                let nearest = scene
+                    .placements()
+                    .iter()
+                    .filter_map(|p| {
+                        ray.intersect_mesh(scene.box_mesh(), &p.transform.to_matrix(), Cull::Back)
+                            .map(|hit| hit.distance)
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                if nearest + 1.0e-3 < to_top {
+                    continue; // something is in front of the top face
+                }
+                checked += 1;
+                assert_eq!(
+                    scene.pick(&camera, x, y, width, height),
+                    Some(node),
+                    "{label}: clicking the visible top of node {node} ({:?}) picked something else \
+                     ({camera:?}, pixel {x:.1},{y:.1})",
+                    scene.workflow().nodes[node].label,
+                );
+            }
         }
+        assert!(
+            checked >= 30,
+            "{label}: only {checked} visible children were checked"
+        );
     }
 }
