@@ -75,6 +75,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
   them). Picking goes through `SceneGraph::raycast`. At 3,000 nodes a click takes about 0.16 ms (was
   0.45 to 0.8 ms). The graph mirrors `placements()`, which remains what the viewers read.
   `SceneGraph` and `ObjectArena` are now `Clone` and `Debug`.
+- `SchemaScene::graph` and `object_id` (roadmap M1): the tables as a flat `SceneGraph`, box size held as
+  bounds. `pick` goes through `SceneGraph::raycast` and `pick_with_index` casts the same ray, so both are
+  now ray picking (they already agreed with it on every sampled pixel). At 5,000 tables a click went from
+  0.73 to about 0.18 ms.
 
 ### Changed
 

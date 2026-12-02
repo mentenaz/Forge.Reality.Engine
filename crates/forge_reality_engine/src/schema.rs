@@ -10,8 +10,11 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
+use crate::glam::Vec3;
 use crate::workflow::field_score;
-use crate::{Camera, Mesh, ScreenIndex, Transform, box_screen_bounds};
+use crate::{
+    Aabb, Camera, Cull, Mesh, ObjectId, Ray, SceneGraph, ScreenIndex, Transform, box_screen_bounds,
+};
 
 const IDEAL_DISTANCE: f32 = 1.8;
 const FOOTPRINT_MARGIN: f32 = 0.7;
@@ -246,6 +249,10 @@ pub struct SchemaScene {
     nodes: Vec<SchemaNode>,
     links: Vec<(usize, usize)>,
     mesh: Mesh,
+    /// The same boxes as a scene graph: see [`SchemaScene::graph`].
+    graph: SceneGraph<usize>,
+    /// Graph id of each table, by table index.
+    ids: Vec<Option<ObjectId>>,
 }
 
 impl SchemaScene {
@@ -267,12 +274,28 @@ impl SchemaScene {
             })
             .collect();
         let nodes = layout_nodes(&schema, &links);
+        let (graph, ids) = build_graph(&nodes);
         Self {
             schema,
             nodes,
             links,
             mesh: Mesh::cube(),
+            graph,
+            ids,
         }
+    }
+
+    /// The tables as a scene graph. Tables do not contain each other, so every
+    /// node is a root: its data is the table index, its local transform is the
+    /// box's position (no scale), and its bounds are its box. In world space
+    /// every box equals the table's [`SchemaNode`].
+    pub fn graph(&self) -> &SceneGraph<usize> {
+        &self.graph
+    }
+
+    /// The graph id of a table.
+    pub fn object_id(&self, table: usize) -> Option<ObjectId> {
+        self.ids.get(table).copied().flatten()
     }
 
     pub fn schema(&self) -> &Schema {
@@ -378,24 +401,19 @@ impl SchemaScene {
         links
     }
 
-    /// Returns the nearest table under the screen point, if any.
+    /// Returns the nearest table under the screen point, if any: the camera's
+    /// ray through the point is cast at the scene graph and the nearest box
+    /// surface wins. Tables behind the camera are ignored.
     pub fn pick(&self, camera: &Camera, x: f32, y: f32, width: f32, height: f32) -> Option<usize> {
-        if !(x.is_finite() && y.is_finite() && width > 0.0 && height > 0.0) {
-            return None;
-        }
-        let mut best: Option<(f32, usize)> = None;
-        for node in &self.nodes {
+        let ray = camera.pixel_ray([x, y], width, height)?;
+        let hit = self.graph.raycast(&ray, |_, &table, _| {
+            let node = self.node(table)?;
             if camera.is_behind_near_plane(node.transform.translation) {
-                continue;
+                return None;
             }
-            // Cheap screen-bounds test before projecting the whole mesh.
-            let [x0, y0, x1, y1] = box_screen_bounds(camera, &node.transform, width, height);
-            if x < x0 - 1.0 || x > x1 + 1.0 || y < y0 - 1.0 || y > y1 + 1.0 {
-                continue;
-            }
-            self.consider(node, camera, [x, y], [width, height], &mut best);
-        }
-        best.map(|(_, index)| index)
+            self.hit_distance(node, &ray)
+        })?;
+        self.graph.get(hit.id).copied()
     }
 
     /// Builds a screen-space index for `pick_with_index`. Build it once per
@@ -427,37 +445,56 @@ impl SchemaScene {
         width: f32,
         height: f32,
     ) -> Option<usize> {
-        if !(x.is_finite() && y.is_finite() && width > 0.0 && height > 0.0) {
-            return None;
-        }
+        let ray = camera.pixel_ray([x, y], width, height)?;
         let mut best: Option<(f32, usize)> = None;
         for candidate in index.candidates(x, y) {
             if let Some(node) = self.nodes.get(candidate) {
-                self.consider(node, camera, [x, y], [width, height], &mut best);
+                self.consider(node, &ray, &mut best);
             }
         }
-        best.map(|(_, index)| index)
+        best.map(|(_, table)| table)
     }
 
-    fn consider(
-        &self,
-        node: &SchemaNode,
-        camera: &Camera,
-        point: [f32; 2],
-        viewport: [f32; 2],
-        best: &mut Option<(f32, usize)>,
-    ) {
-        let projected = self
-            .mesh
-            .project(camera, &node.transform, viewport[0], viewport[1]);
-        for face in projected.faces.iter().filter(|face| face.visible) {
-            if point_in_polygon(point, &face.points)
-                && best.is_none_or(|(depth, _)| face.depth > depth)
-            {
-                *best = Some((face.depth, node.table_index));
-            }
+    /// The node of a table. Nodes are in table order.
+    fn node(&self, table: usize) -> Option<&SchemaNode> {
+        self.nodes
+            .get(table)
+            .filter(|node| node.table_index == table)
+    }
+
+    /// Keeps the nearer of `best` and the table's surface along `ray`.
+    fn consider(&self, node: &SchemaNode, ray: &Ray, best: &mut Option<(f32, usize)>) {
+        if let Some(distance) = self.hit_distance(node, ray)
+            && best.is_none_or(|(nearest, _)| distance < nearest)
+        {
+            *best = Some((distance, node.table_index));
         }
     }
+
+    /// Distance along `ray` to the table's box surface.
+    fn hit_distance(&self, node: &SchemaNode, ray: &Ray) -> Option<f32> {
+        ray.intersect_mesh(&self.mesh, &node.transform.to_matrix(), Cull::Back)
+            .map(|hit| hit.distance)
+    }
+}
+
+/// Mirrors the table boxes as a flat scene graph, in table order.
+fn build_graph(nodes: &[SchemaNode]) -> (SceneGraph<usize>, Vec<Option<ObjectId>>) {
+    let mut graph = SceneGraph::new();
+    let mut ids = vec![None; nodes.len()];
+    for node in nodes {
+        let local = Transform::new(node.transform.translation, [0.0; 3], [1.0; 3]);
+        let id = graph.add(node.table_index, local).ok();
+        if let Some(id) = id {
+            let half = Vec3::from(node.transform.scale).abs();
+            graph.set_bounds(id, Aabb::new(-half, half));
+        }
+        if let Some(slot) = ids.get_mut(node.table_index) {
+            *slot = id;
+        }
+    }
+    graph.update();
+    (graph, ids)
 }
 
 /// Places tables on the ground plane. Positions are derived only from the
@@ -839,24 +876,6 @@ pub(crate) fn footprint_exit(transform: Transform, toward: [f32; 3]) -> [f32; 3]
     [center[0] + dx * t, center[1], center[2] + dz * t]
 }
 
-pub(crate) fn point_in_polygon([x, y]: [f32; 2], polygon: &[[f32; 2]]) -> bool {
-    let mut inside = false;
-    let mut previous = match polygon.last() {
-        Some(point) => *point,
-        None => return false,
-    };
-    for &current in polygon {
-        let crosses = (current[1] > y) != (previous[1] > y)
-            && x < (previous[0] - current[0]) * (y - current[1]) / (previous[1] - current[1])
-                + current[0];
-        if crosses {
-            inside = !inside;
-        }
-        previous = current;
-    }
-    inside
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1212,6 +1231,42 @@ mod tests {
     }
 
     #[test]
+    fn the_scene_graph_mirrors_every_table_box() {
+        let tables = (0..450).map(|index| table(&format!("t{index}"))).collect();
+        let relations = (1..450)
+            .map(|index| link(&format!("t{}", index / 3), &format!("t{index}")))
+            .collect();
+        let scene = SchemaScene::new(Schema { tables, relations });
+        let graph = scene.graph();
+        assert_eq!(graph.len(), scene.nodes().len());
+        for (position, node) in scene.nodes().iter().enumerate() {
+            assert_eq!(node.table_index, position, "nodes are in table order");
+            let id = scene
+                .object_id(position)
+                .expect("every table is in the graph");
+            assert_eq!(graph.get(id), Some(&position));
+            assert_eq!(graph.parent(id), None);
+            let world = graph.world_bounds(id).expect("every table has a box");
+            let centre = Vec3::from(node.transform.translation);
+            let half = Vec3::from(node.transform.scale);
+            assert!(
+                (world.center() - centre).length() < 1.0e-5,
+                "table {position}"
+            );
+            assert!(
+                (world.half_extents() - half).length() < 1.0e-5,
+                "table {position}"
+            );
+        }
+        assert_eq!(scene.object_id(scene.nodes().len()), None);
+        // The graph's overall box is the schema's footprint.
+        let all = graph.scene_bounds().expect("boxes");
+        let (min, max) = scene.footprint_bounds().expect("tables");
+        assert!((all.min().x - min[0]).abs() < 1.0e-4 && (all.max().x - max[0]).abs() < 1.0e-4);
+        assert!((all.min().z - min[1]).abs() < 1.0e-4 && (all.max().z - max[1]).abs() < 1.0e-4);
+    }
+
+    #[test]
     fn indexed_picking_matches_brute_force() {
         let tables = (0..60).map(|index| table(&format!("t{index}"))).collect();
         let relations = (1..60)
@@ -1223,9 +1278,12 @@ mod tests {
             for gx in 0..32 {
                 for gy in 0..22 {
                     let (x, y) = (gx as f32 * 37.0 + 3.0, gy as f32 * 37.0 + 5.0);
+                    let ray = camera
+                        .pixel_ray([x, y], 1200.0, 800.0)
+                        .expect("a valid pixel and viewport");
                     let mut brute: Option<(f32, usize)> = None;
                     for node in scene.nodes() {
-                        scene.consider(node, &camera, [x, y], [1200.0, 800.0], &mut brute);
+                        scene.consider(node, &ray, &mut brute);
                     }
                     let expected = brute.map(|(_, index)| index);
                     assert_eq!(scene.pick(&camera, x, y, 1200.0, 800.0), expected);

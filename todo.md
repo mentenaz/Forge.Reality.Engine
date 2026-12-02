@@ -75,8 +75,8 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] Decide D1: own math types or a library (before any code). Decided `glam`. (1 Dec 2026)
 - [ ] Stable object IDs instead of list indexes.
   2 Dec 2026: `WorkflowScene` now also exposes its nodes as a `SceneGraph` with stable ids
-  (`graph`, `object_id`), and picks through it. The schema and stress scenes are not moved yet, and the
-  viewers still address nodes by index.
+  (`graph`, `object_id`), and picks through it; `SchemaScene` does the same (both of its pickers are on
+  rays). The stress scene is not moved yet, and the viewers still address nodes by index.
   In progress: `ObjectId` (slot + generation) and `ObjectArena<T>` exist and are tested; the stress
   scene, the schema and workflow scenes and the renderer's selection still use list indexes, and move
   over with the scene graph. (1 Dec 2026)
