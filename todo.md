@@ -88,9 +88,12 @@ Effort is in focused working days for one developer. Tick an item here when it i
   `Mesh::bounds`, per-node, subtree and scene bounds; `Ray` with box, sphere, triangle and mesh tests
   (back-face culling that agrees with the renderers, mirrored meshes handled), `Camera::pixel_ray`,
   `SceneGraph::raycast`. Left: move the existing picking (stress scene, schema, workflow, renderer) onto
-  it. Equivalence shown for the stress scenes (ray picking vs the old screen-space picker: 99.99% of
-  126,000 samples agree, the rest within 0.05 px of a silhouette); the schema and workflow pickers are
-  still to compare.
+  it. Compared with the old pickers (1 Dec 2026): stress scenes agree on 99.99% of 126,000 samples (the
+  rest within 0.05 px of a silhouette); schemas agree exactly on every sample; the WORKFLOW picker
+  is wrong: on Order Processing with its saved layout it chooses a container instead of the child on top
+  of it for 25.6% of picked pixels in the isometric view (0% front and top), 43.8% with the automatic
+  layout. Cause: it compares the depth at each face's centre. Fix: move `WorkflowScene::pick` onto rays.
+  Tests: `crates/forge_reality_engine/tests/pick_equivalence.rs`.
 - [ ] Tests: moving a parent keeps child local transforms; picking matches the old screen index.
 
 ### M2: A graph-capable engine (12 to 19 days)

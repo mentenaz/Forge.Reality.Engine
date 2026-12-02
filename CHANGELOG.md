@@ -67,6 +67,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
   on 99.99%, and every difference disappears when the pixel moves by 0.05 px or less; the test asserts
   exactly that. Also a scene-graph test that a nearer surface inside a later, overlapping bounding box is
   still found.
+- Picker comparison tests (roadmap M1), `crates/forge_reality_engine/tests/pick_equivalence.rs`: ray
+  picking agrees exactly with `SchemaScene::pick`. `WorkflowScene::pick` does not: it compares the depth
+  at each face's centre and so chooses a container instead of the child on top of it (25.6% of picked
+  pixels in the isometric view of Order Processing with its saved layout, 43.8% with the automatic
+  layout, none from the front or top). The tests assert that ray picking is never farther than the
+  workflow picker; moving that picker onto rays is the fix.
 
 ### Changed
 
