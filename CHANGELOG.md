@@ -67,12 +67,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
   on 99.99%, and every difference disappears when the pixel moves by 0.05 px or less; the test asserts
   exactly that. Also a scene-graph test that a nearer surface inside a later, overlapping bounding box is
   still found.
-- Picker comparison tests (roadmap M1), `crates/forge_reality_engine/tests/pick_equivalence.rs`: ray
-  picking agrees exactly with `SchemaScene::pick`. `WorkflowScene::pick` does not: it compares the depth
-  at each face's centre and so chooses a container instead of the child on top of it (25.6% of picked
-  pixels in the isometric view of Order Processing with its saved layout, 43.8% with the automatic
-  layout, none from the front or top). The tests assert that ray picking is never farther than the
-  workflow picker; moving that picker onto rays is the fix.
+- Picker comparison tests (roadmap M1), `crates/forge_reality_engine/tests/pick_equivalence.rs`: the
+  schema and workflow pickers must return what ray picking returns, on every sampled pixel, plus a
+  regression test that clicking the visible top of a child picks the child (see Fixed).
 
 ### Changed
 
@@ -88,6 +85,15 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Fixed
 
+- `WorkflowScene::pick` chose a container instead of the child sitting on it. It compared the depth at
+  each face's centre; on Order Processing with its saved layout that was wrong for 25.6% of the picked
+  pixels in the isometric view (the viewer's default), and for 43.8% with the automatic layout, where it
+  also confused overlapping unrelated nodes. It now casts the camera's ray at each box and takes the
+  nearest surface. It is also faster: the per-label indexed pick at 3,000 nodes went from 175 ms to 17 ms,
+  and a single click from 0.76 ms to 0.45 ms.
+- Ray casting let a ray through the exact diagonal of a quad face (or aimed at a cube corner) slip
+  between the two triangles and hit whatever was behind. Triangle edges now have a tolerance of 1e-5 of
+  the triangle (about 0.01 px on a full-screen triangle).
 - Labels floated above their boxes on large scenes (fixed world-space offset).
 - Panning toward the horizon accelerated until every node left the screen;
   the pointer-following pan is now capped at 1.5 times the plain pan and a pan
