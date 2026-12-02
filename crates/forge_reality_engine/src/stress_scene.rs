@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::f32::consts::TAU;
 
-use crate::{InvalidMeshFace, Mesh, MeshFace, Transform};
+use crate::{Cull, InvalidMeshFace, Mesh, MeshFace, Ray, SceneGraph, Transform};
 
 const WORLD_SCALE: f32 = 5.0;
 const SHAPES_HALF: f32 = 10.0;
@@ -12,6 +12,35 @@ pub struct StressSceneObject {
     pub name: String,
     pub mesh: Mesh,
     pub transform: Transform,
+}
+
+/// The objects as a flat scene graph: a node's data is the object's index, its
+/// local transform is the object's, and its bounds are the mesh's. An object
+/// whose mesh has no bounds (no vertices, or a non-finite one) cannot be hit.
+pub fn stress_scene_graph(scene: &[StressSceneObject]) -> SceneGraph<usize> {
+    let mut graph = SceneGraph::new();
+    for (index, object) in scene.iter().enumerate() {
+        if let Ok(id) = graph.add(index, object.transform) {
+            graph.set_bounds(id, object.mesh.bounds());
+        }
+    }
+    graph.update();
+    graph
+}
+
+/// Index of the nearest object `ray` hits. `graph` must be
+/// [`stress_scene_graph`] of the same `scene`. Faces count from either side,
+/// so imported meshes with unusual winding can still be picked.
+pub fn pick_stress_scene(
+    graph: &SceneGraph<usize>,
+    scene: &[StressSceneObject],
+    ray: &Ray,
+) -> Option<usize> {
+    let hit = graph.raycast(ray, |_, &index, world| {
+        ray.intersect_mesh(&scene.get(index)?.mesh, world, Cull::None)
+            .map(|hit| hit.distance)
+    })?;
+    graph.get(hit.id).copied()
 }
 
 #[derive(Debug)]
@@ -139,7 +168,97 @@ fn octahedron(color: usize) -> Result<Mesh, InvalidMeshFace> {
 
 #[cfg(test)]
 mod tests {
-    use super::{StressSceneError, build_stress_scene};
+    use super::{
+        StressSceneError, StressSceneObject, build_stress_scene, pick_stress_scene,
+        stress_scene_graph,
+    };
+    use crate::glam::Vec3;
+    use crate::{Aabb, Camera, Cull, Mesh, MeshFace, Transform};
+
+    #[test]
+    fn the_scene_graph_holds_every_object_with_its_box() {
+        let scene = build_stress_scene(10).expect("builds");
+        let graph = stress_scene_graph(&scene);
+        assert_eq!(graph.len(), scene.len());
+        for (id, &index) in graph.iter() {
+            let object = &scene[index];
+            // Stress objects are not rotated, so the box is exactly tight.
+            let tight = Aabb::from_points(
+                object
+                    .mesh
+                    .vertices()
+                    .iter()
+                    .map(|v| Vec3::from(object.transform.transform_point(*v))),
+            )
+            .expect("vertices");
+            let world = graph.world_bounds(id).expect("bounds");
+            assert!(
+                (world.min() - tight.min()).length() < 1.0e-5,
+                "{}",
+                object.name
+            );
+            assert!(
+                (world.max() - tight.max()).length() < 1.0e-5,
+                "{}",
+                object.name
+            );
+        }
+    }
+
+    #[test]
+    fn picking_through_the_graph_matches_testing_every_object() {
+        let (width, height) = (800.0, 600.0);
+        for per_side in [5, 10] {
+            let scene = build_stress_scene(per_side).expect("builds");
+            let graph = stress_scene_graph(&scene);
+            let mut hits = 0;
+            for camera in [Camera::front(), Camera::top(), Camera::isometric()] {
+                for row in 0..30 {
+                    for column in 0..40 {
+                        let pixel = [column as f32 * 20.0 + 7.0, row as f32 * 20.0 + 9.0];
+                        let ray = camera.pixel_ray(pixel, width, height).expect("pixel");
+                        let every = scene
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, object)| {
+                                let world = object.transform.to_matrix();
+                                ray.intersect_mesh(&object.mesh, &world, Cull::None)
+                                    .map(|hit| (index, hit.distance))
+                            })
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(index, _)| index);
+                        assert_eq!(pick_stress_scene(&graph, &scene, &ray), every, "{pixel:?}");
+                        hits += usize::from(every.is_some());
+                    }
+                }
+            }
+            assert!(hits > 100, "only {hits} pixels hit anything");
+        }
+    }
+
+    #[test]
+    fn a_face_seen_from_behind_can_still_be_picked() {
+        let corners = vec![
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+        ];
+        // Wound so that the front faces away from the front camera.
+        let mesh = Mesh::new(corners, vec![MeshFace::new(vec![0, 3, 2, 1], 0)]).expect("quad");
+        let scene = [StressSceneObject {
+            name: "sheet".to_owned(),
+            mesh,
+            transform: Transform::default(),
+        }];
+        let ray = Camera::front()
+            .pixel_ray([400.0, 300.0], 800.0, 600.0)
+            .expect("centre pixel");
+        assert_eq!(
+            pick_stress_scene(&stress_scene_graph(&scene), &scene, &ray),
+            Some(0)
+        );
+    }
 
     #[test]
     fn builds_fixed_stress_workloads() {

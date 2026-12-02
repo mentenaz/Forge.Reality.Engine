@@ -79,6 +79,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
   bounds. `pick` goes through `SceneGraph::raycast` and `pick_with_index` casts the same ray, so both are
   now ray picking (they already agreed with it on every sampled pixel). At 5,000 tables a click went from
   0.73 to about 0.18 ms.
+- `stress_scene_graph` and `pick_stress_scene` (roadmap M1): the stress scene as a flat `SceneGraph`.
+  The WGPU `window_viewer` picks through it, replacing its screen-space triangle picker (they agreed
+  except within 0.05 px of silhouettes); faces still count from either side, so imported meshes stay
+  pickable. The one-off comparison test went with the old picker.
 
 ### Changed
 

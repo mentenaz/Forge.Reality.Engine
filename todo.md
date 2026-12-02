@@ -74,29 +74,20 @@ Effort is in focused working days for one developer. Tick an item here when it i
 
 - [x] Decide D1: own math types or a library (before any code). Decided `glam`. (1 Dec 2026)
 - [ ] Stable object IDs instead of list indexes.
-  2 Dec 2026: `WorkflowScene` now also exposes its nodes as a `SceneGraph` with stable ids
-  (`graph`, `object_id`), and picks through it; `SchemaScene` does the same (both of its pickers are on
-  rays). The stress scene is not moved yet, and the viewers still address nodes by index.
-  In progress: `ObjectId` (slot + generation) and `ObjectArena<T>` exist and are tested; the stress
-  scene, the schema and workflow scenes and the renderer's selection still use list indexes, and move
-  over with the scene graph. (1 Dec 2026)
+  2 Dec 2026: `ObjectId` and `ObjectArena<T>` exist; the workflow, schema and stress scenes each expose
+  a `SceneGraph` with stable ids and pick through it. Left: the viewers still address and draw by index.
 - [x] Scene graph with parent and child transforms; propagate only on change. (1 Dec 2026)
   `SceneGraph<T>`: nodes named by `ObjectId`, local transforms, cached world matrices, `update()` that
   recomputes only what changed. Not used by the viewers yet; they move over in a later M1 step.
 - [ ] Quaternions and a matrix type (keep the Euler API as a compatibility layer).
   In progress: `Transform::to_matrix`, `rotation_quat` and `from_matrix` exist and are proven equal to the
   Euler maths; the camera and renderer still use Euler. (1 Dec 2026)
-- [ ] Bounding boxes and spheres; ray casting; picking moved onto it.
-  Done so far (1 Dec 2026): `Aabb` and `BoundingSphere` (exact box transform, safe sphere transform),
-  `Mesh::bounds`, per-node, subtree and scene bounds; `Ray` with box, sphere, triangle and mesh tests
-  (back-face culling that agrees with the renderers, mirrored meshes handled), `Camera::pixel_ray`,
-  `SceneGraph::raycast`. Left: move the existing picking (stress scene, schema, workflow, renderer) onto
-  it. Compared with the old pickers (1 Dec 2026): stress scenes agree on 99.99% of 126,000 samples (the
-  rest within 0.05 px of a silhouette); schemas agree exactly. `WorkflowScene::pick` is now on rays (2 Dec
-  2026), which fixed it choosing a container instead of the child on top of it (25.6% of picked pixels in
-  the isometric view) and made the per-label pick 10x faster. Left: the schema picker (identical, so no
-  rush) and the renderer's stress-scene picker. Tests: `crates/forge_reality_engine/tests/pick_equivalence.rs`.
-- [ ] Tests: moving a parent keeps child local transforms; picking matches the old screen index.
+- [x] Bounding boxes and spheres; ray casting; picking moved onto it. (2 Dec 2026)
+  Schema, workflow and stress-scene picking are on rays; the old screen-space triangle picker is gone.
+  `ScreenIndex` remains only as a quick first filter for label picking, and connection picking
+  (`pick_edge`) is still measured in screen pixels. Moving the workflow picker fixed it choosing a
+  container instead of the child on top of it.
+- [x] Tests: moving a parent keeps child local transforms; picking matches the old screen index. (1 Dec 2026)
 
 ### M2: A graph-capable engine (12 to 19 days)
 

@@ -9,7 +9,8 @@ use std::{
 
 use anyhow::Context as _;
 use forge_reality_engine::{
-    Camera, Mesh, StressSceneObject, Transform, build_stress_scene, parse_obj,
+    Camera, Mesh, StressSceneObject, Transform, build_stress_scene, parse_obj, pick_stress_scene,
+    stress_scene_graph,
 };
 use forge_reality_renderer_wgpu::{
     GpuMeshRenderer, INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH, SurfaceFrameMeasurement,
@@ -880,75 +881,8 @@ fn pick_scene_object(
     {
         return None;
     }
-    let mut nearest_hit: Option<(usize, f32)> = None;
-    for (object_index, object) in scene.iter().enumerate() {
-        for face in object.mesh.faces() {
-            let Some(&first_index) = face.vertices.first() else {
-                continue;
-            };
-            for triangle_index in 1..face.vertices.len().saturating_sub(1) {
-                let triangle = [
-                    first_index,
-                    face.vertices[triangle_index],
-                    face.vertices[triangle_index + 1],
-                ];
-                let projected = triangle.map(|index| {
-                    object.mesh.vertices().get(index).map(|vertex| {
-                        let world = object.transform.transform_point(*vertex);
-                        let [ndc_x, ndc_y, depth] =
-                            camera.project_point_with_depth(world, width as f32, height as f32);
-                        [
-                            (ndc_x + 1.0) * width as f32 * 0.5,
-                            (1.0 - ndc_y) * height as f32 * 0.5,
-                            depth,
-                        ]
-                    })
-                });
-                if projected.iter().any(Option::is_none) {
-                    continue;
-                }
-                let [Some(first), Some(second), Some(third)] = projected else {
-                    continue;
-                };
-                let Some(depth) = triangle_hit_depth([screen_x, screen_y], first, second, third)
-                else {
-                    continue;
-                };
-                if nearest_hit.is_none_or(|(_, nearest_depth)| depth < nearest_depth) {
-                    nearest_hit = Some((object_index, depth));
-                }
-            }
-        }
-    }
-    nearest_hit.map(|(object_index, _)| object_index)
-}
-
-fn triangle_hit_depth(
-    point: [f32; 2],
-    first: [f32; 3],
-    second: [f32; 3],
-    third: [f32; 3],
-) -> Option<f32> {
-    let denominator = (second[1] - third[1]) * (first[0] - third[0])
-        + (third[0] - second[0]) * (first[1] - third[1]);
-    if !denominator.is_finite() || denominator.abs() < f32::EPSILON {
-        return None;
-    }
-    let first_weight = ((second[1] - third[1]) * (point[0] - third[0])
-        + (third[0] - second[0]) * (point[1] - third[1]))
-        / denominator;
-    let second_weight = ((third[1] - first[1]) * (point[0] - third[0])
-        + (first[0] - third[0]) * (point[1] - third[1]))
-        / denominator;
-    let third_weight = 1.0 - first_weight - second_weight;
-    if [first_weight, second_weight, third_weight]
-        .iter()
-        .any(|weight| !weight.is_finite() || *weight < -0.0001)
-    {
-        return None;
-    }
-    let depth = first[2] * first_weight + second[2] * second_weight + third[2] * third_weight;
-    (depth.is_finite() && (0.0..=1.0).contains(&depth)).then_some(depth)
+    let ray = camera.pixel_ray([screen_x, screen_y], width as f32, height as f32)?;
+    pick_stress_scene(&stress_scene_graph(scene), scene, &ray)
 }
 
 #[cfg(test)]
@@ -960,7 +894,7 @@ mod tests {
         pick_scene_object,
     };
     use forge_reality_engine::{
-        Camera, Cull, Mesh, SceneGraph, StressSceneObject, Transform, build_stress_scene, parse_obj,
+        Camera, Mesh, StressSceneObject, Transform, build_stress_scene, parse_obj,
     };
 
     #[test]
@@ -1091,133 +1025,5 @@ mod tests {
             pick_scene_object(&scene, &Camera::front(), 0, 600, 0.0, 0.0, 1.0),
             None
         );
-    }
-
-    /// The stress scene as a scene graph, each object with its mesh bounds.
-    fn stress_graph(scene: &[StressSceneObject]) -> SceneGraph<usize> {
-        let mut graph = SceneGraph::new();
-        for (index, object) in scene.iter().enumerate() {
-            let id = graph
-                .add(index, object.transform)
-                .expect("room for the object");
-            graph.set_bounds(id, object.mesh.bounds());
-        }
-        graph.update();
-        graph
-    }
-
-    /// Picking through the whole ray pipeline: the camera's pixel ray, the
-    /// scene graph's bounds test, then the mesh surface.
-    fn ray_pick(
-        graph: &SceneGraph<usize>,
-        scene: &[StressSceneObject],
-        camera: &Camera,
-        (width, height): (u32, u32),
-        at: [f32; 2],
-    ) -> Option<usize> {
-        let ray = camera.pixel_ray(at, width as f32, height as f32)?;
-        let hit = graph.raycast(&ray, |_, &index, world| {
-            ray.intersect_mesh(&scene[index].mesh, world, Cull::Back)
-                .map(|hit| hit.distance)
-        })?;
-        graph.get(hit.id).copied()
-    }
-
-    /// The roadmap's test: picking on rays agrees with the old screen-space
-    /// picker on the stress scenes.
-    ///
-    /// The two are not bit-for-bit the same method. The old picker interpolates
-    /// a depth across each projected triangle and accepts a small barycentric
-    /// tolerance past a triangle's edge; a ray is exact. Measured over 126,000
-    /// samples (25, 100 and 400 objects, 35 cameras, 1,200 pixels each) they
-    /// agreed on 99.99%, and every one of the 11 differences vanished when the
-    /// pixel was moved by 0.05 pixels or less: the old picker simply reaches a
-    /// hair past a silhouette. So this test demands exactly that: wherever
-    /// they differ, some point within 0.1 pixel must make them agree.
-    #[test]
-    fn ray_picking_agrees_with_the_screen_space_picker_on_the_stress_scenes() {
-        let size = (800_u32, 600_u32);
-        let panel_left = size.0 as f32
-            - (super::INSPECTOR_PANEL_WIDTH as f32)
-                .min(size.0 as f32 - 2.0 * super::INSPECTOR_PANEL_MARGIN as f32)
-            - super::INSPECTOR_PANEL_MARGIN as f32;
-        let orbit = |yaw: f32, pitch: f32, zoom: f32| Camera {
-            yaw,
-            pitch,
-            zoom,
-            ..Camera::front()
-        };
-        let cameras = [
-            Camera::front(),
-            super::top_view(),
-            isometric_view(),
-            orbit(0.3, 0.2, 1.0),
-            orbit(1.2, 0.8, 2.0),
-            orbit(2.5, 1.3, 1.0),
-            orbit(-1.0, -0.4, 2.0),
-        ];
-        // (objects per side, cameras to use, pixel columns, pixel rows): the
-        // larger scenes are slower to pick in, so they get fewer samples.
-        for (per_side, camera_count, columns, rows) in
-            [(5, 7, 20, 15), (10, 5, 16, 12), (20, 3, 12, 9)]
-        {
-            let scene = build_stress_scene(per_side).expect("stress workload should build");
-            let graph = stress_graph(&scene);
-            let (mut samples, mut hits, mut differences) = (0_usize, 0_usize, 0_usize);
-            for camera in cameras.iter().take(camera_count) {
-                for row in 0..rows {
-                    for column in 0..columns {
-                        let at = [
-                            (column as f32 + 0.5) / columns as f32 * panel_left,
-                            (row as f32 + 0.5) / rows as f32 * size.1 as f32,
-                        ];
-                        let old =
-                            pick_scene_object(&scene, camera, size.0, size.1, at[0], at[1], 1.0);
-                        let new = ray_pick(&graph, &scene, camera, size, at);
-                        samples += 1;
-                        hits += usize::from(old.is_some());
-                        if old == new {
-                            continue;
-                        }
-                        differences += 1;
-                        let agrees_nearby = [
-                            (1.0, 0.0),
-                            (-1.0, 0.0),
-                            (0.0, 1.0),
-                            (0.0, -1.0),
-                            (1.0, 1.0),
-                            (-1.0, 1.0),
-                            (1.0, -1.0),
-                            (-1.0, -1.0),
-                        ]
-                        .iter()
-                        .any(|(dx, dy)| {
-                            ray_pick(
-                                &graph,
-                                &scene,
-                                camera,
-                                size,
-                                [at[0] + dx * 0.1, at[1] + dy * 0.1],
-                            ) == old
-                        });
-                        assert!(
-                            agrees_nearby,
-                            "{} objects, {camera:?}, pixel {at:?}: the old picker chose {old:?} and                              the ray picker {new:?}, and no point within 0.1 px reconciles them",
-                            scene.len()
-                        );
-                    }
-                }
-            }
-            // The test must actually be picking things, and a broken ray
-            // picker would differ on far more than a hair of the samples.
-            assert!(
-                hits * 10 > samples,
-                "{per_side}: only {hits} of {samples} pixels hit anything"
-            );
-            assert!(
-                differences * 100 <= samples,
-                "{per_side}: {differences} of {samples} differ"
-            );
-        }
     }
 }

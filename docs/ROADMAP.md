@@ -111,13 +111,11 @@ The base everything else sits on. All in the core crate, testable without a GPU.
 - [x] Bounding boxes and spheres per object and for the whole scene.
   Bounding volumes done 1 Dec 2026 (`Aabb`, `BoundingSphere`, `Mesh::bounds`, per-node, subtree and
   scene bounds on `SceneGraph`).
-- [ ] Ray casting against those bounds and against meshes; picking moves onto it.
-  Ray casting done 1 Dec 2026 (`Ray`, `Camera::pixel_ray`, `SceneGraph::raycast`); moving the existing
-  picking onto it continues. Compared 1 Dec 2026: schemas agree exactly; stress scenes agree except
-  within 0.05 px of silhouettes; the workflow picker was wrong (a container instead of the child on top of
-  it for 25.6% of picked pixels in the isometric view). Done 2 Dec 2026: `WorkflowScene::pick` is on rays,
-  which fixed that and made per-label picking 10x faster. Left: the schema picker and the renderer's
-  stress-scene picker (`crates/forge_reality_engine/tests/pick_equivalence.rs`).
+- [x] Ray casting against those bounds and against meshes; picking moves onto it.
+  Done 2 Dec 2026: schema, workflow and stress-scene picking are on rays. Before each move the old
+  picker was compared with rays: schemas agreed exactly; stress scenes agreed except within 0.05 px of
+  silhouettes; the workflow picker was wrong (a container instead of the child on top of it for 25.6%
+  of picked pixels in the isometric view). `ScreenIndex` remains as a first filter for label picking.
 - [x] Tests that matter: moving a parent leaves child local transforms unchanged and updates world
   transforms; picking agrees with the old screen-space index on the existing stress scenes.
   Done 1 Dec 2026 for the stress scenes: ray picking agrees with the old screen-space picker on
