@@ -68,6 +68,11 @@ fn record_paint(nanos: u64, nodes: usize) {
 
 /// Most labels drawn per frame; fewer, nearer names read better.
 const MAX_LABELS: usize = 100;
+/// How far one Shift+arrow press moves the selected node on screen (px).
+const MOVE_STEP_PX: f32 = 20.0;
+/// The most one press may move it in world units (near a level view the
+/// ground under a pixel races away).
+const MOVE_STEP_LIMIT: f32 = 0.4;
 /// How far past the workflow's footprint (world units) a pan may go.
 const PAN_BOUNDS_MARGIN: f32 = 0.5;
 /// Smallest on-screen width (px) at which an action's / container's name is
@@ -118,7 +123,12 @@ actions!(
         NextFlow,
         PreviousFlow,
         OpenFlowPicker,
-        ClearSelection
+        ClearSelection,
+        MoveLeft,
+        MoveRight,
+        MoveUp,
+        MoveDown,
+        RestoreLayout
     ]
 );
 
@@ -865,6 +875,60 @@ impl WorkflowViewer {
             });
         }
         cx.notify();
+    }
+
+    /// Moves the selected node, with everything it holds, about `delta`
+    /// pixels on screen along its own ground level. View only: the flow file
+    /// is not changed.
+    fn nudge_selected(&mut self, delta: [f32; 2], window: &Window, cx: &mut Context<Self>) {
+        if self.search.is_some() || self.picker.is_some() {
+            return;
+        }
+        let Some(node) = self.selected else {
+            self.status = Some("Select a node first, then Shift+arrows move it".to_string());
+            cx.notify();
+            return;
+        };
+        let Some(centre) = self
+            .scene
+            .placements()
+            .get(node)
+            .map(|placement| placement.transform.translation)
+        else {
+            return;
+        };
+        let viewport = window.viewport_size();
+        let (width, height) = (viewport.width.as_f32(), viewport.height.as_f32());
+        let from = self.camera.project_point(centre, width, height);
+        let to = [from[0] + delta[0], from[1] + delta[1]];
+        let ground = |pixel| {
+            self.camera
+                .unproject_to_plane(pixel, width, height, centre[1])
+        };
+        // Level views cannot map the screen onto the ground: use the axes.
+        let offset = ground(from)
+            .zip(ground(to))
+            .map(|(a, b)| [b[0] - a[0], 0.0, b[2] - a[2]])
+            .filter(|offset| offset[0].hypot(offset[2]) <= MOVE_STEP_LIMIT)
+            .unwrap_or_else(|| {
+                let step = MOVE_STEP_LIMIT / 4.0 / MOVE_STEP_PX;
+                [delta[0] * step, 0.0, delta[1] * step]
+            });
+        if Rc::make_mut(&mut self.scene).move_node(node, offset) {
+            let label = self.scene.workflow().nodes[node].label.clone();
+            self.status = Some(format!(
+                "Moved {label} (view only; Shift+Backspace restores the layout)"
+            ));
+        }
+        cx.notify();
+    }
+
+    fn restore_layout(&mut self, cx: &mut Context<Self>) {
+        if self.search.is_none() && self.scene.is_moved() {
+            Rc::make_mut(&mut self.scene).restore_layout();
+            self.status = Some("Layout restored".to_string());
+            cx.notify();
+        }
     }
 
     /// Loads `flows[index]` and resets the view. A flow that fails to load
@@ -1698,6 +1762,19 @@ impl Render for WorkflowViewer {
             .on_action(cx.listener(|this, _: &NextFlow, window, cx| this.step_flow(true, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousFlow, window, cx| this.step_flow(false, window, cx)))
             .on_action(cx.listener(Self::clear_selection))
+            .on_action(cx.listener(|this, _: &MoveLeft, window, cx| {
+                this.nudge_selected([-MOVE_STEP_PX, 0.0], window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveRight, window, cx| {
+                this.nudge_selected([MOVE_STEP_PX, 0.0], window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                this.nudge_selected([0.0, -MOVE_STEP_PX], window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                this.nudge_selected([0.0, MOVE_STEP_PX], window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RestoreLayout, _, cx| this.restore_layout(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::begin_drag))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::begin_drag))
             .on_mouse_move(cx.listener(Self::drag))
@@ -1811,7 +1888,7 @@ impl Render for WorkflowViewer {
                     .text_sm()
                     .text_color(rgb(0x8db8da))
                     .child(
-                        "Drag: orbit | Right/Shift/Ctrl-drag: pan | Wheel: zoom | Click: select node or connection | Right-click: menu | Double-click container: zoom in | Enter/N: focus | Esc: leave | Minimap: click, drag or scroll | /: search | [ ] / O: flows | A: fit all | F/T/I: views | R: reset",
+                        "Drag: orbit | Right/Shift/Ctrl-drag: pan | Wheel: zoom | Click: select node or connection | Right-click: menu | Double-click container: zoom in | Enter/N: focus | Shift+arrows: move selected (view only) | Shift+Backspace: restore | Esc: leave | Minimap: click, drag or scroll | /: search | [ ] / O: flows | A: fit all | F/T/I: views | R: reset",
                     ),
             )
     }
@@ -2508,6 +2585,11 @@ fn main() {
             KeyBinding::new("o", OpenFlowPicker, Some("WorkflowViewer")),
             KeyBinding::new("left", OrbitLeft, Some("WorkflowViewer")),
             KeyBinding::new("right", OrbitRight, Some("WorkflowViewer")),
+            KeyBinding::new("shift-left", MoveLeft, Some("WorkflowViewer")),
+            KeyBinding::new("shift-right", MoveRight, Some("WorkflowViewer")),
+            KeyBinding::new("shift-up", MoveUp, Some("WorkflowViewer")),
+            KeyBinding::new("shift-down", MoveDown, Some("WorkflowViewer")),
+            KeyBinding::new("shift-backspace", RestoreLayout, Some("WorkflowViewer")),
             KeyBinding::new("n", NextNode, Some("WorkflowViewer")),
             KeyBinding::new("enter", FocusSelected, Some("WorkflowViewer")),
             KeyBinding::new("escape", ClearSelection, Some("WorkflowViewer")),

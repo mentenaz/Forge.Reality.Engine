@@ -644,6 +644,8 @@ pub struct WorkflowScene {
     graph: SceneGraph<usize>,
     /// Graph id of each workflow node, by node index.
     ids: Vec<Option<ObjectId>>,
+    /// The placements as laid out, before any node was moved.
+    laid_out: Vec<Placement>,
 }
 
 impl WorkflowScene {
@@ -661,6 +663,7 @@ impl WorkflowScene {
         let (graph, ids) = build_graph(&workflow, &placements);
         Self {
             workflow,
+            laid_out: placements.clone(),
             placements,
             mesh: Mesh::cube(),
             graph,
@@ -668,13 +671,75 @@ impl WorkflowScene {
         }
     }
 
-    /// The nodes as a scene graph with the workflow's nesting: a node's data
+    /// The nodes as a scene graph with the workflow's nesting, which decides
+    /// where everything is ([`WorkflowScene::move_node`]): a node's data
     /// is its workflow node index, its parent is its container, its local
     /// transform is its position relative to that container (no scale, so a
     /// container's size never stretches what it holds), and its bounds are
     /// its box. In world space every box equals the node's [`Placement`].
     pub fn graph(&self) -> &SceneGraph<usize> {
         &self.graph
+    }
+
+    /// Moves a node by `offset` (world units). Everything it holds moves with
+    /// it, because the nodes form a [`SceneGraph`]; the placements, picking,
+    /// connections and footprint all follow. Only the view changes: the
+    /// workflow and its layout file are not touched, and a container does not
+    /// resize to keep a moved child inside. Returns `false`, changing
+    /// nothing, for an unknown node or a non-finite offset.
+    pub fn move_node(&mut self, node: usize, offset: [f32; 3]) -> bool {
+        let Some(id) = self.object_id(node) else {
+            return false;
+        };
+        let Some(mut local) = self.graph.local(id).copied() else {
+            return false;
+        };
+        let moved = Vec3::from(local.translation) + Vec3::from(offset);
+        if !moved.is_finite() {
+            return false;
+        }
+        local.translation = moved.to_array();
+        self.graph.set_local(id, local);
+        self.graph.update();
+        self.follow_graph(id);
+        true
+    }
+
+    /// Puts every node back where the layout placed it. Graph ids are kept.
+    pub fn restore_layout(&mut self) {
+        for (node, placement) in self.laid_out.iter().enumerate() {
+            let Some(id) = self.ids.get(node).copied().flatten() else {
+                continue;
+            };
+            let parent = self.workflow.nodes[node].parent;
+            let origin = parent.map_or(Vec3::ZERO, |parent| {
+                Vec3::from(self.laid_out[parent].transform.translation)
+            });
+            let offset = Vec3::from(placement.transform.translation) - origin;
+            self.graph
+                .set_local(id, Transform::new(offset.to_array(), [0.0; 3], [1.0; 3]));
+        }
+        self.graph.update();
+        self.placements.clone_from(&self.laid_out);
+    }
+
+    /// `true` if any node has been moved since the layout.
+    pub fn is_moved(&self) -> bool {
+        self.placements != self.laid_out
+    }
+
+    /// Rewrites the placements of `id` and everything below it from the graph.
+    fn follow_graph(&mut self, id: ObjectId) {
+        let mut stack = vec![id];
+        while let Some(current) = stack.pop() {
+            if let (Some(&node), Some(world)) =
+                (self.graph.get(current), self.graph.world_matrix(current))
+                && let Some(placement) = self.placements.get_mut(node)
+            {
+                placement.transform.translation = world.w_axis.truncate().to_array();
+            }
+            stack.extend_from_slice(self.graph.children(current));
+        }
     }
 
     /// The graph id of a workflow node.
@@ -1681,6 +1746,135 @@ mod tests {
             }
         }
         assert!(moved > 1, "the container and its contents moved");
+    }
+
+    fn first_container(scene: &WorkflowScene) -> usize {
+        let nodes = &scene.workflow().nodes;
+        (0..nodes.len())
+            .find(|&node| {
+                nodes[node].parent.is_none() && nodes.iter().any(|n| n.parent == Some(node))
+            })
+            .expect("Order Processing has containers")
+    }
+
+    fn assert_graph_and_placements_agree(scene: &WorkflowScene) {
+        for placement in scene.placements() {
+            let id = scene.object_id(placement.node).expect("in the graph");
+            let world = scene.graph().world_bounds(id).expect("box");
+            let centre = Vec3::from(placement.transform.translation);
+            assert!(
+                (world.center() - centre).length() < 1.0e-5,
+                "node {}",
+                placement.node
+            );
+        }
+    }
+
+    #[test]
+    fn moving_a_container_moves_its_contents_everywhere() {
+        let mut scene = graph_scenes().remove(0);
+        let before = scene.clone();
+        let container = first_container(&scene);
+        let offset = [1.5, 0.0, -0.75];
+        assert!(!scene.is_moved());
+        assert!(scene.move_node(container, offset));
+        assert!(scene.is_moved());
+        assert_graph_and_placements_agree(&scene);
+        let mut moved = 0;
+        for (now, then) in scene.placements().iter().zip(before.placements()) {
+            let delta =
+                Vec3::from(now.transform.translation) - Vec3::from(then.transform.translation);
+            if scene.is_within(now.node, container) {
+                moved += 1;
+                assert!(
+                    (delta - Vec3::from(offset)).length() < 1.0e-5,
+                    "node {}",
+                    now.node
+                );
+            } else {
+                assert_eq!(delta, Vec3::ZERO, "node {}", now.node);
+            }
+            assert_eq!(now.transform.scale, then.transform.scale);
+        }
+        assert!(moved > 1);
+        // Connections touching the moved nodes follow them.
+        let followed = (0..scene.workflow().edges.len())
+            .any(|edge| scene.edge_anchors(edge) != before.edge_anchors(edge));
+        assert!(followed);
+        // Picking finds the container's contents where they are now.
+        let camera = Camera::top();
+        let child = scene
+            .workflow()
+            .nodes
+            .iter()
+            .position(|n| n.parent == Some(container))
+            .expect("a child");
+        let t = scene.placements()[child].transform;
+        let top = [
+            t.translation[0],
+            t.translation[1] + t.scale[1],
+            t.translation[2],
+        ];
+        let [x, y] = camera.project_point(top, 1200.0, 800.0);
+        let hit = scene
+            .pick(&camera, x, y, 1200.0, 800.0)
+            .expect("something there");
+        assert!(
+            scene.is_within(hit, child),
+            "picked {hit}, expected {child}"
+        );
+    }
+
+    #[test]
+    fn moving_a_child_leaves_its_container_and_siblings_alone() {
+        let mut scene = graph_scenes().remove(0);
+        let before = scene.placements().to_vec();
+        let container = first_container(&scene);
+        let child = scene
+            .workflow()
+            .nodes
+            .iter()
+            .position(|n| n.parent == Some(container))
+            .expect("a child");
+        assert!(scene.move_node(child, [0.0, 0.5, 0.0]));
+        for (now, then) in scene.placements().iter().zip(&before) {
+            assert_eq!(
+                now != then,
+                scene.is_within(now.node, child),
+                "node {}",
+                now.node
+            );
+        }
+        assert_graph_and_placements_agree(&scene);
+    }
+
+    #[test]
+    fn restoring_the_layout_undoes_every_move_and_keeps_ids() {
+        for mut scene in graph_scenes() {
+            let before = scene.placements().to_vec();
+            let ids: Vec<_> = (0..before.len()).map(|n| scene.object_id(n)).collect();
+            for step in 0..40 {
+                let node = (step * 7) % before.len();
+                assert!(scene.move_node(node, [0.1, 0.0, -0.2]));
+            }
+            assert_graph_and_placements_agree(&scene);
+            scene.restore_layout();
+            assert_eq!(scene.placements(), before.as_slice());
+            assert!(!scene.is_moved());
+            assert_graph_and_placements_agree(&scene);
+            let after: Vec<_> = (0..before.len()).map(|n| scene.object_id(n)).collect();
+            assert_eq!(ids, after);
+        }
+    }
+
+    #[test]
+    fn impossible_moves_change_nothing() {
+        let mut scene = graph_scenes().remove(0);
+        let before = scene.placements().to_vec();
+        assert!(!scene.move_node(before.len(), [1.0, 0.0, 0.0]));
+        assert!(!scene.move_node(0, [f32::NAN, 0.0, 0.0]));
+        assert!(!scene.move_node(0, [f32::INFINITY, 0.0, 0.0]));
+        assert_eq!(scene.placements(), before.as_slice());
     }
 
     #[test]

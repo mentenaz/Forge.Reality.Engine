@@ -75,7 +75,9 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] Decide D1: own math types or a library (before any code). Decided `glam`. (1 Dec 2026)
 - [ ] Stable object IDs instead of list indexes.
   2 Dec 2026: `ObjectId` and `ObjectArena<T>` exist; the workflow, schema and stress scenes each expose
-  a `SceneGraph` with stable ids and pick through it. Left: the viewers still address and draw by index.
+  a `SceneGraph` with stable ids and pick through it. 3 Dec 2026: the workflow graph now decides node
+  positions (`move_node`). Left: the viewers still address by index; schema and stress scenes cannot be
+  moved yet.
 - [x] Scene graph with parent and child transforms; propagate only on change. (1 Dec 2026)
   `SceneGraph<T>`: nodes named by `ObjectId`, local transforms, cached world matrices, `update()` that
   recomputes only what changed. Not used by the viewers yet; they move over in a later M1 step.

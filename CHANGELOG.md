@@ -83,6 +83,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
   The WGPU `window_viewer` picks through it, replacing its screen-space triangle picker (they agreed
   except within 0.05 px of silhouettes); faces still count from either side, so imported meshes stay
   pickable. The one-off comparison test went with the old picker.
+- `WorkflowScene::move_node`, `restore_layout` and `is_moved` (roadmap M1): the scene graph now decides
+  where workflow nodes are. Moving a node moves everything it holds, and placements, picking,
+  connections and the minimap follow. In the workflow viewer, Shift+arrows move the selected node and
+  Shift+Backspace restores the layout. View only: no file is written, and containers do not resize.
 
 ### Changed
 
