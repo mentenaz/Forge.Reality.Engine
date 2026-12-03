@@ -105,7 +105,7 @@ The base everything else sits on. All in the core crate, testable without a GPU.
 - [x] Scene graph: parent and child transforms, with local and world transforms and propagation only
   when something changed.
   Done 1 Dec 2026: `SceneGraph<T>` (nodes are `ObjectId`s; reparenting cannot make a cycle; `update()`
-  recomputes only changed subtrees and reports how many). The viewers do not use it yet.
+  recomputes only changed subtrees and reports how many). The workflow viewer moves nodes through it, and the scenes pick through it.
 - [x] Quaternion rotation (keep the Euler API as a compatibility layer) and a matrix type.
   Done 3 Dec 2026: the camera, `Transform` and both WGPU shaders rotate with quaternions
   (`Camera::rotation`, `view_matrix`); the Euler fields remain the public interface.
@@ -125,6 +125,10 @@ The base everything else sits on. All in the core crate, testable without a GPU.
 
 Done when: the existing demos work unchanged on the new model, and the old screen index is either
 removed or proven equal.
+
+**Status (3 Dec 2026): done.** Ray picking was proven against the old pickers before replacing them
+(`ScreenIndex` remains as a first filter for labels), and the demos were signed off by the user.
+Connection picking is still measured in screen pixels.
 
 ### M2: A graph-capable engine (about 12 to 19 days, medium risk)
 

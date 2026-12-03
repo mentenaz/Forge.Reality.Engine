@@ -79,7 +79,7 @@ Effort is in focused working days for one developer. Tick an item here when it i
   Per-frame arrays are still indexed, and ids are not kept across reloading a file.
 - [x] Scene graph with parent and child transforms; propagate only on change. (1 Dec 2026)
   `SceneGraph<T>`: nodes named by `ObjectId`, local transforms, cached world matrices, `update()` that
-  recomputes only what changed. Not used by the viewers yet; they move over in a later M1 step.
+  recomputes only what changed. The workflow viewer moves nodes through it, and the scenes pick through it.
 - [x] Quaternions and a matrix type (keep the Euler API as a compatibility layer). (3 Dec 2026)
   `Camera::rotation` and `view_matrix`; the camera, `Transform` and both WGPU shaders rotate with
   quaternions. `yaw`, `pitch`, `roll` and the `Transform` Euler angles stay as the public interface.
