@@ -4,6 +4,7 @@ use std::f32::consts::PI;
 
 mod arena;
 mod bounds;
+mod connection;
 pub mod math;
 mod minimap;
 mod obj;
@@ -19,6 +20,7 @@ mod workflow_actions;
 /// so every user of the engine shares one version.
 pub use arena::{ArenaFull, ObjectArena, ObjectId};
 pub use bounds::{Aabb, BoundingSphere};
+pub use connection::{Arrow, Connection, ConnectionBatch, ConnectionPath, LineVertex};
 pub use glam;
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};

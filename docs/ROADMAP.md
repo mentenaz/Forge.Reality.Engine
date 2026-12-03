@@ -133,6 +133,8 @@ Connection picking is still measured in screen pixels.
 ### M2: A graph-capable engine (about 12 to 19 days, medium risk)
 
 - [ ] **Connection primitives**: lines, curves and arrows as batched geometry (4 to 6 days).
+  Started 3 Dec 2026: the geometry is in the engine (`Connection`, `ConnectionPath`, `ConnectionBatch`);
+  no renderer draws it yet. Lines are one pixel wide in this form; wider ones need triangles.
 - [ ] **Instanced node rendering and incremental scene updates**, and split the 1,900-line renderer
   `lib.rs` into modules (5 to 8 days). Moving one node must not rebuild the scene.
 - [ ] **Camera upgrades**: projection settings, near and far control, smooth fly-to, saved views; the
