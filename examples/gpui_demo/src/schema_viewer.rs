@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use forge_reality_engine::{
-    Camera, Minimap, ProjectedMesh, SchemaMatch, SchemaScene, box_screen_bounds, parse_schema,
+    Camera, Minimap, ObjectId, ProjectedMesh, SchemaMatch, SchemaScene, box_screen_bounds,
+    parse_schema,
 };
 use gpui::{
     App, Bounds, Context, FocusHandle, Focusable, FontWeight, IntoElement, KeyBinding,
@@ -150,7 +151,8 @@ struct SchemaViewer {
     focus_handle: FocusHandle,
     scene: Rc<SchemaScene>,
     camera: Camera,
-    selected: Option<usize>,
+    /// The selected table, by its stable graph id (read with `selected`).
+    selection: Option<ObjectId>,
     last_pointer: Option<[f32; 2]>,
     press_origin: Option<[f32; 2]>,
     drag_mode: Option<DragMode>,
@@ -195,7 +197,7 @@ impl SchemaViewer {
             focus_handle,
             scene: Rc::new(scene),
             camera: Camera::default(),
-            selected: None,
+            selection: None,
             last_pointer: None,
             press_origin: None,
             drag_mode: None,
@@ -254,7 +256,7 @@ impl SchemaViewer {
 
     fn reset_view(&mut self, window: &Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
-        self.selected = None;
+        self.selection = None;
         self.focus_goal = None;
         self.camera = Camera::default();
         self.fit_all(viewport.width.as_f32(), viewport.height.as_f32());
@@ -268,9 +270,18 @@ impl SchemaViewer {
         cx.notify();
     }
 
+    /// The selected table's index.
+    fn selected(&self) -> Option<usize> {
+        self.selection.and_then(|id| self.scene.table_of(id))
+    }
+
+    fn select(&mut self, table: Option<usize>) {
+        self.selection = table.and_then(|table| self.scene.object_id(table));
+    }
+
     fn focus_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(center) = self
-            .selected
+            .selected()
             .and_then(|index| self.scene.node_center(index))
         {
             // The inspector covers the right of the window: put the table in
@@ -352,13 +363,14 @@ impl SchemaViewer {
             return;
         }
         let viewport = window.viewport_size();
-        self.selected = self.scene.pick(
+        let picked = self.scene.pick(
             &self.camera,
             position[0],
             position[1],
             viewport.width.as_f32(),
             viewport.height.as_f32(),
         );
+        self.select(picked);
         if event.click_count >= 2 {
             self.focus_selected(cx);
         }
@@ -447,7 +459,7 @@ impl SchemaViewer {
                 let hit = search.results.get(search.cursor).map(|hit| hit.table);
                 self.search = None;
                 if let Some(table) = hit {
-                    self.selected = Some(table);
+                    self.select(Some(table));
                     self.focus_selected(cx);
                 }
             }
@@ -492,7 +504,7 @@ impl SchemaViewer {
                 })
                 .collect();
         }
-        match self.selected {
+        match self.selected() {
             None => vec![Emphasis::Normal; count],
             Some(selected) => {
                 let related = self.scene.related_tables(selected);
@@ -520,7 +532,8 @@ impl SchemaViewer {
     fn next_table(&mut self, _: &NextTable, _: &mut Window, cx: &mut Context<Self>) {
         let count = self.scene.nodes().len();
         if count > 0 {
-            self.selected = Some(self.selected.map_or(0, |index| (index + 1) % count));
+            let next = self.selected().map_or(0, |index| (index + 1) % count);
+            self.select(Some(next));
             self.focus_selected(cx);
             cx.notify();
         }
@@ -531,7 +544,7 @@ impl SchemaViewer {
     }
 
     fn clear_selection(&mut self, _: &ClearSelection, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = None;
+        self.selection = None;
         cx.notify();
     }
 }
@@ -545,7 +558,7 @@ impl Focusable for SchemaViewer {
 impl Render for SchemaViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let camera = self.camera;
-        let selected = self.selected;
+        let selected = self.selected();
         let scene = Rc::clone(&self.scene);
         let viewport = window.viewport_size();
         let (width, height) = (viewport.width.as_f32(), viewport.height.as_f32());

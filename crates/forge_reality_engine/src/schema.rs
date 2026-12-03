@@ -292,6 +292,13 @@ impl SchemaScene {
         &self.graph
     }
 
+    /// The table a graph id names, or `None` for an id that is not in the
+    /// graph. Ids only mean something to the scene that made them: drop any
+    /// you hold when you load another one.
+    pub fn table_of(&self, id: ObjectId) -> Option<usize> {
+        self.graph.get(id).copied()
+    }
+
     /// The graph id of a table.
     pub fn object_id(&self, table: usize) -> Option<ObjectId> {
         self.ids.get(table).copied().flatten()
@@ -1264,6 +1271,21 @@ mod tests {
         let (min, max) = scene.footprint_bounds().expect("tables");
         assert!((all.min().x - min[0]).abs() < 1.0e-4 && (all.max().x - max[0]).abs() < 1.0e-4);
         assert!((all.min().z - min[1]).abs() < 1.0e-4 && (all.max().z - max[1]).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn graph_ids_lead_back_to_their_tables() {
+        let tables = (0..40).map(|index| table(&format!("t{index}"))).collect();
+        let scene = SchemaScene::new(Schema {
+            tables,
+            relations: Vec::new(),
+        });
+        for index in 0..40 {
+            let id = scene.object_id(index).expect("in the graph");
+            assert_eq!(scene.table_of(id), Some(index));
+        }
+        let unknown = crate::ObjectId::from_bits((7 << 32) | 5000).expect("generation 7");
+        assert_eq!(scene.table_of(unknown), None);
     }
 
     #[test]

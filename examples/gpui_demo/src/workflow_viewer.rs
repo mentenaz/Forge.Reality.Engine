@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use forge_reality_engine::{
     Camera, ContainerKind, FlowDirection, LaneKind, MenuEntry, Minimap, NodeAction, NodeKind,
-    Outcome, ProjectedMesh, SearchMatch, ViewerEvent, WorkflowEdge, WorkflowLayoutConfig,
+    ObjectId, Outcome, ProjectedMesh, SearchMatch, ViewerEvent, WorkflowEdge, WorkflowLayoutConfig,
     WorkflowScene, box_screen_bounds, http_body_companion_path, node_menu, parse_workflow,
     parse_workflow_layout, preview_lines, script_companion_location,
 };
@@ -212,7 +212,7 @@ struct MenuRow {
 struct ContextMenuState {
     position: [f32; 2],
     /// The node the menu was opened on; `None` for empty canvas.
-    node: Option<usize>,
+    node: Option<ObjectId>,
     rows: Vec<MenuRow>,
     cursor: usize,
 }
@@ -235,9 +235,10 @@ struct WorkflowViewer {
     focus_handle: FocusHandle,
     scene: Rc<WorkflowScene>,
     camera: Camera,
-    selected: Option<usize>,
+    /// The selected node, by its stable graph id (read with `selected`).
+    selection: Option<ObjectId>,
     /// Container the view is zoomed into; everything outside it is dimmed.
-    scope: Option<usize>,
+    scoped: Option<ObjectId>,
     last_pointer: Option<[f32; 2]>,
     press_origin: Option<[f32; 2]>,
     drag_mode: Option<DragMode>,
@@ -326,8 +327,8 @@ impl WorkflowViewer {
             attempted: 0,
             picker: None,
             notice: None,
-            selected: None,
-            scope: None,
+            selection: None,
+            scoped: None,
             last_pointer: None,
             press_origin: None,
             drag_mode: None,
@@ -391,10 +392,24 @@ impl WorkflowViewer {
         };
     }
 
+    /// The selected node's index in the current scene.
+    fn selected(&self) -> Option<usize> {
+        self.selection.and_then(|id| self.scene.node_of(id))
+    }
+
+    /// The container the view is zoomed into, by index.
+    fn scope(&self) -> Option<usize> {
+        self.scoped.and_then(|id| self.scene.node_of(id))
+    }
+
+    fn id_of(&self, node: Option<usize>) -> Option<ObjectId> {
+        node.and_then(|node| self.scene.object_id(node))
+    }
+
     /// Selects a node (or clears the selection) and reports it.
     fn select_node(&mut self, node: Option<usize>) {
-        let changed = self.selected != node || self.selected_edge.is_some();
-        self.selected = node;
+        let changed = self.selected() != node || self.selected_edge.is_some();
+        self.selection = self.id_of(node);
         self.selected_edge = None;
         if !changed {
             return;
@@ -417,7 +432,7 @@ impl WorkflowViewer {
             from: workflow.nodes[edge.from].path.clone(),
             to: workflow.nodes[edge.to].path.clone(),
         };
-        self.selected = None;
+        self.selection = None;
         self.selected_edge = Some(edge_index);
         self.emit(event);
     }
@@ -473,7 +488,7 @@ impl WorkflowViewer {
             .unwrap_or(0);
         self.menu = Some(ContextMenuState {
             position,
-            node,
+            node: self.id_of(node),
             rows,
             cursor,
         });
@@ -506,7 +521,8 @@ impl WorkflowViewer {
             return;
         };
         if let Some(choice) = menu.rows.get(row).and_then(|row| row.choice) {
-            self.run_menu_choice(choice, menu.node, window, cx);
+            let node = menu.node.and_then(|id| self.scene.node_of(id));
+            self.run_menu_choice(choice, node, window, cx);
         }
         cx.notify();
     }
@@ -548,7 +564,7 @@ impl WorkflowViewer {
         match action {
             NodeAction::FocusHere => self.focus_node(node, false, cx),
             NodeAction::ZoomInto => {
-                self.scope = Some(node);
+                self.scoped = self.id_of(Some(node));
                 self.focus_node(node, true, cx);
             }
             NodeAction::GoTo(target) => {
@@ -578,7 +594,7 @@ impl WorkflowViewer {
 
     /// Loads the script or request body preview for the selected node.
     fn ensure_preview(&mut self) {
-        let Some(node) = self.selected else {
+        let Some(node) = self.selected() else {
             self.preview = None;
             return;
         };
@@ -609,7 +625,7 @@ impl WorkflowViewer {
     fn reset_view(&mut self, window: &Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
         self.select_node(None);
-        self.scope = None;
+        self.scoped = None;
         self.focus_goal = None;
         self.camera = Camera::isometric();
         self.fit_all(viewport.width.as_f32(), viewport.height.as_f32());
@@ -633,7 +649,7 @@ impl WorkflowViewer {
         // selected: put the node in the middle of the free area so what it
         // connects to stays visible. The shift is measured at the goal zoom.
         let [width, height] = self.viewport;
-        let shift = if self.selected.is_some() || self.selected_edge.is_some() {
+        let shift = if self.selected().is_some() || self.selected_edge.is_some() {
             ((INSPECTOR_WIDTH + 2.0 * INSPECTOR_MARGIN) / 2.0).min(width * 0.3)
         } else {
             0.0
@@ -655,7 +671,7 @@ impl WorkflowViewer {
     }
 
     fn focus_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(node) = self.selected {
+        if let Some(node) = self.selected() {
             self.focus_node(node, false, cx);
         }
     }
@@ -760,14 +776,14 @@ impl WorkflowViewer {
             },
         }
         if event.click_count >= 2
-            && let Some(node) = self.selected
+            && let Some(node) = self.selected()
         {
             let is_container = matches!(
                 self.scene.workflow().nodes[node].kind,
                 NodeKind::Container(_) | NodeKind::Lane(_)
             );
             if is_container {
-                self.scope = Some(node);
+                self.scoped = self.id_of(Some(node));
             }
             self.focus_node(node, is_container, cx);
         }
@@ -850,7 +866,7 @@ impl WorkflowViewer {
             return;
         }
         let next = match self
-            .selected
+            .selected()
             .and_then(|s| order.iter().position(|&i| i == s))
         {
             Some(position) => order[(position + 1) % order.len()],
@@ -867,7 +883,7 @@ impl WorkflowViewer {
     fn clear_selection(&mut self, _: &ClearSelection, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.select_node(None);
-        if self.scope.take().is_some() {
+        if self.scoped.take().is_some() {
             // Leaving a container: ease back to the default zoom.
             self.focus_goal = Some(FocusGoal {
                 target: self.camera.target,
@@ -884,7 +900,7 @@ impl WorkflowViewer {
         if self.search.is_some() || self.picker.is_some() {
             return;
         }
-        let Some(node) = self.selected else {
+        let Some(node) = self.selected() else {
             self.status = Some("Select a node first, then Shift+arrows move it".to_string());
             cx.notify();
             return;
@@ -940,12 +956,14 @@ impl WorkflowViewer {
         self.attempted = index;
         match load_scene(&entry.path) {
             Ok(scene) => {
-                self.scene = Rc::new(scene);
-                self.current = index;
+                // Drop everything that names a node while the old scene is
+                // still loaded: its ids could name other nodes in the new one.
                 self.select_node(None);
                 self.menu = None;
+                self.scoped = None;
+                self.scene = Rc::new(scene);
+                self.current = index;
                 self.status = None;
-                self.scope = None;
                 self.search = None;
                 self.picker = None;
                 self.focus_goal = None;
@@ -1034,10 +1052,10 @@ impl WorkflowViewer {
                 let hit = search.results.get(search.cursor).map(|hit| hit.node);
                 self.search = None;
                 if let Some(node) = hit {
-                    if let Some(scope) = self.scope
+                    if let Some(scope) = self.scope()
                         && !self.scene.is_within(node, scope)
                     {
-                        self.scope = None;
+                        self.scoped = None;
                     }
                     self.select_node(Some(node));
                     self.focus_node(node, false, cx);
@@ -1067,7 +1085,7 @@ impl WorkflowViewer {
         // Nodes kept bright because of the selection: its neighbours, the
         // containers around it and the contents of a selected container.
         let mut related = vec![false; count];
-        if let Some(selected) = self.selected {
+        if let Some(selected) = self.selected() {
             for edge in &workflow.edges {
                 if edge.from == selected {
                     related[edge.to] = true;
@@ -1103,7 +1121,7 @@ impl WorkflowViewer {
 
         (0..count)
             .map(|index| {
-                if let Some(scope) = self.scope
+                if let Some(scope) = self.scope()
                     && !(self.scene.is_within(index, scope) || self.scene.is_within(scope, index))
                 {
                     return Emphasis::Dimmed;
@@ -1124,7 +1142,7 @@ impl WorkflowViewer {
                         Emphasis::Dimmed
                     };
                 }
-                match self.selected {
+                match self.selected() {
                     None => Emphasis::Normal,
                     Some(selected) if selected == index => Emphasis::Selected,
                     Some(_) if related[index] => Emphasis::Related,
@@ -1144,7 +1162,7 @@ impl Focusable for WorkflowViewer {
 impl Render for WorkflowViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let camera = self.camera;
-        let selected = self.selected;
+        let selected = self.selected();
         let scene = Rc::clone(&self.scene);
         let workflow = scene.workflow();
         let viewport = window.viewport_size();
@@ -1406,7 +1424,7 @@ impl Render for WorkflowViewer {
                 )
             });
 
-        let scope_note = self.scope.map(|scope| {
+        let scope_note = self.scope().map(|scope| {
             format!(
                 "Inside: {} (Esc to leave)",
                 workflow.nodes[scope].label.clone()

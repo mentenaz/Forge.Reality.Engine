@@ -99,10 +99,9 @@ ignored in `deny.toml`, with reasons).
 The base everything else sits on. All in the core crate, testable without a GPU.
 
 - [ ] **Decision D1** (below): own math types or a library, made once, before any code.
-- [ ] Stable object IDs, so selection and updates stop depending on list order.
-  In progress (1 Dec 2026): `ObjectId` (slot + generation counter, so a stale id finds nothing) and
-  `ObjectArena<T>` exist and are tested. Existing scenes still use list indexes and move over with the
-  scene graph.
+- [x] Stable object IDs, so selection and updates stop depending on list order.
+  Done 3 Dec 2026: the scenes' graphs name objects by `ObjectId` and the viewers hold their selections
+  that way. Per-frame arrays are still indexed; ids are not kept across reloading a file.
 - [x] Scene graph: parent and child transforms, with local and world transforms and propagation only
   when something changed.
   Done 1 Dec 2026: `SceneGraph<T>` (nodes are `ObjectId`s; reparenting cannot make a cycle; `update()`

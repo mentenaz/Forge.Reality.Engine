@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::Context as _;
 use forge_reality_engine::{
-    Camera, Mesh, StressSceneObject, Transform, build_stress_scene, parse_obj, pick_stress_scene,
-    stress_scene_graph,
+    Camera, Mesh, ObjectId, SceneGraph, StressSceneObject, Transform, build_stress_scene,
+    parse_obj, pick_stress_scene, stress_scene_graph,
 };
 use forge_reality_renderer_wgpu::{
     GpuMeshRenderer, INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH, SurfaceFrameMeasurement,
@@ -251,7 +251,10 @@ struct WindowState {
     drag_origin: Option<PhysicalPosition<f64>>,
     drag_moved: bool,
     last_cursor_position: Option<PhysicalPosition<f64>>,
-    selected_object: Option<usize>,
+    /// The scene as a graph, rebuilt whenever the scene changes.
+    graph: SceneGraph<usize>,
+    /// The selected object, by its stable graph id.
+    selection: Option<ObjectId>,
     metrics: FrameMetrics,
     benchmark: Option<SurfaceBenchmark>,
     benchmark_finished: bool,
@@ -300,6 +303,8 @@ impl WindowState {
         renderer.set_scene(&scene_meshes(&scene))?;
         let selected_object = obj_path.map(|_| 0);
         renderer.set_selected_object(selected_object)?;
+        let graph = stress_scene_graph(&scene);
+        let selection = selected_object.and_then(|index| object_id(&graph, index));
         let scene_build_upload_ms = scene_started.elapsed().as_secs_f64() * 1000.0;
 
         println!("WGPU stress viewer running on {}", renderer.adapter_name());
@@ -338,7 +343,8 @@ impl WindowState {
             drag_origin: None,
             drag_moved: false,
             last_cursor_position: None,
-            selected_object,
+            graph,
+            selection,
             metrics: FrameMetrics::new(),
             benchmark: benchmark_mode
                 .map(|mode| SurfaceBenchmark::new(mode, scene_build_upload_ms)),
@@ -351,8 +357,9 @@ impl WindowState {
         let scene = build_stress_scene(per_side)?;
         self.renderer.set_scene(&scene_meshes(&scene))?;
         self.renderer.set_selected_object(None)?;
+        self.graph = stress_scene_graph(&scene);
         self.scene = scene;
-        self.selected_object = None;
+        self.selection = None;
         self.scene_build_upload_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.window.request_redraw();
         Ok(())
@@ -372,7 +379,7 @@ impl WindowState {
             .sum();
         let animation = if self.paused { "paused" } else { "rotating" };
         let selection = self
-            .selected_object
+            .selected_object()
             .and_then(|index| self.scene.get(index).map(|object| (index, object)))
             .map(|(index, object)| format!(" | selected #{index}: {}", object.name))
             .unwrap_or_default();
@@ -389,7 +396,7 @@ impl WindowState {
 
     fn inspector_lines(&self) -> Vec<String> {
         let Some((index, object)) = self
-            .selected_object
+            .selected_object()
             .and_then(|index| self.scene.get(index).map(|object| (index, object)))
         else {
             return vec![
@@ -417,6 +424,11 @@ impl WindowState {
         ]
     }
 
+    /// The selected object's index in the current scene.
+    fn selected_object(&self) -> Option<usize> {
+        self.selection.and_then(|id| self.graph.get(id).copied())
+    }
+
     fn select_object_at(&mut self, position: PhysicalPosition<f64>) -> anyhow::Result<()> {
         let selected_object = pick_scene_object(
             &self.scene,
@@ -432,13 +444,13 @@ impl WindowState {
 
     fn select_adjacent_object(&mut self, forward: bool) -> anyhow::Result<()> {
         let selected_object =
-            adjacent_object_index(self.scene.len(), self.selected_object, forward);
+            adjacent_object_index(self.scene.len(), self.selected_object(), forward);
         self.set_selected_object(selected_object)
     }
 
     fn set_selected_object(&mut self, selected_object: Option<usize>) -> anyhow::Result<()> {
         self.renderer.set_selected_object(selected_object)?;
-        self.selected_object = selected_object;
+        self.selection = selected_object.and_then(|index| object_id(&self.graph, index));
         self.window.request_redraw();
         self.update_title();
         Ok(())
@@ -850,6 +862,14 @@ fn adjacent_object_index(
         Some(index) => Some(index - 1),
         None => Some(0),
     }
+}
+
+/// The graph id of the object at `index`.
+fn object_id(graph: &SceneGraph<usize>, index: usize) -> Option<ObjectId> {
+    graph
+        .iter()
+        .find(|&(_, &held)| held == index)
+        .map(|(id, _)| id)
 }
 
 fn pick_scene_object(

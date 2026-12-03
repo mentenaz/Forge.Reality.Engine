@@ -88,6 +88,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
   connections and the minimap follow. In the workflow viewer, Shift+arrows move the selected node and
   Shift+Backspace restores the layout. View only: no file is written, and containers do not resize.
 - `Camera::rotation` and `Camera::view_matrix` (roadmap M1).
+- `WorkflowScene::node_of` and `SchemaScene::table_of` (roadmap M1): from a graph id back to the node or
+  table. The schema, workflow and WGPU window viewers now hold their selections as stable ids; the
+  workflow viewer also its zoomed container and menu target. Ids belong to the loaded scene, and the
+  viewers drop them when another one is loaded.
 
 ### Changed
 

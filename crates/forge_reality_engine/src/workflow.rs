@@ -741,6 +741,13 @@ impl WorkflowScene {
         }
     }
 
+    /// The workflow node a graph id names, or `None` for an id that is not in the
+    /// graph. Ids only mean something to the scene that made them: drop any
+    /// you hold when you load another one.
+    pub fn node_of(&self, id: ObjectId) -> Option<usize> {
+        self.graph.get(id).copied()
+    }
+
     /// The graph id of a workflow node.
     pub fn object_id(&self, node: usize) -> Option<ObjectId> {
         self.ids.get(node).copied().flatten()
@@ -1875,6 +1882,21 @@ mod tests {
         assert!(!scene.move_node(0, [f32::NAN, 0.0, 0.0]));
         assert!(!scene.move_node(0, [f32::INFINITY, 0.0, 0.0]));
         assert_eq!(scene.placements(), before.as_slice());
+    }
+
+    #[test]
+    fn graph_ids_lead_back_to_their_nodes_even_after_moves() {
+        let mut scene = graph_scenes().remove(0);
+        let ids: Vec<_> = (0..scene.placements().len())
+            .map(|node| scene.object_id(node).expect("in the graph"))
+            .collect();
+        assert!(scene.move_node(first_container(&scene), [1.0, 0.0, 1.0]));
+        scene.restore_layout();
+        for (node, id) in ids.into_iter().enumerate() {
+            assert_eq!(scene.node_of(id), Some(node));
+        }
+        let unknown = crate::ObjectId::from_bits((7 << 32) | 5000).expect("generation 7");
+        assert_eq!(scene.node_of(unknown), None);
     }
 
     #[test]

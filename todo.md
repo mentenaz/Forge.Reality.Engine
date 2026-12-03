@@ -73,11 +73,10 @@ Effort is in focused working days for one developer. Tick an item here when it i
 ### M1: Scene foundation (5 to 8 days)
 
 - [x] Decide D1: own math types or a library (before any code). Decided `glam`. (1 Dec 2026)
-- [ ] Stable object IDs instead of list indexes.
-  2 Dec 2026: `ObjectId` and `ObjectArena<T>` exist; the workflow, schema and stress scenes each expose
-  a `SceneGraph` with stable ids and pick through it. 3 Dec 2026: the workflow graph now decides node
-  positions (`move_node`). Left: the viewers still address by index; schema and stress scenes cannot be
-  moved yet.
+- [x] Stable object IDs instead of list indexes. (3 Dec 2026)
+  The workflow, schema and stress scenes expose `SceneGraph`s with stable ids and pick through them; the
+  viewers hold their selection (and the workflow viewer its zoomed container and menu target) as ids.
+  Per-frame arrays are still indexed, and ids are not kept across reloading a file.
 - [x] Scene graph with parent and child transforms; propagate only on change. (1 Dec 2026)
   `SceneGraph<T>`: nodes named by `ObjectId`, local transforms, cached world matrices, `update()` that
   recomputes only what changed. Not used by the viewers yet; they move over in a later M1 step.
