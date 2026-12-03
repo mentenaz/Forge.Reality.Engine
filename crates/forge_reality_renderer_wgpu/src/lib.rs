@@ -42,7 +42,9 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
-    @location(1) object_id: f32,
+    // Flat: smooth interpolation can turn 7.0 into 6.9999995 at some
+    // pixels, and the fragment shader compares it exactly.
+    @location(1) @interpolate(flat) object_id: f32,
     @location(2) normal: vec3<f32>,
 };
 
@@ -113,7 +115,9 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
-    @location(1) object_id: f32,
+    // Flat: smooth interpolation can turn 7.0 into 6.9999995 at some
+    // pixels, and the fragment shader compares it exactly.
+    @location(1) @interpolate(flat) object_id: f32,
 };
 
 @vertex
