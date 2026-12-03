@@ -215,6 +215,21 @@ impl Camera {
         ]
     }
 
+    /// The world-to-view rotation. `yaw`, `pitch` and `roll` are the Euler
+    /// interface to it: yaw about Y, then pitch about X, then roll about Z
+    /// (see [`math::euler_to_quat`]).
+    pub fn rotation(&self) -> glam::Quat {
+        math::euler_to_quat([self.pitch, self.yaw, self.roll])
+    }
+
+    /// The matrix from world space to view space: the target moves to the
+    /// origin, then [`Camera::rotation`] applies. The camera sits at
+    /// `(0, 0, distance)` in view space looking down -Z.
+    pub fn view_matrix(&self) -> glam::Mat4 {
+        glam::Mat4::from_quat(self.rotation())
+            * glam::Mat4::from_translation(-glam::Vec3::from(self.target))
+    }
+
     /// Where the camera is: the target pushed back along the view direction by
     /// the fixed camera distance.
     pub fn position(&self) -> [f32; 3] {
@@ -370,26 +385,25 @@ impl Camera {
         ]
     }
 
-    fn rotate_point(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        let [tx, ty, tz] = self.target;
-        rotate_point([x - tx, y - ty, z - tz], [self.pitch, self.yaw, self.roll])
+    /// World point to view space: relative to the target, then rotated.
+    fn rotate_point(&self, point: [f32; 3]) -> [f32; 3] {
+        self.view_with(&self.view_rotation(), point.into())
+            .to_array()
+    }
+
+    /// The rotation as a matrix. Build it once when moving many points.
+    fn view_rotation(&self) -> glam::Mat3 {
+        glam::Mat3::from_quat(self.rotation())
+    }
+
+    /// `rotate_point` with the rotation already built.
+    fn view_with(&self, rotation: &glam::Mat3, point: glam::Vec3) -> glam::Vec3 {
+        *rotation * (point - glam::Vec3::from(self.target))
     }
 
     /// Converts a view-space direction back to a world-space direction.
-    fn unrotate_point(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        let (sin_roll, cos_roll) = self.roll.sin_cos();
-        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
-        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
-        // Undo roll, then pitch, then yaw (the reverse of `rotate_point`).
-        let unrolled_x = x * cos_roll + y * sin_roll;
-        let unrolled_y = -x * sin_roll + y * cos_roll;
-        let unpitched_y = unrolled_y * cos_pitch + z * sin_pitch;
-        let unpitched_z = -unrolled_y * sin_pitch + z * cos_pitch;
-        [
-            unrolled_x * cos_yaw - unpitched_z * sin_yaw,
-            unpitched_y,
-            unrolled_x * sin_yaw + unpitched_z * cos_yaw,
-        ]
+    fn unrotate_point(&self, direction: [f32; 3]) -> [f32; 3] {
+        (self.rotation().inverse() * glam::Vec3::from(direction)).to_array()
     }
 }
 
@@ -416,13 +430,26 @@ impl Transform {
     }
 
     pub fn transform_point(self, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        let scaled = [x * self.scale[0], y * self.scale[1], z * self.scale[2]];
-        let rotated = rotate_point(scaled, self.rotation);
-        [
-            rotated[0] + self.translation[0],
-            rotated[1] + self.translation[1],
-            rotated[2] + self.translation[2],
-        ]
+        let mut point = glam::Vec3::new(x, y, z) * glam::Vec3::from(self.scale);
+        // Most boxes are not rotated: skip building the quaternion for them.
+        if self.rotation != [0.0; 3] {
+            point = self.rotation_quat() * point;
+        }
+        (point + glam::Vec3::from(self.translation)).to_array()
+    }
+
+    /// `transform_point` prepared for many points: the matrix is built once,
+    /// and skipped altogether for the usual unrotated box.
+    fn placer(&self) -> impl Fn(glam::Vec3) -> glam::Vec3 {
+        let matrix = (self.rotation != [0.0; 3]).then(|| self.to_matrix());
+        let (scale, translation) = (
+            glam::Vec3::from(self.scale),
+            glam::Vec3::from(self.translation),
+        );
+        move |point| match &matrix {
+            Some(matrix) => matrix.transform_point3(point),
+            None => point * scale + translation,
+        }
     }
 
     /// The rotation as a quaternion (the same rotation as the Euler angles).
@@ -463,21 +490,6 @@ impl Default for Transform {
             scale: [1.0; 3],
         }
     }
-}
-
-fn rotate_point([x, y, z]: [f32; 3], [pitch, yaw, roll]: [f32; 3]) -> [f32; 3] {
-    let (sin_yaw, cos_yaw) = yaw.sin_cos();
-    let (sin_pitch, cos_pitch) = pitch.sin_cos();
-    let (sin_roll, cos_roll) = roll.sin_cos();
-
-    let rotated_x = x * cos_yaw + z * sin_yaw;
-    let rotated_z = -x * sin_yaw + z * cos_yaw;
-    let rotated_y = y * cos_pitch - rotated_z * sin_pitch;
-    let rotated_z = y * sin_pitch + rotated_z * cos_pitch;
-    let final_x = rotated_x * cos_roll - rotated_y * sin_roll;
-    let final_y = rotated_x * sin_roll + rotated_y * cos_roll;
-
-    [final_x, final_y, rotated_z]
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -629,10 +641,15 @@ impl Mesh {
         width: f32,
         height: f32,
     ) -> ProjectedMesh {
+        let (rotation, place) = (camera.view_rotation(), transform.placer());
         let view_vertices = self
             .vertices
             .iter()
-            .map(|vertex| camera.rotate_point(transform.transform_point(*vertex)))
+            .map(|vertex| {
+                camera
+                    .view_with(&rotation, place((*vertex).into()))
+                    .to_array()
+            })
             .collect::<Vec<_>>();
         let vertices = view_vertices
             .iter()
@@ -1057,6 +1074,42 @@ mod tests {
         );
         assert!(camera.pixel_ray([10.0, 10.0], 0.0, 600.0).is_none());
         assert!(camera.pixel_ray([10.0, 10.0], 800.0, -1.0).is_none());
+    }
+
+    #[test]
+    fn the_camera_rotates_exactly_like_the_euler_formula() {
+        let (width, height) = (1280.0, 720.0);
+        for camera in sample_cameras() {
+            for point in [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.5, -0.5],
+                [-1.5, 1.0, 1.0],
+                [0.3, -1.2, 0.8],
+            ] {
+                let relative = [
+                    point[0] - camera.target[0],
+                    point[1] - camera.target[1],
+                    point[2] - camera.target[2],
+                ];
+                let expected = crate::math::tests::euler_formula(
+                    relative,
+                    [camera.pitch, camera.yaw, camera.roll],
+                );
+                let viewed = camera.rotate_point(point);
+                let matrix = camera.view_matrix().transform_point3(point.into());
+                assert!((glam::Vec3::from(viewed) - expected).length() < 1.0e-5);
+                assert!((matrix - expected).length() < 1.0e-5);
+                // And the way back is the inverse.
+                let back = glam::Vec3::from(camera.unrotate_point(viewed))
+                    + glam::Vec3::from(camera.target);
+                assert!((back - glam::Vec3::from(point)).length() < 1.0e-5);
+                // Projection agrees with the formula's view coordinates.
+                let expected_pixel = camera.project_view_point(expected.to_array(), width, height);
+                let pixel = camera.project_point(point, width, height);
+                assert!((pixel[0] - expected_pixel[0]).abs() < 1.0e-2);
+                assert!((pixel[1] - expected_pixel[1]).abs() < 1.0e-2);
+            }
+        }
     }
 
     #[test]

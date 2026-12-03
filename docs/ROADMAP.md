@@ -107,7 +107,9 @@ The base everything else sits on. All in the core crate, testable without a GPU.
   when something changed.
   Done 1 Dec 2026: `SceneGraph<T>` (nodes are `ObjectId`s; reparenting cannot make a cycle; `update()`
   recomputes only changed subtrees and reports how many). The viewers do not use it yet.
-- [ ] Quaternion rotation (keep the Euler API as a compatibility layer) and a matrix type.
+- [x] Quaternion rotation (keep the Euler API as a compatibility layer) and a matrix type.
+  Done 3 Dec 2026: the camera, `Transform` and both WGPU shaders rotate with quaternions
+  (`Camera::rotation`, `view_matrix`); the Euler fields remain the public interface.
 - [x] Bounding boxes and spheres per object and for the whole scene.
   Bounding volumes done 1 Dec 2026 (`Aabb`, `BoundingSphere`, `Mesh::bounds`, per-node, subtree and
   scene bounds on `SceneGraph`).

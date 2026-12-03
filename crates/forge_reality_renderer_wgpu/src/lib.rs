@@ -24,10 +24,16 @@ pub const INSPECTOR_PANEL_MARGIN: u32 = 12;
 
 const SHADER: &str = r#"
 struct Camera {
-    yaw_pitch: vec4<f32>,
-    roll_zoom_distance: vec4<f32>,
+    rotation: vec4<f32>,
+    zoom_distance: vec4<f32>,
     viewport: vec4<f32>,
 };
+
+// World to view space by a unit quaternion (xyz, w).
+fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
 
 @group(0) @binding(0)
 var<uniform> camera: Camera;
@@ -51,22 +57,13 @@ struct VertexOutput {
 @vertex
 fn vertex_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
-    let sin_yaw = camera.yaw_pitch.x;
-    let cos_yaw = camera.yaw_pitch.y;
-    let sin_pitch = camera.yaw_pitch.z;
-    let cos_pitch = camera.yaw_pitch.w;
-    let sin_roll = camera.roll_zoom_distance.x;
-    let cos_roll = camera.roll_zoom_distance.y;
-    let zoom = camera.roll_zoom_distance.z;
-    let camera_distance = camera.roll_zoom_distance.w;
+    let zoom = camera.zoom_distance.x;
+    let camera_distance = camera.zoom_distance.y;
 
-    let yaw_x = input.position.x * cos_yaw + input.position.z * sin_yaw;
-    let yaw_z = -input.position.x * sin_yaw + input.position.z * cos_yaw;
-    let pitch_y = input.position.y * cos_pitch - yaw_z * sin_pitch;
-    let pitch_z = input.position.y * sin_pitch + yaw_z * cos_pitch;
-    let view_x = yaw_x * cos_roll - pitch_y * sin_roll;
-    let view_y = yaw_x * sin_roll + pitch_y * cos_roll;
-    let view_distance = camera_distance - pitch_z;
+    let view = rotate(camera.rotation, input.position);
+    let view_x = view.x;
+    let view_y = view.y;
+    let view_distance = camera_distance - view.z;
     let far = 100.0;
     let near = 0.1;
     let depth_scale = far / (far - near);
@@ -98,10 +95,16 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
 const OUTLINE_SHADER: &str = r#"
 struct Camera {
-    yaw_pitch: vec4<f32>,
-    roll_zoom_distance: vec4<f32>,
+    rotation: vec4<f32>,
+    zoom_distance: vec4<f32>,
     viewport: vec4<f32>,
 };
+
+// World to view space by a unit quaternion (xyz, w).
+fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
 
 @group(0) @binding(0)
 var<uniform> camera: Camera;
@@ -123,17 +126,14 @@ struct VertexOutput {
 @vertex
 fn vertex_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
-    let yaw_x = input.position.x * camera.yaw_pitch.y + input.position.z * camera.yaw_pitch.x;
-    let yaw_z = -input.position.x * camera.yaw_pitch.x + input.position.z * camera.yaw_pitch.y;
-    let pitch_y = input.position.y * camera.yaw_pitch.w - yaw_z * camera.yaw_pitch.z;
-    let pitch_z = input.position.y * camera.yaw_pitch.z + yaw_z * camera.yaw_pitch.w;
-    let view_x = yaw_x * camera.roll_zoom_distance.y - pitch_y * camera.roll_zoom_distance.x;
-    let view_y = yaw_x * camera.roll_zoom_distance.x + pitch_y * camera.roll_zoom_distance.y;
-    let distance = camera.roll_zoom_distance.w - pitch_z;
+    let view = rotate(camera.rotation, input.position);
+    let view_x = view.x;
+    let view_y = view.y;
+    let distance = camera.zoom_distance.y - view.z;
     let far = 100.0;
     let near = 0.1;
-    let clip_scale = camera.viewport.z * camera.roll_zoom_distance.z * 2.0
-        / camera.viewport.x * camera.roll_zoom_distance.w;
+    let clip_scale = camera.viewport.z * camera.zoom_distance.x * 2.0
+        / camera.viewport.x * camera.zoom_distance.y;
     output.position = vec4<f32>(
         view_x * clip_scale,
         view_y * clip_scale * camera.viewport.x / camera.viewport.y,
@@ -209,8 +209,10 @@ struct InspectorVertex {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
-    yaw_pitch: [f32; 4],
-    roll_zoom_distance: [f32; 4],
+    /// World-to-view rotation quaternion (x, y, z, w).
+    rotation: [f32; 4],
+    /// Zoom, camera distance, unused, unused.
+    zoom_distance: [f32; 4],
     viewport: [f32; 4],
 }
 
@@ -1570,12 +1572,9 @@ fn camera_uniform(
     height: u32,
     selected_object: Option<usize>,
 ) -> CameraUniform {
-    let (sin_yaw, cos_yaw) = camera.yaw.sin_cos();
-    let (sin_pitch, cos_pitch) = camera.pitch.sin_cos();
-    let (sin_roll, cos_roll) = camera.roll.sin_cos();
     CameraUniform {
-        yaw_pitch: [sin_yaw, cos_yaw, sin_pitch, cos_pitch],
-        roll_zoom_distance: [sin_roll, cos_roll, camera.zoom, CAMERA_DISTANCE],
+        rotation: camera.rotation().to_array(),
+        zoom_distance: [camera.zoom, CAMERA_DISTANCE, 0.0, 0.0],
         viewport: [
             width as f32,
             height as f32,
@@ -1587,16 +1586,16 @@ fn camera_uniform(
 
 #[cfg(test)]
 fn shader_project_point(point: [f32; 3], uniform: CameraUniform) -> [f32; 3] {
-    let [sin_yaw, cos_yaw, sin_pitch, cos_pitch] = uniform.yaw_pitch;
-    let [sin_roll, cos_roll, zoom, camera_distance] = uniform.roll_zoom_distance;
+    let [zoom, camera_distance, ..] = uniform.zoom_distance;
     let [width, height, base_scale, _] = uniform.viewport;
-    let yaw_x = point[0] * cos_yaw + point[2] * sin_yaw;
-    let yaw_z = -point[0] * sin_yaw + point[2] * cos_yaw;
-    let pitch_y = point[1] * cos_pitch - yaw_z * sin_pitch;
-    let pitch_z = point[1] * sin_pitch + yaw_z * cos_pitch;
-    let view_x = yaw_x * cos_roll - pitch_y * sin_roll;
-    let view_y = yaw_x * sin_roll + pitch_y * cos_roll;
-    let view_distance = camera_distance - pitch_z;
+    // The shader's `rotate`, written out the same way.
+    let [qx, qy, qz, qw] = uniform.rotation;
+    let q = forge_reality_engine::glam::Vec3::new(qx, qy, qz);
+    let v = forge_reality_engine::glam::Vec3::from(point);
+    let t = 2.0 * q.cross(v);
+    let view = v + qw * t + q.cross(t);
+    let (view_x, view_y) = (view.x, view.y);
+    let view_distance = camera_distance - view.z;
     let clip_scale = base_scale * zoom * 2.0 / width * camera_distance;
     [
         view_x * clip_scale / view_distance,
@@ -1782,7 +1781,7 @@ mod tests {
         let uniform = camera_uniform(&Camera::default(), 640, 480, None);
 
         assert_eq!(uniform.viewport, [640.0, 480.0, 163.2, -1.0]);
-        assert!((uniform.roll_zoom_distance[2] - 1.0).abs() < f32::EPSILON);
+        assert!((uniform.zoom_distance[0] - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]

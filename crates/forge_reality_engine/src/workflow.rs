@@ -17,9 +17,8 @@ use serde_json::{Map, Value};
 
 use crate::glam::Vec3;
 use crate::schema::footprint_exit;
-use crate::{
-    Aabb, Camera, Cull, Mesh, ObjectId, Ray, SceneGraph, ScreenIndex, Transform, box_screen_bounds,
-};
+use crate::screen_index::bounds_with;
+use crate::{Aabb, Camera, Cull, Mesh, ObjectId, Ray, SceneGraph, ScreenIndex, Transform};
 
 const NODE_WIDTH: f32 = 180.0;
 const NODE_HEIGHT: f32 = 100.0;
@@ -812,6 +811,7 @@ impl WorkflowScene {
     /// Builds a screen-space index for `pick_with_index`. Build it once per
     /// frame, then use it for many picks (for example label occlusion).
     pub fn screen_index(&self, camera: &Camera, width: f32, height: f32) -> ScreenIndex {
+        let rotation = camera.view_rotation();
         ScreenIndex::build(
             self.placements
                 .iter()
@@ -822,7 +822,7 @@ impl WorkflowScene {
                 .map(|(index, placement)| {
                     (
                         index,
-                        box_screen_bounds(camera, &placement.transform, width, height),
+                        bounds_with(&rotation, camera, &placement.transform, width, height),
                     )
                 }),
             width,

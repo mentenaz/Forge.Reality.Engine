@@ -14,11 +14,25 @@ pub fn box_screen_bounds(
     width: f32,
     height: f32,
 ) -> [f32; 4] {
+    bounds_with(&camera.view_rotation(), camera, transform, width, height)
+}
+
+/// [`box_screen_bounds`] with the camera's rotation already built, for loops
+/// over many boxes.
+pub(crate) fn bounds_with(
+    rotation: &crate::glam::Mat3,
+    camera: &Camera,
+    transform: &Transform,
+    width: f32,
+    height: f32,
+) -> [f32; 4] {
+    let place = transform.placer();
     let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
     for corner in 0..8_u8 {
         let sign = |bit: u8| if corner & bit == 0 { -1.0 } else { 1.0 };
-        let world = transform.transform_point([sign(1), sign(2), sign(4)]);
-        let [x, y] = camera.project_point(world, width, height);
+        let world = place(crate::glam::Vec3::new(sign(1), sign(2), sign(4)));
+        let view = camera.view_with(rotation, world);
+        let [x, y] = camera.project_view_point(view.to_array(), width, height);
         min = [min[0].min(x), min[1].min(y)];
         max = [max[0].max(x), max[1].max(y)];
     }

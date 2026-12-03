@@ -30,14 +30,37 @@ pub fn quat_to_euler(rotation: Quat) -> [f32; 3] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use glam::Vec3;
 
-    /// The engine's own Euler rotation, applied to a point.
+    /// The Euler rotation written out with sines and cosines: yaw about Y,
+    /// then pitch about X, then roll about Z. The engine itself now rotates
+    /// with quaternions, so this is the independent reference for them.
+    pub(crate) fn euler_formula([x, y, z]: [f32; 3], [pitch, yaw, roll]: [f32; 3]) -> Vec3 {
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = pitch.sin_cos();
+        let (sin_roll, cos_roll) = roll.sin_cos();
+        let yawed_x = x * cos_yaw + z * sin_yaw;
+        let yawed_z = -x * sin_yaw + z * cos_yaw;
+        let pitched_y = y * cos_pitch - yawed_z * sin_pitch;
+        let pitched_z = y * sin_pitch + yawed_z * cos_pitch;
+        Vec3::new(
+            yawed_x * cos_roll - pitched_y * sin_roll,
+            yawed_x * sin_roll + pitched_y * cos_roll,
+            pitched_z,
+        )
+    }
+
+    /// The reference, plus a check that `Transform` agrees with it.
     fn engine_rotate(point: [f32; 3], rotation: [f32; 3]) -> Vec3 {
+        let expected = euler_formula(point, rotation);
         let rotated = crate::Transform::new([0.0; 3], rotation, [1.0; 3]).transform_point(point);
-        Vec3::from(rotated)
+        assert!(
+            (Vec3::from(rotated) - expected).length() < 1.0e-5,
+            "Transform disagrees with the formula for {rotation:?}"
+        );
+        expected
     }
 
     /// Angles that include zero, negatives, and values past a right angle.

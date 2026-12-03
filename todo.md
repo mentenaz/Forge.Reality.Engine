@@ -81,9 +81,9 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] Scene graph with parent and child transforms; propagate only on change. (1 Dec 2026)
   `SceneGraph<T>`: nodes named by `ObjectId`, local transforms, cached world matrices, `update()` that
   recomputes only what changed. Not used by the viewers yet; they move over in a later M1 step.
-- [ ] Quaternions and a matrix type (keep the Euler API as a compatibility layer).
-  In progress: `Transform::to_matrix`, `rotation_quat` and `from_matrix` exist and are proven equal to the
-  Euler maths; the camera and renderer still use Euler. (1 Dec 2026)
+- [x] Quaternions and a matrix type (keep the Euler API as a compatibility layer). (3 Dec 2026)
+  `Camera::rotation` and `view_matrix`; the camera, `Transform` and both WGPU shaders rotate with
+  quaternions. `yaw`, `pitch`, `roll` and the `Transform` Euler angles stay as the public interface.
 - [x] Bounding boxes and spheres; ray casting; picking moved onto it. (2 Dec 2026)
   Schema, workflow and stress-scene picking are on rays; the old screen-space triangle picker is gone.
   `ScreenIndex` remains only as a quick first filter for label picking, and connection picking

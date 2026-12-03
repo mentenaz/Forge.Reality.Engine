@@ -87,9 +87,14 @@ has been published to crates.io: `forge-reality-engine-demo` and
   where workflow nodes are. Moving a node moves everything it holds, and placements, picking,
   connections and the minimap follow. In the workflow viewer, Shift+arrows move the selected node and
   Shift+Backspace restores the layout. View only: no file is written, and containers do not resize.
+- `Camera::rotation` and `Camera::view_matrix` (roadmap M1).
 
 ### Changed
 
+- The camera, `Transform::transform_point` and both WGPU shaders rotate with quaternions instead of
+  Euler sines and cosines; `yaw`, `pitch`, `roll` and `Transform::rotation` are unchanged as the public
+  interface. Offscreen renders on a GTX 680 matched the old ones apart from single edge pixels, and
+  results may differ from before in floating-point rounding.
 - GPUI is pinned to Forge Super `63894e4` (was `0527843`).
 - Camera zoom range widened to 0.005 to 200 so very large scenes can be framed
   and entered.
@@ -102,6 +107,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Fixed
 
+- The WGPU renderer's selection highlight was speckled: the object number was interpolated and then
+  compared exactly. It is now passed flat, so the gold tint and outline are solid.
 - `WorkflowScene::pick` chose a container instead of the child sitting on it. It compared the depth at
   each face's centre; on Order Processing with its saved layout that was wrong for 25.6% of the picked
   pixels in the isometric view (the viewer's default), and for 43.8% with the automatic layout, where it
