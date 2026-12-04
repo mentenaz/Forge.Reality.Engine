@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Text drawn over a frame: names at screen positions and a side panel.
+
+use crate::inspector::{FONT_ATLAS_HEIGHT, FONT_ATLAS_WIDTH, InspectorVertex, push_inspector_quad};
+
+/// Width and height of one character at scale 1, in pixels.
+pub const CHARACTER_SIZE: f32 = 8.0;
+/// Panel width and the space around it at scale 1, in pixels.
+pub const PANEL_WIDTH: f32 = 400.0;
+pub const PANEL_MARGIN: f32 = 12.0;
+const PANEL_PADDING: f32 = 12.0;
+const LINE_HEIGHT: f32 = 14.0;
+
+/// A piece of text with its top-left corner at `position`, in pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLabel {
+    pub text: String,
+    pub position: [f32; 2],
+}
+
+/// What to draw over a frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Overlay<'a> {
+    pub labels: &'a [TextLabel],
+    /// Lines of the panel on the right; the first is its title. No panel when
+    /// empty.
+    pub panel: &'a [String],
+    /// Whole-number enlargement of the 8 pixel font, for dense displays.
+    pub scale: u32,
+}
+
+impl Overlay<'_> {
+    fn factor(&self) -> f32 {
+        self.scale.clamp(1, 4) as f32
+    }
+
+    /// Where the panel is on a window of this size, as left, top, right,
+    /// bottom; `None` when there is no panel or no room for it.
+    pub fn panel_bounds(&self, width: u32, height: u32) -> Option<[f32; 4]> {
+        let factor = self.factor();
+        let (width, height) = (width as f32, height as f32);
+        let margin = PANEL_MARGIN * factor;
+        let wide = (PANEL_WIDTH * factor).min(width * 0.5);
+        if self.panel.is_empty() || wide < 120.0 || height < 80.0 {
+            return None;
+        }
+        let tall = (2.0 * PANEL_PADDING + self.panel.len() as f32 * LINE_HEIGHT) * factor;
+        Some([
+            width - margin - wide,
+            margin,
+            width - margin,
+            margin + tall.min(height - 2.0 * margin),
+        ])
+    }
+}
+
+fn push_text(
+    vertices: &mut Vec<InspectorVertex>,
+    text: &str,
+    [mut x, y]: [f32; 2],
+    size: f32,
+    color: [f32; 4],
+    [width, height]: [u32; 2],
+) {
+    for character in text.chars() {
+        let code = if character.is_ascii() {
+            character as u32
+        } else {
+            u32::from(b'?')
+        };
+        if character != ' ' {
+            let left = (code % 16 * 8) as f32 / FONT_ATLAS_WIDTH as f32;
+            let top = (code / 16 * 8) as f32 / FONT_ATLAS_HEIGHT as f32;
+            let right = left + 8.0 / FONT_ATLAS_WIDTH as f32;
+            let bottom = top + 8.0 / FONT_ATLAS_HEIGHT as f32;
+            push_inspector_quad(
+                vertices,
+                [x, y, x + size, y + size],
+                [[left, top], [right, top], [right, bottom], [left, bottom]],
+                color,
+                width,
+                height,
+            );
+        }
+        x += size;
+    }
+}
+
+pub(crate) fn overlay_vertices(
+    overlay: &Overlay<'_>,
+    width: u32,
+    height: u32,
+) -> Vec<InspectorVertex> {
+    let mut vertices = Vec::new();
+    if width == 0 || height == 0 {
+        return vertices;
+    }
+    let factor = overlay.factor();
+    let size = CHARACTER_SIZE * factor;
+    let panel = overlay.panel_bounds(width, height);
+    for label in overlay.labels {
+        let [x, y] = label.position;
+        let end = x + label.text.chars().count() as f32 * size;
+        if !(x.is_finite() && y.is_finite()) {
+            continue;
+        }
+        // Names would show through the panel.
+        if panel.is_some_and(|[left, top, right, bottom]| {
+            end > left && x < right && y + size > top && y < bottom
+        }) {
+            continue;
+        }
+        // A dark offset copy keeps names readable on light faces and lines.
+        let shadow = [x + factor, y + factor];
+        push_text(
+            &mut vertices,
+            &label.text,
+            shadow,
+            size,
+            [0.0, 0.0, 0.0, 0.85],
+            [width, height],
+        );
+        push_text(
+            &mut vertices,
+            &label.text,
+            [x, y],
+            size,
+            [0.95, 0.97, 1.0, 1.0],
+            [width, height],
+        );
+    }
+    if let Some([left, top, right, bottom]) = panel {
+        // Texel 0 of the atlas is solid.
+        let solid = [
+            0.5 / FONT_ATLAS_WIDTH as f32,
+            0.5 / FONT_ATLAS_HEIGHT as f32,
+        ];
+        for (area, color) in [
+            ([left, top, right, bottom], [0.035, 0.055, 0.09, 0.94]),
+            (
+                [left, top, left + 3.0 * factor, bottom],
+                [0.18, 0.72, 0.9, 1.0],
+            ),
+        ] {
+            push_inspector_quad(&mut vertices, area, [solid; 4], color, width, height);
+        }
+        let columns = ((right - left - 2.0 * PANEL_PADDING * factor) / size) as usize;
+        let rows = ((bottom - top - 2.0 * PANEL_PADDING * factor) / (LINE_HEIGHT * factor) + 0.01)
+            as usize;
+        for (row, line) in overlay.panel.iter().take(rows).enumerate() {
+            let shown: String = if line.chars().count() > columns {
+                line.chars()
+                    .take(columns.saturating_sub(2))
+                    .chain("..".chars())
+                    .collect()
+            } else {
+                line.clone()
+            };
+            let color = if row == 0 {
+                [0.3, 0.82, 0.98, 1.0]
+            } else {
+                [0.88, 0.91, 0.96, 1.0]
+            };
+            let position = [
+                left + PANEL_PADDING * factor,
+                top + (PANEL_PADDING + row as f32 * LINE_HEIGHT) * factor,
+            ];
+            push_text(
+                &mut vertices,
+                &shown,
+                position,
+                size,
+                color,
+                [width, height],
+            );
+        }
+    }
+    vertices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Overlay, TextLabel, overlay_vertices};
+
+    fn label(text: &str, position: [f32; 2]) -> TextLabel {
+        TextLabel {
+            text: text.to_owned(),
+            position,
+        }
+    }
+
+    #[test]
+    fn labels_make_a_quad_and_its_shadow_per_visible_character() {
+        let labels = [label("ab c", [10.0, 10.0])];
+        let overlay = Overlay {
+            labels: &labels,
+            panel: &[],
+            scale: 1,
+        };
+        assert_eq!(overlay_vertices(&overlay, 800, 600).len(), 3 * 2 * 6);
+        assert!(overlay.panel_bounds(800, 600).is_none());
+        assert!(overlay_vertices(&overlay, 0, 600).is_empty());
+    }
+
+    #[test]
+    fn the_panel_cuts_long_lines_and_hides_labels_beneath_it() {
+        let panel = vec!["TITLE".to_owned(), "x".repeat(500)];
+        let labels = [label("under", [700.0, 20.0]), label("clear", [10.0, 300.0])];
+        let overlay = Overlay {
+            labels: &labels,
+            panel: &panel,
+            scale: 1,
+        };
+        let [left, _, right, bottom] = overlay.panel_bounds(1000, 600).expect("a panel");
+        assert_eq!((left, right, bottom), (588.0, 988.0, 64.0));
+        // Panel and stripe, 5 title characters, 47 of the long line, and one
+        // label with its shadow.
+        assert_eq!(
+            overlay_vertices(&overlay, 1000, 600).len(),
+            (2 + 5 + 47 + 5 * 2) * 6
+        );
+    }
+}

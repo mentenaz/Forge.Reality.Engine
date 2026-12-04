@@ -97,6 +97,21 @@ impl SceneBuffers {
         }
     }
 
+    /// Draws every object's edges. The pipeline and camera must already be
+    /// bound.
+    pub(crate) fn draw_edges(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let (Some(edges), Some(instances)) = (&self.edges, &self.instances) else {
+            return;
+        };
+        pass.set_vertex_buffer(0, edges.slice(..));
+        pass.set_vertex_buffer(1, instances.slice(..));
+        for group in &self.layout.groups {
+            if !group.edges.is_empty() {
+                pass.draw(group.edges.clone(), group.instances.clone());
+            }
+        }
+    }
+
     /// Whether `draw_outline` would draw anything for `object`.
     pub(crate) fn has_outline(&self, object: usize) -> bool {
         self.edges.is_some()

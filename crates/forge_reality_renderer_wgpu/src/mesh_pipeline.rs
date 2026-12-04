@@ -122,8 +122,7 @@ struct VertexInput {
     @location(5) scale: vec4<f32>,
 };
 
-@vertex
-fn vertex_main(input: VertexInput) -> @builtin(position) vec4<f32> {
+fn place(input: VertexInput, toward_camera: f32) -> vec4<f32> {
     let world = rotate(input.rotation, input.position * input.scale.xyz) + input.translation_id.xyz;
     let view = rotate(camera.rotation, world - camera.focus.xyz);
     let distance = camera.zoom_distance.y - view.z;
@@ -134,9 +133,26 @@ fn vertex_main(input: VertexInput) -> @builtin(position) vec4<f32> {
     return vec4<f32>(
         view.x * clip_scale,
         view.y * clip_scale * camera.viewport.x / camera.viewport.y,
-        far / (far - near) * distance - far * near / (far - near),
+        // The depth of a point `toward_camera` times as far away.
+        far / (far - near) * distance - far * near / (far - near) / toward_camera,
         distance,
     );
+}
+
+@vertex
+fn vertex_main(input: VertexInput) -> @builtin(position) vec4<f32> {
+    return place(input, 1.0);
+}
+
+// Edges lie exactly on faces: drawn a hair nearer, they do not flicker.
+@vertex
+fn vertex_edge(input: VertexInput) -> @builtin(position) vec4<f32> {
+    return place(input, 0.9995);
+}
+
+@fragment
+fn fragment_edge() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.55, 0.72, 0.86, 1.0);
 }
 
 @fragment
@@ -253,6 +269,63 @@ pub(crate) fn create_outline_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub(crate) fn create_edge_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("forge_reality_outline_shader"),
+        source: wgpu::ShaderSource::Wgsl(OUTLINE_SHADER.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("forge_reality_edge_pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex_edge"),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<EdgeVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                }),
+                Some(instance_layout()),
+            ],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fragment_edge"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),

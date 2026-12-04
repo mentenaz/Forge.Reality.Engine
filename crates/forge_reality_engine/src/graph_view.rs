@@ -5,14 +5,14 @@
 use glam::Vec3;
 
 use crate::{
-    Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, ContainerKind, Mesh, NodeKind,
-    SchemaScene, Transform, WorkflowScene,
+    Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, ContainerKind, LaneKind, Mesh,
+    NodeKind, SchemaScene, Transform, WorkflowScene,
 };
 
 /// How close, in world units, connection curves are followed.
 const TOLERANCE: f32 = 0.01;
 
-enum Source {
+pub(crate) enum Source {
     Schema(SchemaScene),
     Workflow(WorkflowScene),
 }
@@ -30,7 +30,7 @@ pub struct Moved {
 /// numbers are table or workflow node indices; connection numbers are
 /// relation or edge indices.
 pub struct GraphView {
-    source: Source,
+    pub(crate) source: Source,
     links: Vec<(usize, usize)>,
     /// For each node, the connections that end on it.
     incident: Vec<Vec<usize>>,
@@ -41,17 +41,35 @@ pub struct GraphView {
     arrow: Arrow,
 }
 
-const TABLE: u32 = 0x1d5f8a;
-const ACTION: u32 = 0x1d5f8a;
-const CONTAINER: u32 = 0x3b2f66;
-const CONDITION: u32 = 0x7a5a14;
-const LANE: u32 = 0x24324f;
+const TABLE: u32 = 0x1f6f8b;
+
+fn node_color(kind: NodeKind, action_type: &str) -> u32 {
+    match kind {
+        NodeKind::Container(ContainerKind::Foreach) => 0x1d4568,
+        NodeKind::Container(ContainerKind::Until) => 0x3a3168,
+        NodeKind::Container(ContainerKind::If) => 0x195355,
+        NodeKind::Container(ContainerKind::Try) => 0x574124,
+        NodeKind::Lane(LaneKind::Then) => 0x256a5e,
+        NodeKind::Lane(LaneKind::Else) => 0x6a5625,
+        NodeKind::Lane(LaneKind::Try) => 0x255775,
+        NodeKind::Lane(LaneKind::Catch) => 0x754225,
+        NodeKind::Action => match action_type.to_ascii_lowercase().as_str() {
+            "http" => 0x2a95ba,
+            "script" => 0x8a68e0,
+            "transform" => 0x28a578,
+            "log" => 0x667591,
+            "notify" | "sendemail" => 0xe09a28,
+            "delay" | "waitforport" | "setenv" => 0x4c8cd0,
+            _ => 0x5276a8,
+        },
+    }
+}
 
 impl GraphView {
     pub fn from_schema(scene: SchemaScene) -> Self {
         let links = scene.links().to_vec();
-        let mesh_of = vec![0; scene.nodes().len()];
-        Self::build(Source::Schema(scene), links, &[TABLE], mesh_of)
+        let colors = vec![TABLE; scene.nodes().len()];
+        Self::build(Source::Schema(scene), links, &colors)
     }
 
     pub fn from_workflow(scene: WorkflowScene) -> Self {
@@ -61,31 +79,33 @@ impl GraphView {
             .iter()
             .map(|edge| (edge.from, edge.to))
             .collect();
-        let mesh_of = scene
+        let colors: Vec<u32> = scene
             .workflow()
             .nodes
             .iter()
-            .map(|node| match node.kind {
-                NodeKind::Action => 0,
-                NodeKind::Container(ContainerKind::If | ContainerKind::Try) => 2,
-                NodeKind::Container(_) => 1,
-                NodeKind::Lane(_) => 3,
-            })
+            .map(|node| node_color(node.kind, &node.action_type))
             .collect();
-        Self::build(
-            Source::Workflow(scene),
-            links,
-            &[ACTION, CONTAINER, CONDITION, LANE],
-            mesh_of,
-        )
+        Self::build(Source::Workflow(scene), links, &colors)
     }
 
-    fn build(
-        source: Source,
-        links: Vec<(usize, usize)>,
-        colors: &[u32],
-        mesh_of: Vec<usize>,
-    ) -> Self {
+    /// `colors` has one entry per node.
+    fn build(source: Source, links: Vec<(usize, usize)>, colors: &[u32]) -> Self {
+        let cube = Mesh::cube();
+        let mut palette: Vec<u32> = Vec::new();
+        let mut meshes = Vec::new();
+        let mesh_of: Vec<usize> = colors
+            .iter()
+            .map(|&color| {
+                palette
+                    .iter()
+                    .position(|&known| known == color)
+                    .unwrap_or_else(|| {
+                        palette.push(color);
+                        meshes.push(cube.recolored(color));
+                        palette.len() - 1
+                    })
+            })
+            .collect();
         let mut incident = vec![Vec::new(); mesh_of.len()];
         for (link, &(from, to)) in links.iter().enumerate() {
             for node in [Some(from), (to != from).then_some(to)]
@@ -97,8 +117,6 @@ impl GraphView {
                 }
             }
         }
-        let cube = Mesh::cube();
-        let meshes = colors.iter().map(|&color| cube.recolored(color)).collect();
         let mut view = Self {
             source,
             links,

@@ -21,6 +21,8 @@ forge_reality_engine.workspace = true
 wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false, features = ["std", "dx12", "metal", "vulkan", "gles", "wgsl"] }
 
 [dev-dependencies]
+# Only to check the shaders in tests, which have no GPU; keep on wgpu's rev.
+naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }
 pollster = "0.4"
 winit = "0.30.8"
 

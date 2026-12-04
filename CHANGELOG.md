@@ -16,6 +16,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- Detail in the graph viewer: names on boxes, an inspector panel (columns or inputs, and connections),
+  connections colored by outcome, colors by kind of node, double click or `F` to fly to the selection.
+  In the engine `GraphView` gained `labels`, `describe_node`, `describe_link`, `link_color`,
+  `focus_zoom` and `is_container`; in the renderer, text overlays (`Overlay`, `TextLabel`),
+  `set_connection_width`, `set_connection_fade` and `set_edges_visible`. Connections are now drawn as
+  rectangles of a chosen width instead of GPU lines. Shaders are validated in tests (`naga`).
 - `GraphView` (roadmap M2): a schema or workflow as boxes and connections, with moves that report what
   changed; `ConnectionBatch::replace` and `ConnectionBatch::pick`, `SchemaScene::move_table`,
   `Mesh::recolored`, and `GpuMeshRenderer::update_connections` to send only changed connections. The new
@@ -135,6 +141,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Fixed
 
+- WGPU window colors were washed out: the first surface format offered was an sRGB one, which converted
+  colors a second time. A format without that conversion is now preferred.
 - The WGPU renderer ignored the camera's target, so panning and focusing had no effect there.
 - The WGPU renderer's selection highlight was speckled: the object number was interpolated and then
   compared exactly. It is now passed flat, so the gold tint and outline are solid.

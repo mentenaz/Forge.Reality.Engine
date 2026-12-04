@@ -4,6 +4,7 @@ mod connections;
 mod geometry;
 mod inspector;
 mod mesh_pipeline;
+mod overlay;
 mod scene_buffers;
 mod timing;
 
@@ -14,13 +15,17 @@ use forge_reality_engine::{Camera, ConnectionBatch, Mesh, Transform};
 use wgpu::util::DeviceExt as _;
 
 use crate::camera::{
-    camera_uniform, create_camera_bind_group_layout, create_camera_pipeline_layout,
+    CameraUniform, camera_uniform, create_camera_bind_group_layout, create_camera_pipeline_layout,
     create_camera_resources,
 };
 use crate::connections::ConnectionLayer;
 pub use crate::inspector::{INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH};
-use crate::inspector::{InspectorResources, create_inspector_resources, make_inspector_vertices};
-use crate::mesh_pipeline::{create_outline_pipeline, create_pipeline};
+use crate::inspector::{
+    InspectorResources, InspectorVertex, create_inspector_resources, make_inspector_vertices,
+};
+use crate::mesh_pipeline::{create_edge_pipeline, create_outline_pipeline, create_pipeline};
+use crate::overlay::overlay_vertices;
+pub use crate::overlay::{CHARACTER_SIZE, Overlay, PANEL_MARGIN, PANEL_WIDTH, TextLabel};
 use crate::scene_buffers::SceneBuffers;
 use crate::timing::{
     TIMESTAMP_QUERY_COUNT, TimestampQueries, create_timestamp_queries, read_gpu_duration,
@@ -43,6 +48,17 @@ struct DepthTarget {
     height: u32,
 }
 
+/// The window format to draw in. Colors are written as they are meant to
+/// appear, so a format that converts them to sRGB again (which washes them
+/// out) is only used when there is nothing else.
+fn window_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    formats
+        .iter()
+        .find(|&&format| format.remove_srgb_suffix() == format)
+        .or_else(|| formats.first())
+        .copied()
+}
+
 pub struct RenderMeasurement {
     pub pixels: Vec<u8>,
     pub cpu_render_submit: std::time::Duration,
@@ -61,6 +77,15 @@ pub struct GpuMeshRenderer {
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
+    edge_pipeline: wgpu::RenderPipeline,
+    /// Whether every object's edges are drawn, not just the selected one's.
+    edges_visible: bool,
+    /// Connection width in pixels.
+    line_width: f32,
+    /// See `set_connection_fade`.
+    fade: (f32, Option<u32>),
+    /// Text to draw over the frame being rendered.
+    pending_overlay: Vec<InspectorVertex>,
     connections: ConnectionLayer,
     inspector: InspectorResources,
     adapter_name: String,
@@ -132,10 +157,7 @@ impl GpuMeshRenderer {
             .context("No GPU adapter can present to this window")?;
         let adapter_name = adapter.get_info().name;
         let capabilities = surface.get_capabilities(&adapter);
-        let surface_format = capabilities
-            .formats
-            .first()
-            .copied()
+        let surface_format = window_format(&capabilities.formats)
             .context("The window surface has no supported color formats")?;
         let timestamp_queries_supported =
             adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
@@ -178,6 +200,7 @@ impl GpuMeshRenderer {
         let pipeline = create_pipeline(&device, surface_format, &camera_pipeline_layout);
         let outline_pipeline =
             create_outline_pipeline(&device, surface_format, &camera_pipeline_layout);
+        let edge_pipeline = create_edge_pipeline(&device, surface_format, &camera_pipeline_layout);
         let connections = ConnectionLayer::new(&device, surface_format, &camera_pipeline_layout);
         let inspector = create_inspector_resources(&device, &queue, surface_format)?;
         let (camera_buffer, camera_bind_group) =
@@ -189,6 +212,11 @@ impl GpuMeshRenderer {
             queue,
             pipeline,
             outline_pipeline,
+            edge_pipeline,
+            edges_visible: false,
+            line_width: 1.0,
+            fade: (1.0, None),
+            pending_overlay: Vec::new(),
             connections,
             inspector,
             adapter_name,
@@ -266,9 +294,52 @@ impl GpuMeshRenderer {
         Ok(())
     }
 
+    /// Outlines every object of following frames, which keeps neighbouring
+    /// faces of one color apart. Off by default.
+    pub fn set_edges_visible(&mut self, visible: bool) {
+        self.edges_visible = visible;
+    }
+
+    /// How many pixels wide connections are drawn, from 1 (the default) to
+    /// 16. Other values are brought into that range.
+    pub fn set_connection_width(&mut self, pixels: f32) {
+        self.line_width = if pixels.is_finite() {
+            pixels.clamp(1.0, 16.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// Draws connections at `strength` (1, the default, is full; 0 vanishes
+    /// into the background), except those of the color `kept` (0xRRGGBB),
+    /// which stay full and are drawn over everything else. This lets a few stand out of a dense graph without
+    /// uploading anything.
+    pub fn set_connection_fade(&mut self, strength: f32, kept: Option<u32>) {
+        let strength = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.fade = (strength, kept);
+    }
+
+    /// The camera uniform with this renderer's drawing settings.
+    fn uniform(&self, camera: &Camera, width: u32, height: u32) -> CameraUniform {
+        let mut uniform = camera_uniform(camera, width, height, self.selected_object);
+        uniform.focus[3] = self.line_width;
+        let (strength, kept) = self.fade;
+        uniform.style = [
+            strength,
+            kept.map_or(-1.0, |color| (color & 0x00ff_ffff) as f32),
+            0.0,
+            0.0,
+        ];
+        uniform
+    }
+
     /// Replaces the connections drawn with every following frame, window or
-    /// offscreen; an empty batch removes them. They are one pixel wide, hidden
-    /// by nearer objects, and drawn in a single call. A connection selection
+    /// offscreen; an empty batch removes them. They are hidden by nearer
+    /// objects and drawn in a single call. A connection selection
     /// beyond the new batch is dropped.
     pub fn set_connections(&mut self, batch: &ConnectionBatch) -> anyhow::Result<()> {
         self.connections.set(&self.device, batch)
@@ -331,6 +402,21 @@ impl GpuMeshRenderer {
             ui_scale,
         )
         .map(|_| ())
+    }
+
+    /// Draws the uploaded scene to a window with names and a panel over it.
+    pub fn render_surface_texture_with_overlay(
+        &mut self,
+        surface_texture: wgpu::SurfaceTexture,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        overlay: &Overlay<'_>,
+    ) -> anyhow::Result<()> {
+        self.pending_overlay = overlay_vertices(overlay, width, height);
+        let result = self.render_surface_texture(surface_texture, camera, width, height);
+        self.pending_overlay.clear();
+        result
     }
 
     pub fn render_surface_texture_measured(
@@ -413,7 +499,7 @@ impl GpuMeshRenderer {
             .depth_target
             .as_ref()
             .context("Depth target was not initialized")?;
-        let uniform = camera_uniform(camera, width, height, self.selected_object);
+        let uniform = self.uniform(camera, width, height);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let color_view = surface_texture
@@ -431,6 +517,7 @@ impl GpuMeshRenderer {
             &depth_target.view,
             self.timestamp_queries.as_ref().filter(|_| measure_gpu),
         );
+        self.encode_overlay(&mut encoder, &color_view);
         if let Some(inspector_lines) = inspector_lines {
             let vertices = make_inspector_vertices(inspector_lines, width, height, ui_scale);
             if !vertices.is_empty() {
@@ -559,6 +646,21 @@ impl GpuMeshRenderer {
             .pixels)
     }
 
+    /// [`GpuMeshRenderer::render_scene_rgba`] with names and a panel drawn
+    /// over it.
+    pub fn render_scene_rgba_with_overlay(
+        &mut self,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        overlay: &Overlay<'_>,
+    ) -> anyhow::Result<Vec<u8>> {
+        self.pending_overlay = overlay_vertices(overlay, width, height);
+        let result = self.render_scene_rgba(camera, width, height);
+        self.pending_overlay.clear();
+        result
+    }
+
     /// [`GpuMeshRenderer::render_scene_rgba`] with timings.
     pub fn render_scene_rgba_measured(
         &self,
@@ -627,6 +729,10 @@ impl GpuMeshRenderer {
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             if let Some(scene) = scene {
                 scene.draw_faces(&mut pass);
+                if self.edges_visible {
+                    pass.set_pipeline(&self.edge_pipeline);
+                    scene.draw_edges(&mut pass);
+                }
             }
             self.connections.draw(&mut pass);
         }
@@ -646,6 +752,40 @@ impl GpuMeshRenderer {
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             scene.draw_outline(&mut pass, selected);
         }
+    }
+
+    /// The pending overlay text, over everything else.
+    fn encode_overlay(&self, encoder: &mut wgpu::CommandEncoder, color: &wgpu::TextureView) {
+        if self.pending_overlay.is_empty() {
+            return;
+        }
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("forge_reality_overlay_vertices"),
+                contents: bytemuck::cast_slice(&self.pending_overlay),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("forge_reality_overlay_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.inspector.pipeline);
+        pass.set_bind_group(0, &self.inspector.bind_group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        pass.draw(0..self.pending_overlay.len() as u32, 0..1);
     }
 
     fn uploaded_scene(&self) -> anyhow::Result<&SceneBuffers> {
@@ -746,7 +886,7 @@ impl GpuMeshRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("forge_reality_encoder"),
             });
-        let uniform = camera_uniform(camera, width, height, self.selected_object);
+        let uniform = self.uniform(camera, width, height);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let timestamp_queries = measure_gpu
@@ -759,6 +899,7 @@ impl GpuMeshRenderer {
             &depth_view,
             timestamp_queries,
         );
+        self.encode_overlay(&mut encoder, &color_view);
 
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -866,6 +1007,36 @@ mod tests {
     use crate::camera::{camera_uniform, shader_project_point};
     use crate::inspector::make_inspector_vertices;
     use forge_reality_engine::{Camera, Projection};
+
+    /// CI has no GPU, so the shaders are parsed and validated here: a mistake
+    /// would otherwise only show when a window opens.
+    #[test]
+    fn every_shader_is_valid_wgsl() {
+        for (name, source) in [
+            ("faces", crate::mesh_pipeline::SHADER),
+            ("outline", crate::mesh_pipeline::OUTLINE_SHADER),
+            ("connections", crate::connections::SHADER),
+            ("text", crate::inspector::INSPECTOR_SHADER),
+        ] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        }
+    }
+
+    #[test]
+    fn windows_prefer_a_format_that_leaves_colors_alone() {
+        use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb};
+        let choose = crate::window_format;
+        assert_eq!(choose(&[Bgra8UnormSrgb, Bgra8Unorm]), Some(Bgra8Unorm));
+        assert_eq!(choose(&[Bgra8UnormSrgb]), Some(Bgra8UnormSrgb));
+        assert_eq!(choose(&[]), None);
+    }
 
     #[test]
     fn camera_uniform_matches_projected_viewport_scale() {

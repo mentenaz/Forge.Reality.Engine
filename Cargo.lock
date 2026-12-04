@@ -1489,6 +1489,7 @@ dependencies = [
  "bytemuck",
  "font8x8",
  "forge-reality-engine",
+ "naga",
  "pollster",
  "wgpu",
  "winit",

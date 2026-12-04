@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Drawing a [`ConnectionBatch`]: every connection in one line-list draw,
-//! depth tested against the scene, with the selected one drawn again in the
+//! Drawing a [`ConnectionBatch`]: every segment of every connection in one
+//! instanced draw, depth tested against the scene, with the selected one drawn again in the
 //! highlight color on top of everything.
 
 use std::ops::Range;
@@ -13,13 +13,15 @@ use wgpu::util::DeviceExt as _;
 use crate::DEPTH_FORMAT;
 
 /// The camera mapping matches the mesh shader in `lib.rs`.
-const SHADER: &str = r#"
+pub(crate) const SHADER: &str = r#"
 struct Camera {
     rotation: vec4<f32>,
     zoom_distance: vec4<f32>,
     viewport: vec4<f32>,
-    // The point the camera looks at.
+    // The point the camera looks at, then the line width.
     focus: vec4<f32>,
+    // Strength, and the color always drawn in full.
+    style: vec4<f32>,
 };
 
 // World to view space by a unit quaternion (xyz, w).
@@ -31,9 +33,12 @@ fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 @group(0) @binding(0)
 var<uniform> camera: Camera;
 
-struct VertexInput {
-    @location(0) position: vec3<f32>,
-    @location(1) color: u32,
+// One segment: both ends.
+struct Segment {
+    @location(0) start: vec3<f32>,
+    @location(1) start_color: u32,
+    @location(2) finish: vec3<f32>,
+    @location(3) finish_color: u32,
 };
 
 struct VertexOutput {
@@ -41,27 +46,80 @@ struct VertexOutput {
     @location(0) color: vec3<f32>,
 };
 
-@vertex
-fn vertex_main(input: VertexInput) -> VertexOutput {
-    var output: VertexOutput;
-    let view = rotate(camera.rotation, input.position - camera.focus.xyz);
+fn view_of(point: vec3<f32>) -> vec3<f32> {
+    return rotate(camera.rotation, point - camera.focus.xyz);
+}
+
+fn clip_of(view: vec3<f32>) -> vec4<f32> {
     let distance = camera.zoom_distance.y - view.z;
     let near = camera.zoom_distance.z;
     let far = camera.zoom_distance.w;
     let clip_scale = camera.viewport.z * camera.zoom_distance.x * 2.0
         / camera.viewport.x * camera.zoom_distance.y;
-    output.position = vec4<f32>(
+    return vec4<f32>(
         view.x * clip_scale,
         view.y * clip_scale * camera.viewport.x / camera.viewport.y,
         far / (far - near) * distance - far * near / (far - near),
         distance,
     );
+}
+
+// Each segment is a rectangle on screen, `camera.focus.w` pixels wide.
+@vertex
+fn vertex_main(segment: Segment, @builtin(vertex_index) corner: u32) -> VertexOutput {
+    var ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
+    var sides = array<f32, 6>(-1.0, -1.0, 1.0, -1.0, 1.0, 1.0);
+    var output: VertexOutput;
+    var a = view_of(segment.start);
+    var b = view_of(segment.finish);
+    // Cut at the near plane here: widening needs both ends on screen.
+    let limit = camera.zoom_distance.y - camera.zoom_distance.z * 1.001;
+    if a.z > limit && b.z > limit {
+        output.position = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+        output.color = vec3<f32>(0.0);
+        return output;
+    }
+    if a.z > limit {
+        a = mix(a, b, (a.z - limit) / (a.z - b.z));
+    }
+    if b.z > limit {
+        b = mix(b, a, (b.z - limit) / (b.z - a.z));
+    }
+    let first = clip_of(a);
+    let second = clip_of(b);
+    let half_screen = camera.viewport.xy * 0.5;
+    let across = second.xy / second.w * half_screen - first.xy / first.w * half_screen;
+    var along = vec2<f32>(1.0, 0.0);
+    if dot(across, across) > 0.000001 {
+        along = normalize(across);
+    }
+    let end = ends[corner];
+    let half_width = camera.focus.w * 0.5;
+    // Half a width past each end closes the gaps where segments meet.
+    let offset = vec2<f32>(-along.y, along.x) * sides[corner] * half_width
+        + along * (end * 2.0 - 1.0) * half_width * 0.5;
+    var position = select(first, second, end > 0.5);
+    position = vec4<f32>(
+        position.xy + offset / half_screen * position.w,
+        position.z,
+        position.w,
+    );
+    output.position = position;
     // 0xRRGGBB.
-    output.color = vec3<f32>(
-        f32((input.color >> 16u) & 255u),
-        f32((input.color >> 8u) & 255u),
-        f32(input.color & 255u),
+    let color = select(segment.start_color, segment.finish_color, end > 0.5);
+    let full = vec3<f32>(
+        f32((color >> 16u) & 255u),
+        f32((color >> 8u) & 255u),
+        f32(color & 255u),
     ) / 255.0;
+    // Faded toward the background, except the emphasized color.
+    var strength = camera.style.x;
+    if f32(color) == camera.style.y {
+        strength = 1.0;
+        // And on top: faded ones in front would break it into dashes.
+        output.position.z = 0.0;
+    }
+    output.color = mix(vec3<f32>(0.027, 0.067, 0.122), full, strength);
     return output;
 }
 
@@ -126,9 +184,15 @@ impl ConnectionLayer {
                     module: &shader,
                     entry_point: Some("vertex_main"),
                     buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<GpuLineVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
+                        // A segment is two consecutive vertices.
+                        array_stride: 2 * std::mem::size_of::<GpuLineVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3,
+                            1 => Uint32,
+                            2 => Float32x3,
+                            3 => Uint32
+                        ],
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
@@ -143,7 +207,7 @@ impl ConnectionLayer {
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::LineList,
+                    topology: wgpu::PrimitiveTopology::TriangleList,
                     strip_index_format: None,
                     front_face: wgpu::FrontFace::Ccw,
                     cull_mode: None,
@@ -268,12 +332,12 @@ impl ConnectionLayer {
         };
         pass.set_vertex_buffer(0, uploaded.buffer.slice(..));
         pass.set_pipeline(&self.lines);
-        pass.draw(0..uploaded.vertex_count, 0..1);
+        pass.draw(0..6, 0..uploaded.vertex_count / 2);
         if let Some(range) = self.selected.and_then(|index| uploaded.ranges.get(index))
             && !range.is_empty()
         {
             pass.set_pipeline(&self.highlight);
-            pass.draw(range.clone(), 0..1);
+            pass.draw(0..6, range.start / 2..range.end / 2);
         }
     }
 }

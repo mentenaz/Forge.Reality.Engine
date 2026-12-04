@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A database schema or a workflow in the WGPU renderer: boxes and arrows
-//! that can be selected and moved. Boxes carry no text.
+//! A database schema or a workflow in the WGPU renderer: named boxes and
+//! arrows that can be selected and moved, with an inspector for the selection.
 //!
 //! ```text
 //! cargo run --release -p forge-reality-renderer-wgpu --example graph_viewer -- <file> [--measure]
@@ -21,7 +21,7 @@ use forge_reality_engine::{
     Camera, CameraFlight, ConnectionBatch, GraphView, Projection, SchemaScene, WorkflowScene,
     glam::Vec3, parse_schema, parse_workflow, parse_workflow_layout,
 };
-use forge_reality_renderer_wgpu::GpuMeshRenderer;
+use forge_reality_renderer_wgpu::{CHARACTER_SIZE, GpuMeshRenderer, Overlay, TextLabel};
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
@@ -33,17 +33,27 @@ use winit::{
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 800;
-const LINK_COLOR: u32 = 0x3d8fb0;
 const MARKED_COLOR: u32 = 0xffc71f;
 /// How near, in pixels, a click must be to a connection.
 const LINK_REACH: f32 = 6.0;
 /// Pointer travel beyond which a press is a drag, not a click.
 const CLICK_SLOP: f64 = 4.0;
 const FLIGHT_SECONDS: f32 = 0.6;
-const FOCUS_ZOOM: f32 = 0.8;
+/// Connection width in pixels at a display scale of 1.
+const LINE_WIDTH: f32 = 2.0;
+const MAX_LABELS: usize = 400;
+/// How strongly other connections show while a node is selected, and how
+/// strongly all of them do in a graph with more than `DENSE` connections.
+const UNRELATED_STRENGTH: f32 = 0.25;
+const DENSE_STRENGTH: f32 = 0.5;
+const DENSE: usize = 3000;
+/// Two clicks closer together than this fly to what was clicked.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const KEY_STEP: f32 = 0.2;
 /// Where `--measure` saves a picture of the whole graph.
 const IMAGE_PATH: &str = "target/graph.ppm";
+/// And of one node, selected and focused.
+const CLOSE_IMAGE_PATH: &str = "target/graph-focus.ppm";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Selection {
@@ -87,7 +97,7 @@ impl Session {
     fn new(view: GraphView) -> anyhow::Result<Self> {
         ensure!(view.node_count() > 0, "There is nothing to show");
         let batch = view
-            .batch(|_| LINK_COLOR)
+            .batch(|link| view.link_color(link))
             .context("A connection has a non-finite position")?;
         Ok(Self {
             view,
@@ -109,6 +119,7 @@ impl Session {
             })
             .collect::<anyhow::Result<_>>()?;
         renderer.set_scene(&meshes)?;
+        renderer.set_edges_visible(true);
         renderer.set_connections(&self.batch)?;
         self.show_selection(renderer)
     }
@@ -122,7 +133,7 @@ impl Session {
             {
                 MARKED_COLOR
             }
-            _ => LINK_COLOR,
+            _ => view.link_color(link),
         }
     }
 
@@ -133,7 +144,16 @@ impl Session {
             None => (None, None),
         };
         renderer.set_selected_object(node)?;
-        renderer.set_selected_connection(link)
+        renderer.set_selected_connection(link)?;
+        let strength = if self.selection.is_some() {
+            UNRELATED_STRENGTH
+        } else if self.view.link_count() > DENSE {
+            DENSE_STRENGTH
+        } else {
+            1.0
+        };
+        renderer.set_connection_fade(strength, Some(MARKED_COLOR));
+        Ok(())
     }
 
     fn refresh(&mut self, renderer: &mut GpuMeshRenderer, links: &[usize]) -> anyhow::Result<()> {
@@ -195,6 +215,58 @@ impl Session {
         self.refresh(renderer, &moved.links)
     }
 
+    /// The names that fit on screen, and the inspector panel's lines.
+    fn text(&self, camera: &Camera, width: f32, height: f32, scale: u32) -> Text {
+        let size = CHARACTER_SIZE * scale as f32;
+        let labels = self
+            .view
+            .labels(camera, width, height, [size, size + 2.0], MAX_LABELS)
+            .into_iter()
+            .map(|label| TextLabel {
+                text: label.text,
+                position: label.position,
+            })
+            .collect();
+        let panel = match self.selection {
+            Some(Selection::Node(node)) => self.view.describe_node(node),
+            Some(Selection::Link(link)) => self.view.describe_link(link),
+            None => Vec::new(),
+        };
+        Text {
+            labels,
+            panel,
+            scale,
+        }
+    }
+
+    /// Where to fly to look closely at the selection, keeping it clear of
+    /// the panel on the right.
+    fn focus(&self, camera: Camera, width: f32, height: f32, scale: u32) -> Option<Camera> {
+        let panel = self.text(&camera, width, height, scale);
+        let covered = panel
+            .overlay()
+            .panel_bounds(width as u32, height as u32)
+            .map_or(0.0, |bounds| width - bounds[0]);
+        let free = width - covered;
+        let (point, zoom) = match self.selection? {
+            Selection::Node(node) => (
+                self.view.transform(node)?.translation,
+                self.view.focus_zoom(node, free, height)?,
+            ),
+            Selection::Link(link) => {
+                // Both ends in view.
+                let (from, to) = self.view.link_ends(link)?;
+                let length = from.distance(to).max(0.01);
+                let zoom = 0.6 * free.min(height) / (length * width.min(height) * 0.34);
+                (from.midpoint(to).to_array(), zoom.clamp(0.05, 20.0))
+            }
+        };
+        let mut goal = Camera { zoom, ..camera };
+        goal.target = point;
+        goal.target = goal.target_for_screen_offset(point, [-covered / 2.0, 0.0], width, height);
+        Some(goal)
+    }
+
     /// A camera that sees the whole graph from the `view` direction.
     fn fitted(&self, view: Camera, width: f32, height: f32) -> Camera {
         let corners = self.view.corners();
@@ -220,6 +292,23 @@ impl Session {
                     .map_or(0, |moved| moved.nodes.len() + moved.links.len())
             })
             .unwrap_or(0)
+    }
+}
+
+/// The text of one frame.
+struct Text {
+    labels: Vec<TextLabel>,
+    panel: Vec<String>,
+    scale: u32,
+}
+
+impl Text {
+    fn overlay(&self) -> Overlay<'_> {
+        Overlay {
+            labels: &self.labels,
+            panel: &self.panel,
+            scale: self.scale,
+        }
     }
 }
 
@@ -267,6 +356,7 @@ fn measure_offscreen(path: &Path) -> anyhow::Result<()> {
     let load = started.elapsed();
     let started = Instant::now();
     session.upload(&mut renderer)?;
+    renderer.set_connection_width(LINE_WIDTH);
     let upload = started.elapsed();
     println!(
         "{}: {} nodes, {} connections, {} segments | load {:.1} ms | upload {:.1} ms",
@@ -281,9 +371,23 @@ fn measure_offscreen(path: &Path) -> anyhow::Result<()> {
     let fitted = session.fitted(Camera::isometric(), width, height);
     let busiest = session.busiest_node();
 
-    let image = renderer.render_scene_rgba(&fitted, WIDTH, HEIGHT)?;
-    write_image(Path::new(IMAGE_PATH), &image)?;
-    println!("Wrote {IMAGE_PATH}");
+    let busiest_for_picture = (0..session.view.node_count())
+        .filter(|&node| !session.view.is_container(node))
+        .max_by_key(|&node| session.view.links_of(node).len())
+        .unwrap_or(0);
+    for (path, selection) in [
+        (IMAGE_PATH, None),
+        (CLOSE_IMAGE_PATH, Some(Selection::Node(busiest_for_picture))),
+    ] {
+        session.select(&mut renderer, selection)?;
+        let camera = session.focus(fitted, width, height, 1).unwrap_or(fitted);
+        let text = session.text(&camera, width, height, 1);
+        let image =
+            renderer.render_scene_rgba_with_overlay(&camera, WIDTH, HEIGHT, &text.overlay())?;
+        write_image(Path::new(path), &image)?;
+        println!("Wrote {path}");
+    }
+    session.select(&mut renderer, None)?;
 
     // Select and move things, then compare with a rebuild from scratch.
     let count = session.view.node_count();
@@ -298,7 +402,10 @@ fn measure_offscreen(path: &Path) -> anyhow::Result<()> {
             .transform(busiest)
             .context("Busiest node has no transform")?
             .translation,
-        zoom: FOCUS_ZOOM,
+        zoom: session
+            .view
+            .focus_zoom(busiest, width, height)
+            .unwrap_or(1.0),
         ..fitted
     };
     let in_place = [
@@ -333,6 +440,20 @@ fn measure_offscreen(path: &Path) -> anyhow::Result<()> {
             "  frame, {name}: CPU submit {:.2} ms | GPU pass {:.2} ms (medians)",
             ms(median(cpu)),
             ms(median(gpu))
+        );
+    }
+
+    for (name, camera) in [("whole graph", fitted), ("close up", close)] {
+        let mut samples = Vec::with_capacity(30);
+        let mut shown = 0;
+        for _ in 0..30 {
+            let started = Instant::now();
+            shown = session.text(&camera, width, height, 1).labels.len();
+            samples.push(started.elapsed());
+        }
+        println!(
+            "  place names, {name}: median {:.3} ms ({shown} shown)",
+            ms(median(samples))
         );
     }
 
@@ -449,6 +570,11 @@ impl Measurement {
 const WARMUP_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 240;
 
+/// The whole-number enlargement of text for the window's display.
+fn display_scale(window: &Window) -> u32 {
+    (window.scale_factor().round() as u32).clamp(1, 4)
+}
+
 struct Viewer {
     window: Arc<Window>,
     _instance: wgpu::Instance,
@@ -465,7 +591,7 @@ struct Viewer {
     /// The node being dragged, if the press began on the selected one.
     carrying: Option<usize>,
     panning: bool,
-    last_frame: Duration,
+    last_click: Option<Instant>,
     measurement: Option<Measurement>,
 }
 
@@ -502,6 +628,7 @@ impl Viewer {
         renderer.configure_surface(&surface, &configuration);
         let session = Session::load(path)?;
         session.upload(&mut renderer)?;
+        renderer.set_connection_width(LINE_WIDTH * display_scale(&window) as f32);
         let camera = session.fitted(
             Camera::isometric(),
             configuration.width as f32,
@@ -513,8 +640,10 @@ impl Viewer {
                 session.view.node_count(),
                 session.view.link_count()
             );
-            println!("Click: select | Drag the selected node: move it | Drag elsewhere: orbit");
-            println!("Right drag: pan | Scroll: zoom | G: fly to selection | H/T: whole graph");
+            println!("Click: select | Double click or F: fly to it | Drag elsewhere: orbit");
+            println!(
+                "Drag the selected node: move it | Right drag: pan | Scroll: zoom | H/T: whole graph"
+            );
             println!(
                 "Arrows: move the selected node | PageUp/PageDown: raise, lower | Esc: deselect"
             );
@@ -534,7 +663,7 @@ impl Viewer {
             dragged: false,
             carrying: None,
             panning: false,
-            last_frame: Duration::ZERO,
+            last_click: None,
             measurement: measure.then(|| Measurement::new(Phase::Still)),
         })
     }
@@ -556,26 +685,25 @@ impl Viewer {
     }
 
     fn fly_to_selection(&mut self) {
-        let target = match self.session.selection {
-            Some(Selection::Node(node)) => self
-                .session
-                .view
-                .transform(node)
-                .map(|transform| transform.translation),
-            Some(Selection::Link(link)) => self
-                .session
-                .view
-                .link_ends(link)
-                .map(|(from, to)| from.midpoint(to).to_array()),
-            None => None,
-        };
-        if let Some(target) = target {
-            self.fly_to(Camera {
-                target,
-                zoom: FOCUS_ZOOM,
-                ..self.camera
-            });
+        let (width, height) = self.size();
+        let scale = display_scale(&self.window);
+        if let Some(goal) = self.session.focus(self.camera, width, height, scale) {
+            self.fly_to(goal);
         }
+    }
+
+    /// Whether the pointer is over the inspector panel.
+    fn over_panel(&self) -> bool {
+        let (width, height) = self.size();
+        let text = self
+            .session
+            .text(&self.camera, width, height, display_scale(&self.window));
+        let [x, y] = self.pixel();
+        text.overlay()
+            .panel_bounds(self.configuration.width, self.configuration.height)
+            .is_some_and(|[left, top, right, bottom]| {
+                (left..right).contains(&x) && (top..bottom).contains(&y)
+            })
     }
 
     fn nudge(&mut self, offset: [f32; 3]) -> anyhow::Result<()> {
@@ -627,6 +755,9 @@ impl Viewer {
     fn left_button(&mut self, state: ElementState) -> anyhow::Result<()> {
         let (width, height) = self.size();
         if state == ElementState::Pressed {
+            if self.over_panel() {
+                return Ok(());
+            }
             self.flight = None;
             self.pressed = Some(self.pointer);
             self.dragged = false;
@@ -644,7 +775,16 @@ impl Viewer {
             };
         } else if self.pressed.take().is_some() && !self.dragged {
             let picked = self.session.pick(&self.camera, self.pixel(), width, height);
+            let again = picked.is_some()
+                && picked == self.session.selection
+                && self
+                    .last_click
+                    .is_some_and(|at| at.elapsed() < DOUBLE_CLICK);
+            self.last_click = Some(Instant::now());
             self.session.select(&mut self.renderer, picked)?;
+            if again {
+                self.fly_to_selection();
+            }
         }
         self.window.request_redraw();
         Ok(())
@@ -660,7 +800,9 @@ impl Viewer {
             Key::Named(NamedKey::ArrowDown) => self.nudge([0.0, 0.0, KEY_STEP])?,
             Key::Named(NamedKey::PageUp) => self.nudge([0.0, KEY_STEP, 0.0])?,
             Key::Named(NamedKey::PageDown) => self.nudge([0.0, -KEY_STEP, 0.0])?,
-            Key::Character(character) if character.eq_ignore_ascii_case("g") => {
+            Key::Character(character)
+                if character.eq_ignore_ascii_case("f") || character.eq_ignore_ascii_case("g") =>
+            {
                 self.fly_to_selection();
             }
             Key::Character(character) if character.eq_ignore_ascii_case("h") => {
@@ -694,10 +836,9 @@ impl Viewer {
             None => String::new(),
         };
         self.window.set_title(&format!(
-            "Graph viewer | {} nodes, {} connections | frame {:.2} ms{selected}",
+            "Graph viewer | {} nodes, {} connections{selected}",
             self.session.view.node_count(),
             self.session.view.link_count(),
-            ms(self.last_frame),
         ));
     }
 
@@ -745,14 +886,18 @@ impl Viewer {
                 .move_node(&mut self.renderer, node, [0.01, 0.0, 0.0])?;
         }
         self.window.pre_present_notify();
-        self.renderer.render_surface_texture(
+        let (width, height) = self.size();
+        let text = self
+            .session
+            .text(&self.camera, width, height, display_scale(&self.window));
+        self.renderer.render_surface_texture_with_overlay(
             surface_texture,
             &self.camera,
             self.configuration.width,
             self.configuration.height,
+            &text.overlay(),
         )?;
         let work = working.elapsed();
-        self.last_frame = work;
 
         let Some(measurement) = self.measurement.as_mut() else {
             self.update_title();
@@ -945,6 +1090,29 @@ mod tests {
             let marked = Session::color(&session.view, selection, link) == MARKED_COLOR;
             assert_eq!(marked, session.view.links_of(from).contains(&link));
         }
+    }
+
+    #[test]
+    fn focusing_zooms_in_and_keeps_the_node_clear_of_the_panel() {
+        let mut session = session();
+        let (width, height) = (1280.0, 800.0);
+        let whole = session.fitted(Camera::isometric(), width, height);
+        assert!(session.focus(whole, width, height, 1).is_none());
+        let node = (0..session.view.node_count())
+            .find(|&node| !session.view.is_container(node))
+            .expect("an action");
+        session.selection = Some(Selection::Node(node));
+        let goal = session.focus(whole, width, height, 1).expect("selected");
+        assert!(goal.zoom > whole.zoom * 2.0, "{} {}", goal.zoom, whole.zoom);
+        let text = session.text(&goal, width, height, 1);
+        assert!(!text.panel.is_empty() && !text.labels.is_empty());
+        let [left, ..] = text.overlay().panel_bounds(1280, 800).expect("panel");
+        let centre = session.view.transform(node).expect("node").translation;
+        let [x, y] = goal.project_point(centre, width, height);
+        assert!(
+            (x - left / 2.0).abs() < 12.0 && (y - height / 2.0).abs() < 1.0,
+            "{x} {y}"
+        );
     }
 
     #[test]

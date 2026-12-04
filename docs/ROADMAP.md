@@ -156,19 +156,25 @@ example) shows schemas and workflows, selects nodes and connections and moves no
 in place was verified to draw the same pixels as a rebuild. With `--measure`, on a GTX 680 in a
 1280x800 window, each frame orbiting and moving one node:
 
-| Workload (nodes / connections) | With vsync | CPU per frame, not waiting | GPU pass | Click |
-|---|---|---|---|---|
-| Small (100 / 200) | 60 fps | 0.7 ms | 0.04 ms | 0.05 ms |
-| Medium (1,000 / 2,000) | 60 fps | 0.7 ms | 0.17 ms | 0.5 ms |
-| Large (5,000 / 10,000) | 60 fps | 0.7 ms | 0.8 ms | 2.3 ms |
-| Order Processing x97 (3,007 / 1,912) | 60 fps | 0.7 ms | 0.13 ms | 0.5 ms |
+| Workload (nodes / connections) | CPU per frame, not waiting | GPU pass | Click |
+|---|---|---|---|
+| Small (100 / 200) | 0.7 ms | 0.04 ms | 0.05 ms |
+| Medium (1,000 / 2,000) | 0.7 ms | 0.17 ms | 0.5 ms |
+| Large (5,000 / 10,000) | 0.7 ms | 0.8 ms | 2.3 ms |
+| Order Processing x97 (3,007 / 1,912) | 0.7 ms | 0.13 ms | 0.5 ms |
 
-Moving a node took 0.015 to 0.06 ms (median), changing the selection under 0.05 ms, and loading the
-5,000-table schema about 1 s, nearly all of it layout. The budget workloads are generated schemas
-with extra random relations. In some runs the first vsync phase after the window opened was uneven
-(about 40% of frames late), once with nothing changing at all; later reruns had no late frames, and
-the cause is not established. Not covered: text labels, line fading or width (a 5,000-table schema
-seen whole is a solid mass in the middle), other GPUs, and larger windows.
+Those were taken before names, box edges and wide lines. With them: 1.7 ms of CPU per frame for the
+3,007-node workflow and 2.4 ms for the 5,000-table schema (mostly placing names, about 1 ms), still far
+inside 16.7 ms. Moving a node took 0.007 to 0.07 ms (median), and loading the 5,000-table schema about
+1 s, nearly all of it layout. The budget workloads are generated schemas with extra random relations.
+
+**With vsync the pacing is not settled.** Some runs delivered every frame in 16.7 ms; others had about
+40% of frames late (mean 22 ms, so about 45 fps), including a 31-node file with nothing changing.
+Yesterday's build showed the same when run back to back with today's, so it is not the drawing load.
+The machine also lists a Microsoft Remote Display Adapter; whether a remote session explains it has not
+been established. Check at the physical display before calling the frame-rate budget met.
+
+Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 
 ### M3: A richer engine (about 18 to 30 days, medium to high risk)
 

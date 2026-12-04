@@ -12,8 +12,11 @@ pub(crate) struct CameraUniform {
     /// Zoom, camera distance, near, far.
     pub(crate) zoom_distance: [f32; 4],
     pub(crate) viewport: [f32; 4],
-    /// The camera target, then unused.
+    /// The camera target, then the connection width in pixels.
     pub(crate) focus: [f32; 4],
+    /// How strongly connections are drawn, and the one color (0xRRGGBB, or
+    /// negative for none) always drawn in full. The rest is unused.
+    pub(crate) style: [f32; 4],
 }
 
 pub(crate) fn create_camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -82,6 +85,7 @@ pub(crate) fn camera_uniform(
             selected_object.map_or(-1.0, |index| index as f32),
         ],
         focus: [x, y, z, 0.0],
+        style: [1.0, -1.0, 0.0, 0.0],
     }
 }
 
