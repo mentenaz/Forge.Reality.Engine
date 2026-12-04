@@ -4,22 +4,16 @@
 use bytemuck::{Pod, Zeroable};
 use forge_reality_engine::Camera;
 
-pub(crate) const CAMERA_DISTANCE: f32 = 4.5;
-
-#[cfg(test)]
-pub(crate) const CAMERA_NEAR: f32 = 0.1;
-
-#[cfg(test)]
-pub(crate) const CAMERA_FAR: f32 = 100.0;
-
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct CameraUniform {
     /// World-to-view rotation quaternion (x, y, z, w).
     pub(crate) rotation: [f32; 4],
-    /// Zoom, camera distance, unused, unused.
+    /// Zoom, camera distance, near, far.
     pub(crate) zoom_distance: [f32; 4],
     pub(crate) viewport: [f32; 4],
+    /// The camera target, then unused.
+    pub(crate) focus: [f32; 4],
 }
 
 pub(crate) fn create_camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -76,26 +70,31 @@ pub(crate) fn camera_uniform(
     height: u32,
     selected_object: Option<usize>,
 ) -> CameraUniform {
+    let lens = camera.lens();
+    let [x, y, z] = camera.target;
     CameraUniform {
         rotation: camera.rotation().to_array(),
-        zoom_distance: [camera.zoom, CAMERA_DISTANCE, 0.0, 0.0],
+        zoom_distance: [camera.zoom, lens.distance, lens.near, lens.far],
         viewport: [
             width as f32,
             height as f32,
             width.min(height) as f32 * 0.34,
             selected_object.map_or(-1.0, |index| index as f32),
         ],
+        focus: [x, y, z, 0.0],
     }
 }
 
 #[cfg(test)]
 pub(crate) fn shader_project_point(point: [f32; 3], uniform: CameraUniform) -> [f32; 3] {
-    let [zoom, camera_distance, ..] = uniform.zoom_distance;
+    let [zoom, camera_distance, near, far] = uniform.zoom_distance;
     let [width, height, base_scale, _] = uniform.viewport;
     // The shader's `rotate`, written out the same way.
     let [qx, qy, qz, qw] = uniform.rotation;
     let q = forge_reality_engine::glam::Vec3::new(qx, qy, qz);
-    let v = forge_reality_engine::glam::Vec3::from(point);
+    let [fx, fy, fz, _] = uniform.focus;
+    let v = forge_reality_engine::glam::Vec3::from(point)
+        - forge_reality_engine::glam::Vec3::new(fx, fy, fz);
     let t = 2.0 * q.cross(v);
     let view = v + qw * t + q.cross(t);
     let (view_x, view_y) = (view.x, view.y);
@@ -104,8 +103,6 @@ pub(crate) fn shader_project_point(point: [f32; 3], uniform: CameraUniform) -> [
     [
         view_x * clip_scale / view_distance,
         view_y * clip_scale * width / height / view_distance,
-        (CAMERA_FAR / (CAMERA_FAR - CAMERA_NEAR) * view_distance
-            - CAMERA_FAR * CAMERA_NEAR / (CAMERA_FAR - CAMERA_NEAR))
-            / view_distance,
+        (far / (far - near) * view_distance - far * near / (far - near)) / view_distance,
     ]
 }

@@ -9,9 +9,9 @@ use std::{
 
 use anyhow::Context as _;
 use forge_reality_engine::{
-    Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, Mesh, ObjectId, SceneGraph,
-    StressSceneObject, Transform, build_stress_scene, glam::Vec3, parse_obj, pick_stress_scene,
-    stress_scene_graph,
+    Arrow, Camera, CameraFlight, Connection, ConnectionBatch, ConnectionPath, Mesh, ObjectId,
+    SceneGraph, StressSceneObject, Transform, build_stress_scene, glam::Vec3, parse_obj,
+    pick_stress_scene, stress_scene_graph,
 };
 use forge_reality_renderer_wgpu::{
     GpuMeshRenderer, INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH, SurfaceFrameMeasurement,
@@ -27,6 +27,20 @@ use winit::{
 
 /// How far one press of the up or down arrow moves the selected object.
 const LIFT_STEP: f32 = 0.05;
+
+/// How long a flight to another view takes.
+const FLIGHT_SECONDS: f32 = 0.6;
+/// The zoom a flight to the selected object ends at.
+const FOCUS_ZOOM: f32 = 3.0;
+
+/// `camera` moved to look at `object` from the same side, closer up.
+fn focus_view(camera: Camera, object: &StressSceneObject) -> Camera {
+    Camera {
+        target: object.transform.translation,
+        zoom: FOCUS_ZOOM,
+        ..camera
+    }
+}
 
 fn isometric_view() -> Camera {
     Camera {
@@ -261,6 +275,13 @@ struct WindowState {
     selection: Option<ObjectId>,
     /// Whether each object is joined to the next one (the `C` key).
     show_connections: bool,
+    /// The move in progress, if any, and when it last advanced.
+    flight: Option<CameraFlight>,
+    last_tick: Instant,
+    /// Views kept with `V`, and the one `B` flies to next.
+    saved_views: Vec<Camera>,
+    next_view: usize,
+    panning: bool,
     metrics: FrameMetrics,
     benchmark: Option<SurfaceBenchmark>,
     benchmark_finished: bool,
@@ -319,7 +340,10 @@ impl WindowState {
             renderer.supports_gpu_timestamps()
         );
         println!("1/2/3: 25/100/400 objects | Space: pause | R: reset");
-        println!("Drag: orbit | Scroll: zoom | F/T/I: view | Esc: close");
+        println!("Drag: orbit | Right drag: pan | Scroll: zoom | F/T/I: view | Esc: close");
+        println!(
+            "G: fly to the selected object | V: save this view | B: fly to the next saved view"
+        );
         println!(
             "CPU frame time includes queue submission; cached world-space scene geometry is uploaded only on workload changes."
         );
@@ -354,6 +378,11 @@ impl WindowState {
             graph,
             selection,
             show_connections: false,
+            flight: None,
+            last_tick: Instant::now(),
+            saved_views: Vec::new(),
+            next_view: 0,
+            panning: false,
             metrics: FrameMetrics::new(),
             benchmark: benchmark_mode
                 .map(|mode| SurfaceBenchmark::new(mode, scene_build_upload_ms)),
@@ -375,7 +404,54 @@ impl WindowState {
         Ok(())
     }
 
+    /// Flies to `view`, stopping the automatic rotation.
+    fn fly_to(&mut self, view: Camera) {
+        self.flight = Some(CameraFlight::new(self.camera, view, FLIGHT_SECONDS));
+        self.last_tick = Instant::now();
+        self.paused = true;
+    }
+
+    fn fly_to_selected(&mut self) {
+        let object = self
+            .selected_object()
+            .and_then(|index| self.scene.get(index));
+        if let Some(view) = object.map(|object| focus_view(self.camera, object)) {
+            self.fly_to(view);
+        }
+    }
+
+    fn save_view(&mut self) {
+        self.saved_views.push(self.camera);
+        println!("Saved view {}", self.saved_views.len());
+    }
+
+    fn fly_to_next_view(&mut self) {
+        match self.saved_views.get(self.next_view).copied() {
+            Some(view) => {
+                self.next_view = (self.next_view + 1) % self.saved_views.len();
+                self.fly_to(view);
+            }
+            None => println!("No saved views yet: press V to save one"),
+        }
+    }
+
+    /// One animation step: a flight if one is under way, else the rotation.
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_tick).as_secs_f32();
+        self.last_tick = now;
+        if let Some(flight) = self.flight.as_mut() {
+            self.camera = flight.advance(elapsed);
+            if flight.is_finished() {
+                self.flight = None;
+            }
+        } else if !self.paused && !self.dragging {
+            self.camera.orbit(0.4 / 60.0, 0.0);
+        }
+    }
+
     fn reset(&mut self) {
+        self.flight = None;
         self.camera = isometric_view();
         self.paused = false;
         self.window.request_redraw();
@@ -629,6 +705,13 @@ impl WindowState {
             Key::Named(NamedKey::Backspace) => self.set_selected_object(None)?,
             Key::Named(NamedKey::Space) => self.paused = !self.paused,
             Key::Character(character) if character.eq_ignore_ascii_case("r") => self.reset(),
+            Key::Character(character) if character.eq_ignore_ascii_case("g") => {
+                self.fly_to_selected();
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("v") => self.save_view(),
+            Key::Character(character) if character.eq_ignore_ascii_case("b") => {
+                self.fly_to_next_view();
+            }
             Key::Character(character) if character.eq_ignore_ascii_case("c") => {
                 self.show_connections = !self.show_connections;
                 self.refresh_connections()?;
@@ -637,16 +720,13 @@ impl WindowState {
             Key::Character(character) if character == "2" => self.select_scene(10)?,
             Key::Character(character) if character == "3" => self.select_scene(20)?,
             Key::Character(character) if character.eq_ignore_ascii_case("f") => {
-                self.camera = Camera::front();
-                self.paused = true;
+                self.fly_to(Camera::front());
             }
             Key::Character(character) if character.eq_ignore_ascii_case("t") => {
-                self.camera = top_view();
-                self.paused = true;
+                self.fly_to(top_view());
             }
             Key::Character(character) if character.eq_ignore_ascii_case("i") => {
-                self.camera = isometric_view();
-                self.paused = true;
+                self.fly_to(isometric_view());
             }
             _ => {}
         }
@@ -674,6 +754,7 @@ impl WindowState {
                 ..
             } if self.benchmark.is_none() => {
                 if state == ElementState::Pressed {
+                    self.flight = None;
                     self.dragging = true;
                     self.drag_origin = self.last_cursor_position;
                     self.drag_moved = false;
@@ -686,7 +767,29 @@ impl WindowState {
                     }
                 }
             }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } if self.benchmark.is_none() => {
+                self.panning = state == ElementState::Pressed;
+                if self.panning {
+                    self.flight = None;
+                    self.paused = true;
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
+                if self.panning
+                    && let Some(previous) = self.last_cursor_position
+                {
+                    self.camera.pan_pixels(
+                        (position.x - previous.x) as f32,
+                        (position.y - previous.y) as f32,
+                        self.configuration.width as f32,
+                        self.configuration.height as f32,
+                    );
+                    self.window.request_redraw();
+                }
                 if self.benchmark.is_none() && self.dragging {
                     if let Some(previous) = self.last_cursor_position {
                         if self.drag_origin.is_none_or(|origin| {
@@ -710,6 +813,7 @@ impl WindowState {
                     MouseScrollDelta::LineDelta(_, vertical) => vertical,
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / 40.0,
                 };
+                self.flight = None;
                 self.camera.zoom_by(1.1_f32.powf(scroll_amount));
                 self.window.request_redraw();
             }
@@ -779,9 +883,7 @@ impl ApplicationHandler for App {
             return;
         }
         if let Some(state) = self.state.as_mut() {
-            if !state.paused && !state.dragging {
-                state.camera.orbit(0.4 / 60.0, 0.0);
-            }
+            state.tick();
             state.window.request_redraw();
             event_loop.set_control_flow(ControlFlow::WaitUntil(
                 Instant::now() + Duration::from_millis(16),
@@ -1000,6 +1102,15 @@ fn pick_scene_object(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn focusing_an_object_puts_it_in_the_middle() {
+        let scene = super::build_stress_scene(5).expect("valid workload");
+        let view = super::focus_view(super::isometric_view(), &scene[7]);
+        let [x, y] = view.project_point(scene[7].transform.translation, 800.0, 600.0);
+        assert!((x - 400.0).abs() < 1.0e-3 && (y - 300.0).abs() < 1.0e-3);
+        assert!(view.zoom > super::isometric_view().zoom);
+    }
+
     #[test]
     fn connections_join_each_object_to_the_next() {
         let scene = super::build_stress_scene(5).expect("valid workload");

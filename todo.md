@@ -103,7 +103,10 @@ Effort is in focused working days for one developer. Tick an item here when it i
   0.02 ms against 16 to 21 ms to rebuild 10,000 on a GTX 680, per the `instancing` example). Left: adding or
   removing objects still rebuilds, connections are rebuilt whole, and the GPUI viewers do not use this
   renderer.
-- [ ] Camera upgrades: projection settings, fly-to, saved views; honour the focus target.
+- [x] Camera upgrades: projection settings, fly-to, saved views; honour the focus target. (4 Dec 2026)
+  `Projection` and `CameraFlight` in the engine; the WGPU renderer follows the target and takes near and
+  far from the camera. Saved views live in the window viewer only and are not written to disk; the GPUI
+  viewers keep their own easing and the default projection.
 
 ### M3: A richer engine (18 to 30 days)
 

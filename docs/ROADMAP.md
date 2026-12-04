@@ -143,8 +143,10 @@ Connection picking is still measured in screen pixels.
   Done 4 Dec 2026. On a GTX 680 at 1280x800 with 10,000 objects sharing 10 meshes, moving one object
   takes about 0.02 ms against 16 to 21 ms for a rebuild, and the GPU pass is about 0.4 ms. Adding or removing
   objects still rebuilds, connections are rebuilt whole, and the GPUI viewers do not use this renderer.
-- [ ] **Camera upgrades**: projection settings, near and far control, smooth fly-to, saved views; the
+- [x] **Camera upgrades**: projection settings, near and far control, smooth fly-to, saved views; the
   renderer honours the focus target (3 to 5 days).
+  Done 4 Dec 2026 (`Projection`, `CameraFlight`). A 400-unit scene fits and renders on a GTX 680. Saved
+  views are not persisted, and the GPUI viewers have not adopted the new projection or flights.
 
 Done when: a few thousand nodes and their connections render smoothly and can be selected and moved,
 measured and recorded against the performance budgets in section 6.

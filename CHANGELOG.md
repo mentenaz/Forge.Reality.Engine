@@ -16,6 +16,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- Camera upgrades (roadmap M2): `Projection` (camera distance, near and far, and optionally moving the
+  camera back when zooming out, so large scenes fit; `Projection::for_scene`), `Camera::lens`, and
+  `CameraFlight` for eased moves between views. The window viewer pans with a right drag, flies to the
+  front, top and isometric views and (with `G`) to the selected object, and keeps views with `V` that `B`
+  flies through. A new `camera` example checks a 400-unit scene offscreen.
 - Instanced rendering and in-place updates (roadmap M2): the WGPU renderer stores each distinct mesh
   once and draws all objects using it in one call. `set_object_transform` moves one object by sending only
   its record, `render_scene_rgba` renders the uploaded scene offscreen, and `scene_mesh_count` reports the
@@ -105,6 +110,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- `Camera` has a new public field, `projection`; code that lists every field must add it. The default
+  keeps the old distances.
 - The WGPU renderer's `lib.rs` is split into modules, and object positions are applied on the GPU. On a
   GTX 680, 47 of 48 reference renders are byte-identical to before and one differs by a single pixel.
 - The camera, `Transform::transform_point` and both WGPU shaders rotate with quaternions instead of
@@ -123,6 +130,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Fixed
 
+- The WGPU renderer ignored the camera's target, so panning and focusing had no effect there.
 - The WGPU renderer's selection highlight was speckled: the object number was interpolated and then
   compared exactly. It is now passed flat, so the gold tint and outline are solid.
 - `WorkflowScene::pick` chose a container instead of the child sitting on it. It compared the depth at

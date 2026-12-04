@@ -850,11 +850,9 @@ impl GpuMeshRenderer {
 
 #[cfg(test)]
 mod tests {
-    use crate::camera::{
-        CAMERA_DISTANCE, CAMERA_FAR, CAMERA_NEAR, camera_uniform, shader_project_point,
-    };
+    use crate::camera::{camera_uniform, shader_project_point};
     use crate::inspector::make_inspector_vertices;
-    use forge_reality_engine::Camera;
+    use forge_reality_engine::{Camera, Projection};
 
     #[test]
     fn camera_uniform_matches_projected_viewport_scale() {
@@ -901,6 +899,17 @@ mod tests {
                 zoom: 2.4,
                 ..Camera::front()
             },
+            Camera {
+                target: [3.0, -1.5, 2.0],
+                zoom: 0.8,
+                ..Camera::isometric()
+            },
+            Camera {
+                target: [-0.4, 0.2, 0.9],
+                zoom: 0.05,
+                projection: Projection::for_scene(200.0),
+                ..Camera::isometric()
+            },
         ];
         let viewports = [(640, 480), (1200, 800), (800, 1200)];
         let points = [[0.0, 0.0, 0.0], [0.7, -0.4, 0.9], [-1.25, 0.6, -0.75]];
@@ -929,11 +938,11 @@ mod tests {
 
     #[test]
     fn perspective_depth_clips_points_before_the_near_and_after_the_far_plane() {
+        let lens = Camera::front().lens();
         let uniform = camera_uniform(&Camera::front(), 640, 480, None);
         let before_near =
-            shader_project_point([0.0, 0.0, CAMERA_DISTANCE - CAMERA_NEAR * 0.5], uniform);
-        let beyond_far =
-            shader_project_point([0.0, 0.0, CAMERA_DISTANCE - CAMERA_FAR * 1.1], uniform);
+            shader_project_point([0.0, 0.0, lens.distance - lens.near * 0.5], uniform);
+        let beyond_far = shader_project_point([0.0, 0.0, lens.distance - lens.far * 1.1], uniform);
 
         assert!(before_near[2] < 0.0);
         assert!(beyond_far[2] > 1.0);

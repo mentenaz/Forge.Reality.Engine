@@ -5,9 +5,11 @@ use std::f32::consts::PI;
 mod arena;
 mod bounds;
 mod connection;
+mod flight;
 pub mod math;
 mod minimap;
 mod obj;
+mod projection;
 mod ray;
 mod scene;
 mod schema;
@@ -21,9 +23,11 @@ mod workflow_actions;
 pub use arena::{ArenaFull, ObjectArena, ObjectId};
 pub use bounds::{Aabb, BoundingSphere};
 pub use connection::{Arrow, Connection, ConnectionBatch, ConnectionPath, LineVertex};
+pub use flight::CameraFlight;
 pub use glam;
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};
+pub use projection::{Lens, Projection};
 pub use ray::{Cull, MeshHit, Ray};
 pub use scene::{RayHit, SceneError, SceneGraph};
 pub use schema::{
@@ -46,7 +50,6 @@ pub use workflow_actions::{
 
 const MIN_ZOOM: f32 = 0.005;
 const MAX_ZOOM: f32 = 200.0;
-const CAMERA_DISTANCE: f32 = 4.5;
 /// Most a plane-following pan may exceed the target-depth pan by.
 const PAN_PLANE_MAX_RATIO: f32 = 1.5;
 /// Smallest pitch (radians, about 20 degrees) at which a pan follows the
@@ -65,6 +68,8 @@ pub struct Camera {
     pub zoom: f32,
     /// World-space point the camera looks at and orbits around.
     pub target: [f32; 3],
+    /// Camera distance and clipping.
+    pub projection: Projection,
 }
 
 impl Camera {
@@ -75,6 +80,7 @@ impl Camera {
             roll: 0.0,
             zoom: 1.0,
             target: [0.0; 3],
+            projection: Projection::DEFAULT,
         }
     }
 
@@ -224,18 +230,24 @@ impl Camera {
         math::euler_to_quat([self.pitch, self.yaw, self.roll])
     }
 
+    /// The camera distance and clipping distances at the current zoom.
+    pub fn lens(&self) -> Lens {
+        self.projection.at_zoom(self.zoom)
+    }
+
     /// The matrix from world space to view space: the target moves to the
     /// origin, then [`Camera::rotation`] applies. The camera sits at
-    /// `(0, 0, distance)` in view space looking down -Z.
+    /// `(0, 0, distance)` in view space looking down -Z, with the distance
+    /// from [`Camera::lens`].
     pub fn view_matrix(&self) -> glam::Mat4 {
         glam::Mat4::from_quat(self.rotation())
             * glam::Mat4::from_translation(-glam::Vec3::from(self.target))
     }
 
     /// Where the camera is: the target pushed back along the view direction by
-    /// the fixed camera distance.
+    /// the camera distance.
     pub fn position(&self) -> [f32; 3] {
-        let back = self.unrotate_point([0.0, 0.0, CAMERA_DISTANCE]);
+        let back = self.unrotate_point([0.0, 0.0, self.lens().distance]);
         [
             self.target[0] + back[0],
             self.target[1] + back[1],
@@ -252,8 +264,9 @@ impl Camera {
             return None;
         }
         // The same view-space ray `unproject_to_plane` uses.
-        let kx = (screen[0] - width / 2.0) / (scale * CAMERA_DISTANCE);
-        let ky = (height / 2.0 - screen[1]) / (scale * CAMERA_DISTANCE);
+        let distance = self.lens().distance;
+        let kx = (screen[0] - width / 2.0) / (scale * distance);
+        let ky = (height / 2.0 - screen[1]) / (scale * distance);
         let direction = self.unrotate_point([kx, ky, -1.0]);
         Ray::new(
             glam::Vec3::from(self.position()),
@@ -276,10 +289,11 @@ impl Camera {
             return None;
         }
         // A view-space point on the ray is `u * (kx, ky, -1) + (0, 0, D)`.
-        let kx = (screen[0] - width / 2.0) / (scale * CAMERA_DISTANCE);
-        let ky = (height / 2.0 - screen[1]) / (scale * CAMERA_DISTANCE);
+        let distance = self.lens().distance;
+        let kx = (screen[0] - width / 2.0) / (scale * distance);
+        let ky = (height / 2.0 - screen[1]) / (scale * distance);
         let direction = self.unrotate_point([kx, ky, -1.0]);
-        let base = self.unrotate_point([0.0, 0.0, CAMERA_DISTANCE]);
+        let base = self.unrotate_point([0.0, 0.0, distance]);
         if direction[1].abs() < 1.0e-5 {
             return None;
         }
@@ -316,6 +330,10 @@ impl Camera {
             (min[1] + max[1]) / 2.0,
             (min[2] + max[2]) / 2.0,
         ];
+        if self.projection.dolly_out {
+            self.fit_zoom_by_search(points, width, height, margin);
+            return;
+        }
         let (mut max_dx, mut max_dy) = (0.0_f32, 0.0_f32);
         for point in points {
             let [x, y] = self.project_point(*point, width, height);
@@ -333,6 +351,40 @@ impl Camera {
         if factor < f32::MAX {
             self.zoom_by(factor);
         }
+    }
+
+    /// The largest zoom at which every point is in front of the camera and
+    /// inside the usable part of the viewport.
+    fn fit_zoom_by_search(&mut self, points: &[[f32; 3]], width: f32, height: f32, margin: f32) {
+        let usable = (1.0 - margin.clamp(0.0, 0.9)).max(0.1);
+        let rotation = self.view_rotation();
+        let seen: Vec<glam::Vec3> = points
+            .iter()
+            .map(|&point| self.view_with(&rotation, point.into()))
+            .collect();
+        let fits = |zoom: f32| {
+            let camera = Self { zoom, ..*self };
+            let lens = camera.lens();
+            seen.iter().all(|view| {
+                if lens.distance - view.z <= lens.near {
+                    return false;
+                }
+                let [x, y] = camera.project_view_point(view.to_array(), width, height);
+                (x - width / 2.0).abs() <= width / 2.0 * usable
+                    && (y - height / 2.0).abs() <= height / 2.0 * usable
+            })
+        };
+        // Bisect the logarithm of the zoom.
+        let (mut low, mut high) = (MIN_ZOOM.ln(), MAX_ZOOM.ln());
+        for _ in 0..40 {
+            let middle = (low + high) / 2.0;
+            if fits(middle.exp()) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        self.zoom = low.exp().clamp(MIN_ZOOM, MAX_ZOOM);
     }
 
     /// Moves the target a fraction `factor` (0..=1) of the way toward `goal`.
@@ -363,7 +415,8 @@ impl Camera {
     /// is meaningless and it should be neither drawn nor picked.
     pub fn is_behind_near_plane(&self, point: [f32; 3]) -> bool {
         let [_, _, z] = self.rotate_point(point);
-        (CAMERA_DISTANCE - z) / (2.0 * CAMERA_DISTANCE) <= NEAR_CULL_DEPTH
+        let distance = self.lens().distance;
+        (distance - z) / (2.0 * distance) <= NEAR_CULL_DEPTH
     }
 
     pub fn project_point_with_depth(&self, point: [f32; 3], width: f32, height: f32) -> [f32; 3] {
@@ -371,7 +424,8 @@ impl Camera {
         let [screen_x, screen_y] = self.project_view_point([x, y, z], width, height);
         let ndc_x = screen_x / width.max(1.0) * 2.0 - 1.0;
         let ndc_y = 1.0 - screen_y / height.max(1.0) * 2.0;
-        let depth = ((CAMERA_DISTANCE - z) / (2.0 * CAMERA_DISTANCE)).clamp(0.0, 1.0);
+        let distance = self.lens().distance;
+        let depth = ((distance - z) / (2.0 * distance)).clamp(0.0, 1.0);
         [ndc_x, ndc_y, depth]
     }
 
@@ -379,7 +433,8 @@ impl Camera {
         let half_width = width.max(0.0) * 0.5;
         let half_height = height.max(0.0) * 0.5;
         let scale = width.min(height).max(0.0) * 0.34 * self.zoom;
-        let perspective = CAMERA_DISTANCE / (CAMERA_DISTANCE - z);
+        let distance = self.lens().distance;
+        let perspective = distance / (distance - z);
 
         [
             half_width + x * scale * perspective,
@@ -672,7 +727,7 @@ impl Mesh {
                 let second = view_vertices[face.vertices[1]];
                 let third = view_vertices[face.vertices[2]];
                 let normal = cross(subtract(second, first), subtract(third, first));
-                let to_camera = [-center[0], -center[1], CAMERA_DISTANCE - depth];
+                let to_camera = [-center[0], -center[1], camera.lens().distance - depth];
                 let mirrored_transform =
                     transform.scale[0] * transform.scale[1] * transform.scale[2] < 0.0;
                 let facing = dot(normal, to_camera) * if mirrored_transform { -1.0 } else { 1.0 };
@@ -739,9 +794,54 @@ fn dot(left: [f32; 3], right: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        CAMERA_DISTANCE, Camera, InvalidMeshFace, MAX_ZOOM, MIN_ZOOM, Mesh, MeshFace,
-        PAN_PLANE_MAX_RATIO, Transform,
+        Camera, InvalidMeshFace, MAX_ZOOM, MIN_ZOOM, Mesh, MeshFace, PAN_PLANE_MAX_RATIO, Transform,
     };
+
+    #[test]
+    fn a_large_scene_fits_in_view_with_a_dollying_camera() {
+        let (width, height) = (1280.0, 800.0);
+        let mut points = Vec::new();
+        for x in [-200.0, 0.0, 200.0] {
+            for z in [-150.0, 150.0] {
+                points.push([x, 0.0, z]);
+                points.push([x, 8.0, z]);
+            }
+        }
+        for view in [
+            crate::Camera::front(),
+            crate::Camera::top(),
+            crate::Camera::isometric(),
+        ] {
+            let mut camera = crate::Camera {
+                projection: crate::Projection::for_scene(260.0),
+                ..view
+            };
+            camera.fit_to_points(&points, width, height, 0.1);
+            let lens = camera.lens();
+            let mut widest = 0.0_f32;
+            for &point in &points {
+                assert!(!camera.is_behind_near_plane(point), "{point:?} {camera:?}");
+                let distance =
+                    (lens.distance - camera.view_matrix().transform_point3(point.into()).z).abs();
+                assert!(
+                    distance > lens.near && distance < lens.far,
+                    "{distance} {lens:?}"
+                );
+                let [x, y] = camera.project_point(point, width, height);
+                assert!(x >= 0.0 && x <= width && y >= 0.0 && y <= height, "{x},{y}");
+                widest = widest
+                    .max((x - width / 2.0).abs() / (width / 2.0))
+                    .max((y - height / 2.0).abs() / (height / 2.0));
+            }
+            // As large as the margin allows, not merely somewhere inside.
+            assert!(widest > 0.89, "{widest} for {camera:?}");
+            // Rays and projection still agree at this distance.
+            let at = camera.project_point(points[0], width, height);
+            let ray = camera.pixel_ray(at, width, height).expect("valid pixel");
+            let toward = (crate::glam::Vec3::from(points[0]) - ray.origin()).normalize();
+            assert!(toward.distance(ray.direction()) < 1.0e-4);
+        }
+    }
 
     #[test]
     fn built_in_meshes_project_finite_geometry() {
@@ -1013,6 +1113,7 @@ mod tests {
             (3.0, 1.2, -0.9, 0.3, [-4.0, 1.0, 0.5]),
         ] {
             cameras.push(Camera {
+                projection: Default::default(),
                 yaw,
                 pitch,
                 roll,
@@ -1061,7 +1162,7 @@ mod tests {
             let target = glam::Vec3::from(camera.target);
             assert!(ray.direction().cross(target - ray.origin()).length() < 1.0e-4);
             // The target sits one camera distance in front of the camera.
-            assert!(((target - ray.origin()).length() - CAMERA_DISTANCE).abs() < 1.0e-4);
+            assert!(((target - ray.origin()).length() - 4.5).abs() < 1.0e-4);
         }
     }
 
@@ -1194,6 +1295,7 @@ mod tests {
             Camera::top(),
             Camera::isometric(),
             Camera {
+                projection: Default::default(),
                 yaw: 1.2,
                 pitch: -0.8,
                 roll: 0.37,
@@ -1313,6 +1415,7 @@ mod tests {
             Camera::top(),
             Camera::isometric(),
             Camera {
+                projection: Default::default(),
                 yaw: 1.2,
                 pitch: 0.7,
                 roll: 0.2,

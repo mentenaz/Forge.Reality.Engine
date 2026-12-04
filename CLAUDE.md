@@ -38,6 +38,7 @@ cargo run --release -p forge-reality-generator -- schema --tables 5000 --out <di
 cargo run -p forge-reality-engine-demo --example stress --release        # GPUI stress scene
 cargo run -p forge-reality-engine-demo --bin forge-reality-wgpu-gpui [-- --obj examples/models/cube.obj]
 cargo run -p forge-reality-renderer-wgpu --example render_scene          # writes target\depth-buffered-scene.ppm
+cargo run --release -p forge-reality-renderer-wgpu --example camera      # checks a large scene: fitted view and flight
 cargo run --release -p forge-reality-renderer-wgpu --example instancing  # checks + times in-place object updates
 cargo run --release -p forge-reality-renderer-wgpu --example connections # checks + times batched connections; writes target\connections.ppm
 cargo run -p forge-reality-renderer-wgpu --example window_viewer [-- --obj <file.obj>]

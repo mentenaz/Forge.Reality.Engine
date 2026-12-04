@@ -18,6 +18,8 @@ struct Camera {
     rotation: vec4<f32>,
     zoom_distance: vec4<f32>,
     viewport: vec4<f32>,
+    // The point the camera looks at.
+    focus: vec4<f32>,
 };
 
 // World to view space by a unit quaternion (xyz, w).
@@ -42,10 +44,10 @@ struct VertexOutput {
 @vertex
 fn vertex_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
-    let view = rotate(camera.rotation, input.position);
+    let view = rotate(camera.rotation, input.position - camera.focus.xyz);
     let distance = camera.zoom_distance.y - view.z;
-    let far = 100.0;
-    let near = 0.1;
+    let near = camera.zoom_distance.z;
+    let far = camera.zoom_distance.w;
     let clip_scale = camera.viewport.z * camera.zoom_distance.x * 2.0
         / camera.viewport.x * camera.zoom_distance.y;
     output.position = vec4<f32>(
