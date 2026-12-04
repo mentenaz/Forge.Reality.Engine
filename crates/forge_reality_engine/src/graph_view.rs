@@ -6,7 +6,7 @@ use glam::Vec3;
 
 use crate::{
     Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, ContainerKind, LaneKind, Mesh,
-    NodeKind, SchemaScene, Transform, WorkflowScene,
+    NodeKind, SchemaScene, Transform, Workflow, WorkflowScene,
 };
 
 /// How close, in world units, connection curves are followed.
@@ -268,6 +268,49 @@ impl GraphView {
         }
     }
 
+    /// The workflow shown, if it is one.
+    pub fn workflow(&self) -> Option<&Workflow> {
+        match &self.source {
+            Source::Schema(_) => None,
+            Source::Workflow(scene) => Some(scene.workflow()),
+        }
+    }
+
+    /// Puts everything back where the layout put it and reports what that
+    /// changed. `None` if nothing had been moved.
+    pub fn restore_layout(&mut self) -> Option<Moved> {
+        let moved = match &self.source {
+            Source::Schema(scene) => scene.is_moved(),
+            Source::Workflow(scene) => scene.is_moved(),
+        };
+        if !moved {
+            return None;
+        }
+        let before: Vec<_> = (0..self.node_count())
+            .map(|node| self.transform(node))
+            .collect();
+        match &mut self.source {
+            Source::Schema(scene) => scene.restore_layout(),
+            Source::Workflow(scene) => scene.restore_layout(),
+        }
+        let nodes: Vec<usize> = (0..self.node_count())
+            .filter(|&node| self.transform(node) != before[node])
+            .collect();
+        let links = self.links_touching(&nodes);
+        Some(Moved { nodes, links })
+    }
+
+    /// The connections that end on any of `nodes`, each listed once.
+    fn links_touching(&self, nodes: &[usize]) -> Vec<usize> {
+        let mut links: Vec<usize> = nodes
+            .iter()
+            .flat_map(|&node| self.links_of(node).iter().copied())
+            .collect();
+        links.sort_unstable();
+        links.dedup();
+        links
+    }
+
     /// Moves a node, with everything it contains, by `offset` and reports
     /// what changed. `None`, changing nothing, for an unknown node or an
     /// offset that is not finite.
@@ -294,12 +337,7 @@ impl GraphView {
                 within
             }
         };
-        let mut links: Vec<usize> = nodes
-            .iter()
-            .flat_map(|&node| self.links_of(node).iter().copied())
-            .collect();
-        links.sort_unstable();
-        links.dedup();
+        let links = self.links_touching(&nodes);
         Some(Moved { nodes, links })
     }
 }
@@ -380,6 +418,28 @@ mod tests {
                     assert!((point.z - t.translation[2]).abs() <= t.scale[2] + 1.0e-4);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn restoring_undoes_every_move_and_says_what_it_changed() {
+        for mut view in [schema(), workflow()] {
+            assert_eq!(view.restore_layout(), None);
+            let original: Vec<_> = (0..view.node_count()).map(|n| view.transform(n)).collect();
+            let plain = view.batch(blue).expect("finite");
+            let mut batch = plain.clone();
+            for node in [0, view.node_count() - 1] {
+                let moved = view.move_node(node, [1.5, 0.25, -2.0]).expect("known");
+                view.refresh(&mut batch, &moved.links, blue);
+            }
+            let restored = view.restore_layout().expect("something had moved");
+            for (node, before) in original.iter().enumerate() {
+                assert_eq!(view.transform(node), *before);
+            }
+            assert!(restored.nodes.contains(&0));
+            view.refresh(&mut batch, &restored.links, blue);
+            assert_eq!(batch, plain);
+            assert_eq!(view.restore_layout(), None);
         }
     }
 

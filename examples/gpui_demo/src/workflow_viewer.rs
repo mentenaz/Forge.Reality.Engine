@@ -3,6 +3,10 @@
 //! picking come from the engine crate; this file only paints and handles
 //! GPUI input. Nothing is ever written back to the workflow files.
 
+#[path = "preview.rs"]
+mod preview;
+
+use preview::load_preview;
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
@@ -13,8 +17,7 @@ use std::time::{Duration, Instant};
 use forge_reality_engine::{
     Camera, ContainerKind, FlowDirection, LaneKind, MenuEntry, Minimap, NodeAction, NodeKind,
     ObjectId, Outcome, ProjectedMesh, SearchMatch, ViewerEvent, WorkflowEdge, WorkflowLayoutConfig,
-    WorkflowScene, box_screen_bounds, http_body_companion_path, node_menu, parse_workflow,
-    parse_workflow_layout, preview_lines, script_companion_location,
+    WorkflowScene, box_screen_bounds, node_menu, parse_workflow, parse_workflow_layout,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, IntoElement,
@@ -216,6 +219,9 @@ struct ContextMenuState {
     rows: Vec<MenuRow>,
     cursor: usize,
 }
+
+/// Lines and characters of a companion file the inspector shows.
+const PREVIEW_SIZE: [usize; 2] = [24, 70];
 
 /// Script or request-body text for the selected node's inspector.
 struct NodePreview {
@@ -609,7 +615,7 @@ impl WorkflowViewer {
         let sections = self
             .flows
             .get(self.current)
-            .map(|flow| load_preview(&flow.path, self.scene.workflow(), node))
+            .map(|flow| load_preview(&flow.path, self.scene.workflow(), node, PREVIEW_SIZE))
             .unwrap_or_default();
         self.preview = Some(NodePreview { key, sections });
     }
@@ -2362,80 +2368,6 @@ fn paint_edges(
     }
 }
 
-/// Sections shown under the inspector for the selected node: a script's
-/// source or an HTTP request body, from Forge's companion file when it exists
-/// and otherwise from the flow's own inputs.
-fn load_preview(
-    flow_path: &Path,
-    workflow: &forge_reality_engine::Workflow,
-    node: usize,
-) -> Vec<(String, Vec<String>)> {
-    const MAX_FILE_BYTES: u64 = 64 * 1024;
-    let read_limited = |path: &Path| -> Option<String> {
-        use std::io::Read as _;
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .ok()?
-            .take(MAX_FILE_BYTES)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
-    };
-    let Some(info) = workflow.nodes.get(node) else {
-        return Vec::new();
-    };
-    let mut sections = Vec::new();
-    match info.action_type.to_ascii_lowercase().as_str() {
-        "script" => {
-            let from_file =
-                script_companion_location(flow_path, &info.path).and_then(|(dir, stem)| {
-                    let entry = std::fs::read_dir(dir)
-                        .ok()?
-                        .filter_map(Result::ok)
-                        .map(|entry| entry.path())
-                        .find(|path| {
-                            path.is_file()
-                                && path.file_stem().and_then(|name| name.to_str())
-                                    == Some(stem.as_str())
-                        })?;
-                    let text = read_limited(&entry)?;
-                    let name = entry.file_name()?.to_string_lossy().into_owned();
-                    Some((format!("Script - {name}"), text))
-                });
-            let inline = || {
-                let code = info
-                    .inputs
-                    .as_ref()?
-                    .get("source")?
-                    .get("code")?
-                    .as_str()?
-                    .to_string();
-                Some(("Script - inline".to_string(), code))
-            };
-            if let Some((title, text)) = from_file.or_else(inline) {
-                sections.push((title, preview_lines(&text, 24, 70)));
-            }
-        }
-        "http" => {
-            let from_file = http_body_companion_path(flow_path, &info.path).and_then(|path| {
-                let text = read_limited(&path)?;
-                let name = path.file_name()?.to_string_lossy().into_owned();
-                Some((format!("Request body - {name}"), text))
-            });
-            let inline = || {
-                let body = info.inputs.as_ref()?.get("body")?;
-                let text = serde_json::to_string_pretty(body).ok()?;
-                Some(("Request body - inline".to_string(), text))
-            };
-            if let Some((title, text)) = from_file.or_else(inline) {
-                sections.push((title, preview_lines(&text, 24, 70)));
-            }
-        }
-        _ => {}
-    }
-    sections
-}
-
 fn layout_path_for(workflow_path: &Path) -> Option<PathBuf> {
     let name = workflow_path.file_name()?.to_str()?;
     let stem = name.strip_suffix(".json")?;
@@ -2737,7 +2669,12 @@ mod tests {
     #[test]
     fn script_nodes_preview_their_companion_file() {
         let (path, workflow) = order_processing();
-        let sections = load_preview(&path, &workflow, node_index(&workflow, "validate"));
+        let sections = load_preview(
+            &path,
+            &workflow,
+            node_index(&workflow, "validate"),
+            PREVIEW_SIZE,
+        );
         assert_eq!(sections.len(), 1);
         assert!(sections[0].0.starts_with("Script"));
         assert!(!sections[0].1.is_empty());
@@ -2746,7 +2683,12 @@ mod tests {
     #[test]
     fn http_nodes_preview_their_request_body() {
         let (path, workflow) = order_processing();
-        let sections = load_preview(&path, &workflow, node_index(&workflow, "fetchOrder"));
+        let sections = load_preview(
+            &path,
+            &workflow,
+            node_index(&workflow, "fetchOrder"),
+            PREVIEW_SIZE,
+        );
         assert_eq!(sections.len(), 1);
         assert!(sections[0].0.starts_with("Request body"));
     }
@@ -2754,13 +2696,26 @@ mod tests {
     #[test]
     fn other_nodes_and_missing_files_have_no_preview_or_fall_back_to_inputs() {
         let (path, workflow) = order_processing();
-        assert!(load_preview(&path, &workflow, node_index(&workflow, "logFinal")).is_empty());
+        assert!(
+            load_preview(
+                &path,
+                &workflow,
+                node_index(&workflow, "logFinal"),
+                PREVIEW_SIZE
+            )
+            .is_empty()
+        );
         // Wrong directory: the companion file is missing, so the inline
         // script code in the flow's own inputs is shown instead.
         let elsewhere = std::env::temp_dir().join("nowhere.flow.json");
-        let sections = load_preview(&elsewhere, &workflow, node_index(&workflow, "validate"));
+        let sections = load_preview(
+            &elsewhere,
+            &workflow,
+            node_index(&workflow, "validate"),
+            PREVIEW_SIZE,
+        );
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].0, "Script - inline");
-        assert!(load_preview(&path, &workflow, 9999).is_empty());
+        assert!(load_preview(&path, &workflow, 9999, PREVIEW_SIZE).is_empty());
     }
 }

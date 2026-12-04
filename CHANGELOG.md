@@ -16,6 +16,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- In `forge-reality-graph-gpui`: the tables and columns each column links to, cardinality labels on the
+  selected table's lines, a workflow step's script or request body file in the inspector, and
+  Shift+Backspace to undo moves. In the engine, `GraphView::restore_layout`, `GraphView::cardinalities`,
+  `GraphView::workflow`, `GraphState::restore_layout`, `SchemaScene::restore_layout` and
+  `SchemaScene::is_moved`; the schema inspector text lists column links. The companion file reading is
+  shared with the workflow viewer.
 - `forge-reality-graph-gpui` now has what the standalone graph viewer has: search, a map, a right-click
   menu with copying to the clipboard, panning, moving boxes, flights, connection picking and keyboard
   control, drawn with GPUI's panels and text. The selection, coloring, moving and camera logic is

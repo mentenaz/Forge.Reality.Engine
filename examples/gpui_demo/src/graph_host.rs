@@ -17,6 +17,8 @@
 mod gpu_frames;
 #[path = "graph_ui.rs"]
 mod graph_ui;
+#[path = "preview.rs"]
+mod preview;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,10 +40,11 @@ use gpui::{
 };
 use gpui_platform::application;
 use graph_ui::{
-    LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapView, PANEL_MARGIN, PANEL_WIDTH, inspector_element,
-    label_element, map_overlay, map_pixels, view_of,
+    LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapView, PANEL_MARGIN, PANEL_WIDTH, caption_element,
+    inspector_element, label_element, map_overlay, map_pixels, view_of,
 };
 use image::{Frame, RgbaImage};
+use preview::load_preview;
 
 /// Connection width in logical pixels.
 const LINE_WIDTH: f32 = 2.0;
@@ -54,9 +57,12 @@ const CLICK_SLOP: f32 = 4.0;
 const FLIGHT_SECONDS: f32 = 0.6;
 /// How far an arrow key moves the selected node.
 const KEY_STEP: f32 = 0.2;
+/// Lines and characters of a companion file the inspector shows; it scrolls
+/// and wraps, so this only guards against huge files.
+const PREVIEW_SIZE: [usize; 2] = [400, 200];
 const WARMUP_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 240;
-const HELP: &str = "/ search   F focus   H whole graph   T top   M map   right click menu";
+const HELP: &str = "/ search   F focus   H whole graph   T top   M map   Shift+Backspace undo moves   right click menu";
 
 fn load(path: &Path) -> anyhow::Result<GraphState> {
     let read = |path: &Path| {
@@ -239,6 +245,8 @@ struct Press {
 
 struct Host {
     focus: FocusHandle,
+    /// The file shown; companion files are looked for beside it.
+    path: PathBuf,
     state: GraphState,
     /// `None` while a frame is being rendered.
     gpu: Option<Gpu>,
@@ -271,7 +279,13 @@ struct Host {
 }
 
 impl Host {
-    fn new(state: GraphState, measure: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        path: PathBuf,
+        state: GraphState,
+        measure: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         match Upload::of(&state) {
@@ -296,6 +310,7 @@ impl Host {
         }
         Self {
             focus,
+            path,
             state,
             gpu: None,
             frames: Frames::default(),
@@ -608,7 +623,7 @@ impl Host {
         }
         let links = self.state.select(selection);
         self.pending.links.extend(links);
-        self.details = self.state.describe();
+        self.details = inspector_lines(&self.path, &self.state);
         self.selections += 1;
         self.revision += 1;
         self.changed(window, cx);
@@ -628,6 +643,22 @@ impl Host {
         }
         self.pending.links.extend(moved.links);
         self.revision += 1;
+        self.changed(window, cx);
+    }
+
+    fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(moved) = self.state.restore_layout() else {
+            self.notice = "Nothing has been moved".to_owned();
+            return;
+        };
+        for node in moved.nodes {
+            if let Some(transform) = self.state.view().transform(node) {
+                self.pending.nodes.push((node, transform));
+            }
+        }
+        self.pending.links.extend(moved.links);
+        self.revision += 1;
+        self.notice = "Layout restored".to_owned();
         self.changed(window, cx);
     }
 
@@ -750,6 +781,7 @@ impl Host {
                 }
             }
             "escape" => self.select(None, window, cx),
+            "backspace" if modifiers.shift => self.restore_layout(window, cx),
             "left" => self.move_selected([-KEY_STEP, 0.0, 0.0], window, cx),
             "right" => self.move_selected([KEY_STEP, 0.0, 0.0], window, cx),
             "up" => self.move_selected([0.0, 0.0, -KEY_STEP], window, cx),
@@ -958,6 +990,22 @@ impl Host {
     }
 }
 
+/// What the inspector says: the description, then the step's script or
+/// request body file if it has one. Inline sources are among the inputs.
+fn inspector_lines(path: &Path, state: &GraphState) -> Vec<String> {
+    let mut lines = state.describe();
+    if let (Some(workflow), Some(node)) = (state.view().workflow(), state.selected_node()) {
+        for (title, preview) in load_preview(path, workflow, node, PREVIEW_SIZE) {
+            if !title.ends_with("inline") {
+                lines.push(String::new());
+                lines.push(title);
+                lines.extend(preview.into_iter().map(|line| format!("  {line}")));
+            }
+        }
+    }
+    lines
+}
+
 /// Wheel movement in notches, up positive.
 fn notches(event: &ScrollEvent) -> f32 {
     match event.delta {
@@ -1004,6 +1052,17 @@ impl Render for Host {
                         .into_iter()
                         .map(|(text, position)| label_element(text, position)),
                 );
+            }
+            if let Some(node) = self.state.selected_node() {
+                let [width, height] = shown.size.map(|value| value as f32);
+                let captions = self
+                    .state
+                    .view()
+                    .cardinalities(node, &shown.camera, width, height);
+                root = root.children(captions.into_iter().map(|(text, at)| {
+                    let [x, y] = at.map(|value| value / shown.scale);
+                    caption_element(text, [x, y])
+                }));
             }
             self.update_map_image(window);
             if let (Some(map), Some(image)) = (self.map(), self.map_images.current()) {
@@ -1116,7 +1175,7 @@ fn main() -> anyhow::Result<()> {
             },
             |window, cx| {
                 cx.new(|cx| {
-                    let mut host = Host::new(state, measure, window, cx);
+                    let mut host = Host::new(path, state, measure, window, cx);
                     host.show_map = !no_map;
                     host.show_names = !no_names;
                     host
@@ -1173,6 +1232,29 @@ mod tests {
             Some(Camera::front())
         );
         assert_eq!(view_of(&MenuAction::Focus(0), current), None);
+    }
+
+    #[test]
+    fn the_inspector_adds_companion_files_once() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../workflows/Order_Processing.flow.json");
+        let mut state = example();
+        let node = |state: &GraphState, name: &str| {
+            (0..state.view().node_count())
+                .find(|&n| state.view().label(n) == Some(name))
+                .expect("node")
+        };
+        let script = node(&state, "Validate Order");
+        state.select(Some(Selection::Node(script)));
+        let lines = inspector_lines(&path, &state);
+        let file = lines
+            .iter()
+            .position(|l| l.starts_with("Script - "))
+            .expect("file");
+        assert!(lines.len() > file + 1);
+        // Without the file beside it, the inputs already show the source.
+        let elsewhere = inspector_lines(Path::new("elsewhere.flow.json"), &state);
+        assert_eq!(elsewhere, state.describe());
     }
 
     #[test]

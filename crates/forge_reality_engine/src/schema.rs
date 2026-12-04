@@ -246,6 +246,8 @@ pub struct SchemaNode {
 pub struct SchemaScene {
     schema: Schema,
     nodes: Vec<SchemaNode>,
+    /// The boxes where the layout put them.
+    laid_out: Vec<SchemaNode>,
     links: Vec<(usize, usize)>,
     mesh: Mesh,
     /// The same boxes as a scene graph: see [`SchemaScene::graph`].
@@ -276,6 +278,7 @@ impl SchemaScene {
         let (graph, ids) = build_graph(&nodes);
         Self {
             schema,
+            laid_out: nodes.clone(),
             nodes,
             links,
             mesh: Mesh::cube(),
@@ -330,6 +333,25 @@ impl SchemaScene {
         self.graph.set_local(id, local);
         self.graph.update();
         true
+    }
+
+    /// Whether any table is away from where the layout put it.
+    pub fn is_moved(&self) -> bool {
+        self.nodes != self.laid_out
+    }
+
+    /// Puts every table back where the layout put it.
+    pub fn restore_layout(&mut self) {
+        self.nodes.clone_from(&self.laid_out);
+        for node in &self.nodes {
+            if let Some(id) = self.ids.get(node.table_index).copied().flatten()
+                && let Some(mut local) = self.graph.local(id).copied()
+            {
+                local.translation = node.transform.translation;
+                self.graph.set_local(id, local);
+            }
+        }
+        self.graph.update();
     }
 
     /// Box mesh shared by every node; scale it with the node transform.

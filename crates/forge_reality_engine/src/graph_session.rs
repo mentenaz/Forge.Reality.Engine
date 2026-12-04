@@ -118,6 +118,14 @@ impl GraphState {
         Some(moved)
     }
 
+    /// Puts everything back where the layout put it. `None` if nothing had
+    /// been moved.
+    pub fn restore_layout(&mut self) -> Option<Moved> {
+        let moved = self.view.restore_layout()?;
+        self.refresh(&moved.links);
+        Some(moved)
+    }
+
     /// How strongly connections should be drawn, those in
     /// [`MARKED_LINK_COLOR`] excepted.
     pub fn link_strength(&self) -> f32 {

@@ -16,6 +16,8 @@ const FAILURE_LINK: u32 = 0xe0525e;
 const MAX_LINES: usize = 2000;
 /// How deep nested inputs are laid out before they are shown as written.
 const MAX_DEPTH: usize = 6;
+/// Most cardinalities placed at once.
+const MAX_CAPTIONS: usize = 60;
 /// A name needs room for at least this many characters to be shown.
 const MIN_CHARACTERS: usize = 4;
 
@@ -197,8 +199,16 @@ impl GraphView {
                 lines.push(table.name.clone());
                 lines.push(String::new());
                 lines.push(format!("Columns ({})", table.columns.len()));
+                let links = scene.column_links(node);
                 for column in &table.columns {
                     lines.push(format!("  {}: {}", column.name, column.data_type));
+                    for link in links.iter().filter(|link| link.column == column.name) {
+                        let arrow = if link.outgoing { "->" } else { "<-" };
+                        lines.push(format!(
+                            "      {arrow} {}.{}  {}",
+                            link.other_table, link.other_column, link.cardinality
+                        ));
+                    }
                 }
             }
             Source::Workflow(scene) => {
@@ -245,6 +255,35 @@ impl GraphView {
             lines.push(format!("... {hidden} more lines"));
         }
         lines
+    }
+
+    /// The cardinality of each of a table's relations, placed at the middle
+    /// of its line on screen. Empty for workflows.
+    pub fn cardinalities(
+        &self,
+        node: usize,
+        camera: &Camera,
+        width: f32,
+        height: f32,
+    ) -> Vec<(String, [f32; 2])> {
+        let Source::Schema(scene) = &self.source else {
+            return Vec::new();
+        };
+        self.links_of(node)
+            .iter()
+            .filter_map(|&link| {
+                let (from, to) = self.link_ends(link)?;
+                let middle = from.midpoint(to).to_array();
+                if camera.is_behind_near_plane(middle) {
+                    return None;
+                }
+                let [x, y] = camera.project_point(middle, width, height);
+                let on_screen = (0.0..width).contains(&x) && (0.0..height).contains(&y);
+                let relation = scene.schema().relations.get(link)?;
+                on_screen.then(|| (relation.cardinality.clone(), [x, y]))
+            })
+            .take(MAX_CAPTIONS)
+            .collect()
     }
 
     /// What a connection joins, as lines of text.
@@ -332,6 +371,40 @@ mod tests {
             "{link:?}"
         );
         assert!(view.describe_node(7).is_empty() && view.describe_link(7).is_empty());
+    }
+
+    #[test]
+    fn columns_list_what_they_link_to_and_lines_their_cardinality() {
+        let view = schema();
+        let customers = view.describe_node(0);
+        let id = customers
+            .iter()
+            .position(|l| l == "  id: uuid")
+            .expect("column");
+        assert_eq!(customers[id + 1], "      -> orders.customer_id  1:N");
+        // The unlinked column is followed by nothing of the kind.
+        let email = customers
+            .iter()
+            .position(|l| l == "  email: text")
+            .expect("column");
+        assert!(!customers[email + 1].starts_with("      "));
+        assert!(
+            view.describe_node(1)
+                .iter()
+                .any(|l| l == "      <- customers.id  1:N")
+        );
+        let camera = all_boxes(&view, 800.0, 600.0);
+        let captions = view.cardinalities(0, &camera, 800.0, 600.0);
+        assert_eq!(captions.len(), 1);
+        assert_eq!(captions[0].0, "1:N");
+        let (from, to) = view.link_ends(0).expect("ends");
+        let at = camera.project_point(from.midpoint(to).to_array(), 800.0, 600.0);
+        assert_eq!(captions[0].1, at);
+        assert!(
+            workflow()
+                .cardinalities(0, &camera, 800.0, 600.0)
+                .is_empty()
+        );
     }
 
     #[test]

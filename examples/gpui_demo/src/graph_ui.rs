@@ -132,6 +132,20 @@ pub(crate) fn label_element(text: String, [x, y]: [f32; 2]) -> impl IntoElement 
         .child(copy(0.0, 0xf2f6ffff))
 }
 
+/// A relation's cardinality, centred on a point of its line.
+pub(crate) fn caption_element(text: String, [x, y]: [f32; 2]) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(x - 14.0))
+        .top(px(y - 9.0))
+        .px_1()
+        .rounded_sm()
+        .bg(rgba(0x07111fe0))
+        .whitespace_nowrap()
+        .text_color(rgb(MARKED_LINK_COLOR))
+        .child(text)
+}
+
 /// The frame shared by the inspector and the search list.
 fn panel(id: (&'static str, usize), height: f32) -> gpui::Stateful<gpui::Div> {
     div()

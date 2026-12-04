@@ -133,6 +133,16 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] Late frames when maximized: the map is drawn as a cached image. (4 Dec 2026)
 - [ ] Share `GraphState` with the standalone `graph_viewer`, or retire that example.
 
+### GPUI graph program: gaps against the original viewers
+
+- [x] Column links in the schema inspector and cardinalities on the selected table's lines. (4 Dec 2026)
+- [x] Script and request body files in the inspector. (4 Dec 2026)
+- [x] Undo moves with Shift+Backspace. (4 Dec 2026)
+- [ ] Switching between the workflows of a folder.
+- [ ] Left-to-right layout (`FORGE_FLOW_DIRECTION=right`).
+- [ ] Dimming around a container zoomed into, and unrelated tables around a selected one.
+- [ ] Keys agreed: F and the arrows differ from the originals.
+
 ### M3: A richer engine (18 to 30 days)
 
 - [ ] Labels in 3D (decide D2 first).
@@ -147,7 +157,8 @@ Effort is in focused working days for one developer. Tick an item here when it i
 
 ### M5: GPUI integration (spike 3 to 5 days, then unknown)
 
-- [ ] Spike: how GPUI presents an external texture on Windows, macOS and Linux; document it.
+- [x] Spike: how GPUI presents an external texture on Windows, macOS and Linux; document it.
+  (4 Dec 2026, from the sources; `docs/GPUI_INTEGRATION.md`)
 - [ ] Decide D4, then implement the chosen path.
 
 ### Last
