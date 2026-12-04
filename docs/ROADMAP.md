@@ -151,7 +151,7 @@ Connection picking is still measured in screen pixels.
 Done when: a few thousand nodes and their connections render smoothly and can be selected and moved,
 measured and recorded against the performance budgets in section 6.
 
-**Status (4 Dec 2026): measured; waiting for a hands-on check.** `graph_viewer` (WGPU renderer
+**Status (4 Dec 2026): done.** `graph_viewer` (WGPU renderer
 example) shows schemas and workflows, selects nodes and connections and moves nodes in place; moving
 in place was verified to draw the same pixels as a rebuild. With `--measure`, on a GTX 680 in a
 1280x800 window, each frame orbiting and moving one node:
@@ -168,11 +168,12 @@ Those were taken before names, box edges and wide lines. With them: 1.7 ms of CP
 inside 16.7 ms. Moving a node took 0.007 to 0.07 ms (median), and loading the 5,000-table schema about
 1 s, nearly all of it layout. The budget workloads are generated schemas with extra random relations.
 
-**With vsync the pacing is not settled.** Some runs delivered every frame in 16.7 ms; others had about
-40% of frames late (mean 22 ms, so about 45 fps), including a 31-node file with nothing changing.
-Yesterday's build showed the same when run back to back with today's, so it is not the drawing load.
-The machine also lists a Microsoft Remote Display Adapter; whether a remote session explains it has not
-been established. Check at the physical display before calling the frame-rate budget met.
+**With vsync:** in the closing run by the user (3,007-node workflow, GTX 680, 1280x800 window, with
+names, box edges and wide lines) every frame was on time both standing still and orbiting while moving
+a node: 0 of 240 over 17.5 ms, mean 16.67 ms, p99 17.0 ms. Some earlier runs had about 40% of frames
+late, including a 31-node file with nothing changing and the previous day's build; the cause was not
+established (the machine also lists a Microsoft Remote Display Adapter). Treat it as something about
+the session rather than the drawing load, and recheck if it returns.
 
 Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 

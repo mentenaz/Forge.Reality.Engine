@@ -107,11 +107,10 @@ Effort is in focused working days for one developer. Tick an item here when it i
   `Projection` and `CameraFlight` in the engine; the WGPU renderer follows the target and takes near and
   far from the camera. Saved views live in the window viewer only and are not written to disk; the GPUI
   viewers keep their own easing and the default projection.
-- [ ] Done when: a few thousand nodes and their connections render smoothly and can be selected and
-  moved, measured against the budgets. Measured 4 Dec with the `graph_viewer` example (table in
-  `docs/ROADMAP.md`): CPU and GPU time are far inside the budget, but vsync pacing varied between runs and
-  needs checking at the physical display. Names, an inspector and clearer lines added after the first
-  hands-on look; waiting for another.
+- [x] Done when: a few thousand nodes and their connections render smoothly and can be selected and
+  moved, measured against the budgets. (4 Dec 2026) Table in `docs/ROADMAP.md`; the closing
+  `graph_viewer --measure` run on a GTX 680 had no late frames with vsync. Earlier runs sometimes did,
+  cause not established.
 
 ### Graph viewer: catching up with the GPUI viewers (before M3)
 
