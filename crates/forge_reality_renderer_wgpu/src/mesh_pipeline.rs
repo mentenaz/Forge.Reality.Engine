@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The shaders and pipelines for faces and the selection outline.
+
+use crate::DEPTH_FORMAT;
+use crate::geometry::Vertex;
+
+pub(crate) const SHADER: &str = r#"
+struct Camera {
+    rotation: vec4<f32>,
+    zoom_distance: vec4<f32>,
+    viewport: vec4<f32>,
+};
+
+// World to view space by a unit quaternion (xyz, w).
+fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+@group(0) @binding(0)
+var<uniform> camera: Camera;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) object_id: f32,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    // Flat: smooth interpolation can turn 7.0 into 6.9999995 at some
+    // pixels, and the fragment shader compares it exactly.
+    @location(1) @interpolate(flat) object_id: f32,
+    @location(2) normal: vec3<f32>,
+};
+
+@vertex
+fn vertex_main(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    let zoom = camera.zoom_distance.x;
+    let camera_distance = camera.zoom_distance.y;
+
+    let view = rotate(camera.rotation, input.position);
+    let view_x = view.x;
+    let view_y = view.y;
+    let view_distance = camera_distance - view.z;
+    let far = 100.0;
+    let near = 0.1;
+    let depth_scale = far / (far - near);
+    let depth_offset = far * near / (far - near);
+    let clip_scale = camera.viewport.z * zoom * 2.0 / camera.viewport.x * camera_distance;
+    output.position = vec4<f32>(
+        view_x * clip_scale,
+        view_y * clip_scale * camera.viewport.x / camera.viewport.y,
+        depth_scale * view_distance - depth_offset,
+        view_distance,
+    );
+    output.normal = normalize(input.normal);
+    output.color = input.color;
+    output.object_id = input.object_id;
+    return output;
+}
+
+@fragment
+fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let light_direction = normalize(vec3<f32>(-0.45, 0.8, 0.55));
+    let diffuse = max(dot(normalize(input.normal), light_direction), 0.0);
+    let lighting = 0.28 + 0.72 * diffuse;
+    if input.object_id == camera.viewport.w {
+        return mix(input.color * lighting, vec4<f32>(1.0, 0.78, 0.12, 1.0), 0.72);
+    }
+    return vec4<f32>(input.color.rgb * lighting, input.color.a);
+}
+"#;
+
+pub(crate) const OUTLINE_SHADER: &str = r#"
+struct Camera {
+    rotation: vec4<f32>,
+    zoom_distance: vec4<f32>,
+    viewport: vec4<f32>,
+};
+
+// World to view space by a unit quaternion (xyz, w).
+fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+@group(0) @binding(0)
+var<uniform> camera: Camera;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) object_id: f32,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    // Flat: smooth interpolation can turn 7.0 into 6.9999995 at some
+    // pixels, and the fragment shader compares it exactly.
+    @location(1) @interpolate(flat) object_id: f32,
+};
+
+@vertex
+fn vertex_main(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    let view = rotate(camera.rotation, input.position);
+    let view_x = view.x;
+    let view_y = view.y;
+    let distance = camera.zoom_distance.y - view.z;
+    let far = 100.0;
+    let near = 0.1;
+    let clip_scale = camera.viewport.z * camera.zoom_distance.x * 2.0
+        / camera.viewport.x * camera.zoom_distance.y;
+    output.position = vec4<f32>(
+        view_x * clip_scale,
+        view_y * clip_scale * camera.viewport.x / camera.viewport.y,
+        far / (far - near) * distance - far * near / (far - near),
+        distance,
+    );
+    output.color = input.color;
+    output.object_id = input.object_id;
+    return output;
+}
+
+@fragment
+fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    if input.object_id != camera.viewport.w {
+        discard;
+    }
+    return input.color;
+}
+"#;
+
+pub(crate) fn create_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("forge_reality_shader"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("forge_reality_depth_pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex_main"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3,
+                    1 => Float32x3,
+                    2 => Float32x4,
+                    3 => Float32
+                ],
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fragment_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub(crate) fn create_outline_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("forge_reality_outline_shader"),
+        source: wgpu::ShaderSource::Wgsl(OUTLINE_SHADER.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("forge_reality_outline_pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex_main"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3,
+                    1 => Float32x3,
+                    2 => Float32x4,
+                    3 => Float32
+                ],
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fragment_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
