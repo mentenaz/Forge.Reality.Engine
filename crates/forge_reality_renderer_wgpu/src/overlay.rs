@@ -100,6 +100,111 @@ fn push_shape(vertices: &mut Vec<InspectorVertex>, shape: &ScreenShape, [width, 
     }
 }
 
+/// Padding around and height of the rows of a pop-up list, at scale 1.
+const POPUP_PADDING: f32 = 8.0;
+const POPUP_ROW: f32 = 16.0;
+
+/// A list over everything else, such as a context menu.
+#[derive(Clone, Copy, Debug)]
+pub struct Popup<'a> {
+    /// Where it was asked for; it moves as needed to stay in the window.
+    pub position: [f32; 2],
+    /// One row each; an empty string is a dividing line.
+    pub rows: &'a [String],
+    pub highlighted: Option<usize>,
+}
+
+impl Popup<'_> {
+    /// Left, top, right, bottom on a window of this size; `None` without rows
+    /// or with a position that is not finite.
+    pub fn bounds(&self, width: u32, height: u32, scale: u32) -> Option<[f32; 4]> {
+        let factor = scale.clamp(1, 4) as f32;
+        let [x, y] = self.position;
+        if self.rows.is_empty() || !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let longest = self.rows.iter().map(|row| row.chars().count()).max()?;
+        let wide = (longest as f32 * CHARACTER_SIZE + 2.0 * POPUP_PADDING) * factor;
+        let tall = (self.rows.len() as f32 * POPUP_ROW + 2.0 * POPUP_PADDING) * factor;
+        let left = x.min(width as f32 - wide).max(0.0);
+        let top = y.min(height as f32 - tall).max(0.0);
+        Some([left, top, left + wide, top + tall])
+    }
+
+    /// The row under a pixel; `None` outside the list.
+    pub fn row_at(&self, width: u32, height: u32, scale: u32, [x, y]: [f32; 2]) -> Option<usize> {
+        let [left, top, right, bottom] = self.bounds(width, height, scale)?;
+        let factor = scale.clamp(1, 4) as f32;
+        let down = (y - top) / factor - POPUP_PADDING;
+        if !((left..right).contains(&x) && y < bottom && down >= 0.0) {
+            return None;
+        }
+        let row = (down / POPUP_ROW) as usize;
+        (row < self.rows.len()).then_some(row)
+    }
+}
+
+fn push_popup(
+    vertices: &mut Vec<InspectorVertex>,
+    popup: &Popup<'_>,
+    scale: u32,
+    [width, height]: [u32; 2],
+) {
+    let Some([left, top, right, bottom]) = popup.bounds(width, height, scale) else {
+        return;
+    };
+    let factor = scale.clamp(1, 4) as f32;
+    let mut rect = |bounds, color, alpha| {
+        let shape = ScreenShape::Rect {
+            bounds,
+            color,
+            alpha,
+        };
+        push_shape(vertices, &shape, [width, height]);
+    };
+    // A rim, then the face.
+    let rim = factor;
+    rect(
+        [left - rim, top - rim, right + rim, bottom + rim],
+        0x2f6f8f,
+        1.0,
+    );
+    rect([left, top, right, bottom], 0x0b121d, 0.98);
+    let row_top = |row: usize| top + (POPUP_PADDING + row as f32 * POPUP_ROW) * factor;
+    for (row, text) in popup.rows.iter().enumerate() {
+        let y = row_top(row);
+        if text.is_empty() {
+            let middle = y + POPUP_ROW * factor / 2.0;
+            rect(
+                [
+                    left + 4.0 * factor,
+                    middle,
+                    right - 4.0 * factor,
+                    middle + factor,
+                ],
+                0x2a3a50,
+                1.0,
+            );
+        } else if popup.highlighted == Some(row) {
+            rect([left, y, right, y + POPUP_ROW * factor], 0x1f5f86, 1.0);
+        }
+    }
+    for (row, text) in popup.rows.iter().enumerate() {
+        let position = [
+            left + POPUP_PADDING * factor,
+            row_top(row) + (POPUP_ROW - CHARACTER_SIZE) * factor / 2.0,
+        ];
+        push_text(
+            vertices,
+            text,
+            position,
+            CHARACTER_SIZE * factor,
+            [0.92, 0.95, 1.0, 1.0],
+            [width, height],
+        );
+    }
+}
+
 /// What to draw over a frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Overlay<'a> {
@@ -109,6 +214,8 @@ pub struct Overlay<'a> {
     /// Lines of the panel on the right; the first is its title. No panel when
     /// empty.
     pub panel: &'a [String],
+    /// Drawn over all the rest.
+    pub popup: Option<Popup<'a>>,
     /// Whole-number enlargement of the 8 pixel font, for dense displays.
     pub scale: u32,
 }
@@ -291,12 +398,15 @@ pub(crate) fn overlay_vertices(
             );
         }
     }
+    if let Some(popup) = &overlay.popup {
+        push_popup(&mut vertices, popup, overlay.scale, [width, height]);
+    }
     vertices
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Overlay, ScreenShape, TextLabel, overlay_vertices};
+    use super::{Overlay, Popup, ScreenShape, TextLabel, overlay_vertices};
 
     fn label(text: &str, position: [f32; 2]) -> TextLabel {
         TextLabel {
@@ -312,6 +422,7 @@ mod tests {
             labels: &labels,
             shapes: &[],
             panel: &[],
+            popup: None,
             scale: 1,
         };
         assert_eq!(overlay_vertices(&overlay, 800, 600).len(), 3 * 2 * 6);
@@ -327,6 +438,7 @@ mod tests {
                 labels: &[],
                 shapes: &[],
                 panel: &panel,
+                popup: None,
                 scale,
             };
             let [left, top, ..] = overlay.panel_bounds(1600, 900).expect("a panel");
@@ -365,6 +477,7 @@ mod tests {
                 labels: &[],
                 shapes: &[],
                 panel: &panel,
+                popup: None,
                 scale,
             };
             // The first fits; the second loses one character and gains two
@@ -382,6 +495,7 @@ mod tests {
             labels: &labels,
             shapes: &[],
             panel: &panel,
+            popup: None,
             scale: 1,
         };
         let [left, _, right, bottom] = overlay.panel_bounds(1000, 600).expect("a panel");
@@ -419,6 +533,7 @@ mod tests {
             labels: &[],
             shapes: &shapes,
             panel: &[],
+            popup: None,
             scale: 1,
         };
         let vertices = overlay_vertices(&overlay, 800, 600);
@@ -433,5 +548,37 @@ mod tests {
             .iter()
             .fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
         assert!((high - low - 4.0 / 600.0).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn a_popup_stays_in_the_window_and_finds_the_row_under_the_pointer() {
+        let rows = ["Fit all".to_owned(), String::new(), "Top view".to_owned()];
+        let popup = |position| Popup {
+            position,
+            rows: &rows,
+            highlighted: Some(2),
+        };
+        // Eight characters wide plus padding; three rows plus padding.
+        assert_eq!(
+            popup([100.0, 50.0]).bounds(800, 600, 1),
+            Some([100.0, 50.0, 180.0, 114.0])
+        );
+        let corner = popup([795.0, 595.0]).bounds(800, 600, 1).expect("bounds");
+        assert_eq!(corner, [720.0, 536.0, 800.0, 600.0]);
+        let shown = popup([100.0, 50.0]);
+        assert_eq!(shown.row_at(800, 600, 1, [110.0, 60.0]), Some(0));
+        assert_eq!(shown.row_at(800, 600, 1, [110.0, 92.0]), Some(2));
+        assert_eq!(shown.row_at(800, 600, 1, [110.0, 52.0]), None);
+        assert_eq!(shown.row_at(800, 600, 1, [99.0, 60.0]), None);
+        assert_eq!(popup([f32::NAN, 0.0]).bounds(800, 600, 1), None);
+        let overlay = Overlay {
+            labels: &[],
+            shapes: &[],
+            panel: &[],
+            popup: Some(shown),
+            scale: 1,
+        };
+        // Rim, face, divider, highlight, and a quad for each letter.
+        assert_eq!(overlay_vertices(&overlay, 800, 600).len(), (4 + 6 + 7) * 6);
     }
 }

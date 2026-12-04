@@ -19,12 +19,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, ensure};
 use forge_reality_engine::{
-    Camera, CameraFlight, ConnectionBatch, GraphMap, GraphView, Projection, SchemaScene,
-    ScrollPanel, SearchBox, WorkflowScene, glam::Vec3, parse_schema, parse_workflow,
+    Camera, CameraFlight, ConnectionBatch, GraphMap, GraphView, Menu, MenuAction, Projection,
+    SchemaScene, ScrollPanel, SearchBox, WorkflowScene, glam::Vec3, parse_schema, parse_workflow,
     parse_workflow_layout,
 };
 use forge_reality_renderer_wgpu::{
-    CHARACTER_SIZE, GpuMeshRenderer, Overlay, ScreenShape, TextLabel,
+    CHARACTER_SIZE, GpuMeshRenderer, Overlay, Popup, ScreenShape, TextLabel,
 };
 use winit::{
     application::ApplicationHandler,
@@ -67,6 +67,8 @@ const IMAGE_PATH: &str = "target/graph.ppm";
 const CLOSE_IMAGE_PATH: &str = "target/graph-focus.ppm";
 /// And with a search open.
 const SEARCH_IMAGE_PATH: &str = "target/graph-search.ppm";
+/// And with a node's menu open.
+const MENU_IMAGE_PATH: &str = "target/graph-menu.ppm";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Selection {
@@ -86,6 +88,8 @@ struct Session {
     search: SearchBox,
     searching: bool,
     show_map: bool,
+    /// The open right-click menu and where it was asked for.
+    menu: Option<(Menu, [f32; 2])>,
 }
 
 impl Session {
@@ -126,6 +130,7 @@ impl Session {
             search: SearchBox::new(),
             searching: false,
             show_map: true,
+            menu: None,
         })
     }
 
@@ -374,9 +379,41 @@ impl Session {
         Text {
             labels,
             shapes: self.map_shapes(camera, width, height, scale),
+            menu: self
+                .menu
+                .as_ref()
+                .map(|(menu, position)| (menu.labels(), *position, menu.cursor())),
             panel,
             scale,
         }
+    }
+
+    /// Opens the menu for `node`, or for the background, at a pixel.
+    fn open_menu(&mut self, node: Option<usize>, position: [f32; 2]) {
+        let menu = self.view.menu(node);
+        self.searching = false;
+        self.menu = (!menu.is_empty()).then_some((menu, position));
+    }
+
+    /// `camera` moved to put the selected node in the middle of the space
+    /// beside the panel, without coming closer.
+    fn centred(&self, camera: Camera, width: f32, height: f32, scale: u32) -> Option<Camera> {
+        let zoomed = self.focus(camera, width, height, scale)?;
+        let covered = self
+            .text(&camera, width, height, scale)
+            .overlay()
+            .panel_bounds(width as u32, height as u32)
+            .map_or(0.0, |bounds| width - bounds[0]);
+        let Some(Selection::Node(node)) = self.selection else {
+            return Some(zoomed);
+        };
+        let point = self.view.transform(node)?.translation;
+        let mut goal = Camera {
+            target: point,
+            ..camera
+        };
+        goal.target = goal.target_for_screen_offset(point, [-covered / 2.0, 0.0], width, height);
+        Some(goal)
     }
 
     /// Where to fly to look closely at the selection, keeping it clear of
@@ -482,6 +519,8 @@ struct Text {
     labels: Vec<TextLabel>,
     shapes: Vec<ScreenShape>,
     panel: Vec<String>,
+    /// The menu's rows, position and highlighted row.
+    menu: Option<(Vec<String>, [f32; 2], usize)>,
     scale: u32,
 }
 
@@ -490,6 +529,14 @@ impl Text {
         Overlay {
             labels: &self.labels,
             shapes: &self.shapes,
+            popup: self
+                .menu
+                .as_ref()
+                .map(|(rows, position, highlighted)| Popup {
+                    position: *position,
+                    rows,
+                    highlighted: Some(*highlighted),
+                }),
             panel: &self.panel,
             scale: self.scale,
         }
@@ -595,6 +642,13 @@ fn measure_offscreen(path: &Path) -> anyhow::Result<()> {
     let image = renderer.render_scene_rgba_with_overlay(&fitted, WIDTH, HEIGHT, &text.overlay())?;
     write_image(Path::new(SEARCH_IMAGE_PATH), &image)?;
     session.searching = false;
+    session.select(&mut renderer, Some(Selection::Node(busiest_for_picture)))?;
+    let camera = session.focus(fitted, width, height, 1).unwrap_or(fitted);
+    session.open_menu(Some(busiest_for_picture), [width * 0.2, height * 0.45]);
+    let text = session.text(&camera, width, height, 1);
+    let image = renderer.render_scene_rgba_with_overlay(&camera, WIDTH, HEIGHT, &text.overlay())?;
+    write_image(Path::new(MENU_IMAGE_PATH), &image)?;
+    session.menu = None;
     session.select(&mut renderer, None)?;
 
     // Select and move things, then compare with a rebuild from scratch.
@@ -813,6 +867,12 @@ struct Viewer {
     /// The node being dragged, if the press began on the selected one.
     carrying: Option<usize>,
     panning: bool,
+    /// Where the right button went down, while it is held.
+    right_press: Option<[f64; 2]>,
+    /// The last thing done from the menu, shown in the title.
+    notice: Option<String>,
+    /// Kept open: some systems drop the contents with it.
+    clipboard: Option<arboard::Clipboard>,
     /// Whether the press under way began on the map.
     on_map: bool,
     modifiers: ModifiersState,
@@ -875,6 +935,7 @@ impl Viewer {
             println!("/ or Ctrl+F: search | N / Shift+N: next or previous match");
             println!("Over the inspector: scroll or PageUp/PageDown to read on");
             println!("Map: click or drag to look there | M: hide or show it");
+            println!("Right click: menu for the box or the view");
         }
         Ok(Self {
             window,
@@ -891,6 +952,9 @@ impl Viewer {
             dragged: false,
             carrying: None,
             panning: false,
+            right_press: None,
+            notice: None,
+            clipboard: None,
             on_map: false,
             modifiers: ModifiersState::default(),
             last_click: None,
@@ -948,6 +1012,97 @@ impl Viewer {
         self.session.map(width, height, display_scale(&self.window))
     }
 
+    /// The menu row under the pointer.
+    fn menu_row(&self) -> Option<usize> {
+        let (menu, position) = self.session.menu.as_ref()?;
+        let rows = menu.labels();
+        Popup {
+            position: *position,
+            rows: &rows,
+            highlighted: None,
+        }
+        .row_at(
+            self.configuration.width,
+            self.configuration.height,
+            display_scale(&self.window),
+            self.pixel(),
+        )
+    }
+
+    fn right_button(&mut self, state: ElementState) -> anyhow::Result<()> {
+        if state == ElementState::Pressed {
+            self.flight = None;
+            self.session.menu = None;
+            self.right_press = Some(self.pointer);
+            self.panning = false;
+        } else {
+            let still = self.right_press.take().is_some() && !self.panning;
+            self.panning = false;
+            let on_map = self.map().is_some_and(|map| map.contains(self.pixel()));
+            if still && !on_map && !self.over_panel() {
+                let (width, height) = self.size();
+                let node = self
+                    .session
+                    .view
+                    .pick_node(&self.camera, self.pixel(), width, height);
+                if let Some(node) = node {
+                    self.session
+                        .select(&mut self.renderer, Some(Selection::Node(node)))?;
+                }
+                let at = self.pixel();
+                self.session.open_menu(node, at);
+            }
+        }
+        self.window.request_redraw();
+        Ok(())
+    }
+
+    /// Carries out a menu choice.
+    fn run(&mut self, action: MenuAction) -> anyhow::Result<()> {
+        let (width, height) = self.size();
+        let scale = display_scale(&self.window);
+        self.notice = None;
+        let whole = |viewer: &Self, view| viewer.session.fitted(view, width, height);
+        match action {
+            MenuAction::Focus(node) => {
+                self.session
+                    .select(&mut self.renderer, Some(Selection::Node(node)))?;
+                if let Some(goal) = self.session.centred(self.camera, width, height, scale) {
+                    self.fly_to(goal);
+                }
+            }
+            MenuAction::ZoomInto(node) | MenuAction::GoTo(node) => {
+                self.session
+                    .select(&mut self.renderer, Some(Selection::Node(node)))?;
+                self.fly_to_selection();
+            }
+            MenuAction::Copy { what, text } => {
+                self.notice = Some(match self.copy(text) {
+                    Ok(()) => format!("copied {what}"),
+                    Err(error) => format!("could not copy {what}: {error}"),
+                });
+            }
+            MenuAction::Host(event) => {
+                // There is no host application here to act on it.
+                println!("event: {event:?}");
+                self.notice = Some("request printed to the console".to_owned());
+            }
+            MenuAction::WholeGraph => self.fly_to(whole(self, self.camera)),
+            MenuAction::FrontView => self.fly_to(whole(self, Camera::front())),
+            MenuAction::TopView => self.fly_to(whole(self, Camera::top())),
+            MenuAction::IsometricView => self.fly_to(whole(self, Camera::isometric())),
+        }
+        Ok(())
+    }
+
+    fn copy(&mut self, text: String) -> Result<(), arboard::Error> {
+        let clipboard = match &mut self.clipboard {
+            Some(clipboard) => clipboard,
+            empty => empty.insert(arboard::Clipboard::new()?),
+        };
+        clipboard.set_text(text)
+    }
+
     /// Takes the search result under the pointer, if there is one.
     fn click_result(&mut self) -> anyhow::Result<()> {
         let (width, height) = self.size();
@@ -987,6 +1142,19 @@ impl Viewer {
             (position.x - previous[0]) as f32,
             (position.y - previous[1]) as f32,
         ];
+        if self.session.menu.is_some() {
+            if let Some(row) = self.menu_row()
+                && let Some((menu, _)) = self.session.menu.as_mut()
+                && menu.choose(row)
+            {
+                self.window.request_redraw();
+            }
+            return Ok(());
+        }
+        // A right press that travels is a pan; one that does not opens the menu.
+        if let Some(origin) = self.right_press {
+            self.panning |= (position.x - origin[0]).hypot(position.y - origin[1]) > CLICK_SLOP;
+        }
         if self.on_map {
             // Drag the view about; no easing, it follows the pointer.
             if let Some(map) = self.map() {
@@ -1028,6 +1196,19 @@ impl Viewer {
     fn left_button(&mut self, state: ElementState) -> anyhow::Result<()> {
         let (width, height) = self.size();
         if state == ElementState::Pressed {
+            // With a menu open a click only chooses from it or closes it.
+            if self.session.menu.is_some() {
+                let row = self.menu_row();
+                if let Some((mut menu, _)) = self.session.menu.take()
+                    && let Some(row) = row
+                    && menu.choose(row)
+                    && let Some(action) = menu.chosen()
+                {
+                    self.run(action.clone())?;
+                }
+                self.window.request_redraw();
+                return Ok(());
+            }
             if self.over_panel() {
                 if self.session.searching {
                     self.click_result()?;
@@ -1079,6 +1260,23 @@ impl Viewer {
 
     fn key(&mut self, key: &Key, text: Option<&str>) -> anyhow::Result<()> {
         let (width, height) = self.size();
+        if let Some((menu, _)) = self.session.menu.as_mut() {
+            match key {
+                Key::Named(NamedKey::ArrowUp) => menu.step(false),
+                Key::Named(NamedKey::ArrowDown) => menu.step(true),
+                Key::Named(NamedKey::Enter) => {
+                    let action = menu.chosen().cloned();
+                    self.session.menu = None;
+                    if let Some(action) = action {
+                        self.run(action)?;
+                    }
+                }
+                Key::Named(NamedKey::Escape) => self.session.menu = None,
+                _ => {}
+            }
+            self.window.request_redraw();
+            return Ok(());
+        }
         if self.session.searching {
             if self.session.search_key(&mut self.renderer, key, text)? {
                 self.fly_to_selection();
@@ -1150,9 +1348,12 @@ impl Viewer {
             None => String::new(),
         };
         self.window.set_title(&format!(
-            "Graph viewer | {} nodes, {} connections{selected}",
+            "Graph viewer | {} nodes, {} connections{selected}{}",
             self.session.view.node_count(),
             self.session.view.link_count(),
+            self.notice
+                .as_ref()
+                .map_or_else(String::new, |notice| format!(" | {notice}")),
         ));
     }
 
@@ -1278,11 +1479,9 @@ impl Viewer {
                 state,
                 button: MouseButton::Right,
                 ..
-            } if interactive => {
-                self.flight = None;
-                self.panning = state == ElementState::Pressed;
-            }
+            } if interactive => self.right_button(state)?,
             WindowEvent::MouseWheel { delta, .. } if interactive => {
+                self.session.menu = None;
                 let scroll = match delta {
                     MouseScrollDelta::LineDelta(_, vertical) => vertical,
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / 40.0,
@@ -1498,6 +1697,27 @@ mod tests {
         assert!(session.map_shapes(&camera, 1280.0, 800.0, 1).is_empty());
         session.show_map = true;
         assert!(session.map(100.0, 100.0, 1).is_none(), "too small a window");
+    }
+
+    #[test]
+    fn the_menu_is_drawn_where_asked_and_focusing_keeps_the_zoom() {
+        let mut session = session();
+        let (width, height) = (1280.0, 800.0);
+        let camera = session.fitted(Camera::isometric(), width, height);
+        session.open_menu(None, [40.0, 50.0]);
+        let text = session.text(&camera, width, height, 1);
+        let popup = text.overlay().popup.expect("a menu");
+        assert_eq!((popup.position, popup.highlighted), ([40.0, 50.0], Some(0)));
+        assert_eq!(popup.rows[0], "Fit all");
+        session.open_menu(Some(session.view.node_count()), [0.0, 0.0]);
+        assert!(session.menu.is_none(), "nothing to offer");
+
+        session.set_selection(Some(Selection::Node(0)));
+        let goal = session.centred(camera, width, height, 1).expect("selected");
+        assert_eq!(goal.zoom, camera.zoom);
+        let at = session.view.transform(0).expect("node").translation;
+        let [_, y] = goal.project_point(at, width, height);
+        assert!((y - height / 2.0).abs() < 1.0, "{y}");
     }
 
     #[test]

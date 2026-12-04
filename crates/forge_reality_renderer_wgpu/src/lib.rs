@@ -26,7 +26,7 @@ use crate::inspector::{
 use crate::mesh_pipeline::{create_edge_pipeline, create_outline_pipeline, create_pipeline};
 use crate::overlay::overlay_vertices;
 pub use crate::overlay::{
-    CHARACTER_SIZE, Overlay, PANEL_MARGIN, PANEL_WIDTH, ScreenShape, TextLabel,
+    CHARACTER_SIZE, Overlay, PANEL_MARGIN, PANEL_WIDTH, Popup, ScreenShape, TextLabel,
 };
 use crate::scene_buffers::SceneBuffers;
 use crate::timing::{

@@ -16,6 +16,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- A right-click menu in the graph viewer: for a node, focusing, zooming into a container, jumping to
+  connected nodes, copying its path, id, inputs or columns, and (for workflows) requests for a host
+  application, which are printed to the console here; on the background, fit all and the view
+  directions. `Menu`, `MenuAction` and `GraphView::menu` in the engine; `Popup` and `Overlay::popup` in
+  the renderer; `arboard` as a development dependency for the clipboard.
 - A map in the graph viewer: the whole graph from above in the lower left corner, with what the camera
   sees outlined and the selection marked. Click or drag it to look there; `M` hides it. `GraphMap` and
   `GraphView::map` in the engine; `ScreenShape` and `Overlay::shapes` in the renderer.
@@ -130,6 +135,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- `Overlay` has a new field, `popup`.
 - `Overlay` has a new field, `shapes`.
 - `set_edges_visible` no longer outlines objects only a few pixels wide on screen, which made large
   scenes look pale seen whole.
