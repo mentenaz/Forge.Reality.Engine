@@ -16,6 +16,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- `GraphView` (roadmap M2): a schema or workflow as boxes and connections, with moves that report what
+  changed; `ConnectionBatch::replace` and `ConnectionBatch::pick`, `SchemaScene::move_table`,
+  `Mesh::recolored`, and `GpuMeshRenderer::update_connections` to send only changed connections. The new
+  `graph_viewer` example shows a schema or workflow file in the WGPU renderer, with selection and moving,
+  and measures itself with `--measure`.
 - Camera upgrades (roadmap M2): `Projection` (camera distance, near and far, and optionally moving the
   camera back when zooming out, so large scenes fit; `Projection::for_scene`), `Camera::lens`, and
   `CameraFlight` for eased moves between views. The window viewer pans with a right drag, flies to the

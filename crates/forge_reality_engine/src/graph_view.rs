@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A database schema or a workflow seen as what a renderer needs: boxes, the
+//! connections between them, and moves that say what changed.
+
+use glam::Vec3;
+
+use crate::{
+    Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, ContainerKind, Mesh, NodeKind,
+    SchemaScene, Transform, WorkflowScene,
+};
+
+/// How close, in world units, connection curves are followed.
+const TOLERANCE: f32 = 0.01;
+
+enum Source {
+    Schema(SchemaScene),
+    Workflow(WorkflowScene),
+}
+
+/// What a move changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Moved {
+    /// Nodes whose transform changed: the moved one and all it contains.
+    pub nodes: Vec<usize>,
+    /// Connections with an end on one of those nodes, each listed once.
+    pub links: Vec<usize>,
+}
+
+/// A schema or workflow as numbered boxes and numbered connections. Node
+/// numbers are table or workflow node indices; connection numbers are
+/// relation or edge indices.
+pub struct GraphView {
+    source: Source,
+    links: Vec<(usize, usize)>,
+    /// For each node, the connections that end on it.
+    incident: Vec<Vec<usize>>,
+    /// One box per color.
+    meshes: Vec<Mesh>,
+    /// For each node, which of `meshes` it is.
+    mesh_of: Vec<usize>,
+    arrow: Arrow,
+}
+
+const TABLE: u32 = 0x1d5f8a;
+const ACTION: u32 = 0x1d5f8a;
+const CONTAINER: u32 = 0x3b2f66;
+const CONDITION: u32 = 0x7a5a14;
+const LANE: u32 = 0x24324f;
+
+impl GraphView {
+    pub fn from_schema(scene: SchemaScene) -> Self {
+        let links = scene.links().to_vec();
+        let mesh_of = vec![0; scene.nodes().len()];
+        Self::build(Source::Schema(scene), links, &[TABLE], mesh_of)
+    }
+
+    pub fn from_workflow(scene: WorkflowScene) -> Self {
+        let links = scene
+            .workflow()
+            .edges
+            .iter()
+            .map(|edge| (edge.from, edge.to))
+            .collect();
+        let mesh_of = scene
+            .workflow()
+            .nodes
+            .iter()
+            .map(|node| match node.kind {
+                NodeKind::Action => 0,
+                NodeKind::Container(ContainerKind::If | ContainerKind::Try) => 2,
+                NodeKind::Container(_) => 1,
+                NodeKind::Lane(_) => 3,
+            })
+            .collect();
+        Self::build(
+            Source::Workflow(scene),
+            links,
+            &[ACTION, CONTAINER, CONDITION, LANE],
+            mesh_of,
+        )
+    }
+
+    fn build(
+        source: Source,
+        links: Vec<(usize, usize)>,
+        colors: &[u32],
+        mesh_of: Vec<usize>,
+    ) -> Self {
+        let mut incident = vec![Vec::new(); mesh_of.len()];
+        for (link, &(from, to)) in links.iter().enumerate() {
+            for node in [Some(from), (to != from).then_some(to)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(list) = incident.get_mut(node) {
+                    list.push(link);
+                }
+            }
+        }
+        let cube = Mesh::cube();
+        let meshes = colors.iter().map(|&color| cube.recolored(color)).collect();
+        let mut view = Self {
+            source,
+            links,
+            incident,
+            meshes,
+            mesh_of,
+            arrow: Arrow {
+                length: 0.0,
+                width: 0.0,
+            },
+        };
+        // Arrowheads sized from a typical box.
+        let mut widths: Vec<f32> = (0..view.node_count())
+            .filter_map(|node| view.transform(node))
+            .map(|transform| transform.scale[0].abs().min(transform.scale[2].abs()))
+            .collect();
+        widths.sort_by(f32::total_cmp);
+        let typical = widths.get(widths.len() / 2).copied().unwrap_or(0.1);
+        view.arrow = Arrow {
+            length: typical * 0.7,
+            width: typical * 0.55,
+        };
+        view
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.mesh_of.len()
+    }
+
+    pub fn link_count(&self) -> usize {
+        self.links.len()
+    }
+
+    /// The two nodes of a connection, from and to.
+    pub fn link(&self, link: usize) -> Option<(usize, usize)> {
+        self.links.get(link).copied()
+    }
+
+    /// The connections that end on `node`.
+    pub fn links_of(&self, node: usize) -> &[usize] {
+        self.incident.get(node).map_or(&[], Vec::as_slice)
+    }
+
+    /// The table or workflow node name.
+    pub fn label(&self, node: usize) -> Option<&str> {
+        match &self.source {
+            Source::Schema(scene) => scene
+                .schema()
+                .tables
+                .get(node)
+                .map(|table| table.name.as_str()),
+            Source::Workflow(scene) => scene
+                .workflow()
+                .nodes
+                .get(node)
+                .map(|node| node.label.as_str()),
+        }
+    }
+
+    /// The box to draw for `node`, to be placed with its transform.
+    pub fn mesh(&self, node: usize) -> Option<&Mesh> {
+        self.meshes.get(*self.mesh_of.get(node)?)
+    }
+
+    pub fn transform(&self, node: usize) -> Option<Transform> {
+        match &self.source {
+            Source::Schema(scene) => scene.nodes().get(node).map(|node| node.transform),
+            Source::Workflow(scene) => scene
+                .placements()
+                .get(node)
+                .map(|placement| placement.transform),
+        }
+    }
+
+    /// The corners of every box, for fitting the camera.
+    pub fn corners(&self) -> Vec<[f32; 3]> {
+        (0..self.node_count())
+            .filter_map(|node| Some((self.mesh(node)?, self.transform(node)?)))
+            .flat_map(|(mesh, transform)| {
+                mesh.vertices()
+                    .iter()
+                    .map(move |&vertex| transform.transform_point(vertex))
+            })
+            .collect()
+    }
+
+    /// Where a connection starts and ends.
+    pub fn link_ends(&self, link: usize) -> Option<(Vec3, Vec3)> {
+        let (from, to) = match &self.source {
+            Source::Schema(scene) => scene.link_anchors(link)?,
+            Source::Workflow(scene) => scene.edge_anchors(link)?,
+        };
+        Some((from.into(), to.into()))
+    }
+
+    /// A connection as a straight arrow. Straight lines always take the same
+    /// number of segments, so moving one can be done in place.
+    pub fn connection(&self, link: usize, color: u32) -> Option<Connection> {
+        let (from, to) = self.link_ends(link)?;
+        Some(Connection::new(ConnectionPath::Line { from, to }, color).with_arrow(self.arrow))
+    }
+
+    /// Every connection, numbered as here. `color` picks each one's color.
+    /// `None` if a connection has a position that is not finite.
+    pub fn batch(&self, color: impl Fn(usize) -> u32) -> Option<ConnectionBatch> {
+        let mut batch = ConnectionBatch::new();
+        for link in 0..self.link_count() {
+            batch.push(&self.connection(link, color(link))?, TOLERANCE)?;
+        }
+        Some(batch)
+    }
+
+    /// Rewrites the listed connections of a batch made by
+    /// [`GraphView::batch`].
+    pub fn refresh(
+        &self,
+        batch: &mut ConnectionBatch,
+        links: &[usize],
+        color: impl Fn(usize) -> u32,
+    ) {
+        for &link in links {
+            if let Some(connection) = self.connection(link, color(link)) {
+                batch.replace(link, &connection, TOLERANCE);
+            }
+        }
+    }
+
+    /// The node under a screen pixel.
+    pub fn pick_node(
+        &self,
+        camera: &Camera,
+        pixel: [f32; 2],
+        width: f32,
+        height: f32,
+    ) -> Option<usize> {
+        let [x, y] = pixel;
+        match &self.source {
+            Source::Schema(scene) => scene.pick(camera, x, y, width, height),
+            Source::Workflow(scene) => scene.pick(camera, x, y, width, height),
+        }
+    }
+
+    /// Moves a node, with everything it contains, by `offset` and reports
+    /// what changed. `None`, changing nothing, for an unknown node or an
+    /// offset that is not finite.
+    pub fn move_node(&mut self, node: usize, offset: [f32; 3]) -> Option<Moved> {
+        let nodes = match &mut self.source {
+            Source::Schema(scene) => {
+                if !scene.move_table(node, offset) {
+                    return None;
+                }
+                vec![node]
+            }
+            Source::Workflow(scene) => {
+                if !scene.move_node(node, offset) {
+                    return None;
+                }
+                let graph = scene.graph();
+                let mut stack: Vec<_> = scene.object_id(node).into_iter().collect();
+                let mut within = Vec::new();
+                while let Some(id) = stack.pop() {
+                    within.extend(scene.node_of(id));
+                    stack.extend_from_slice(graph.children(id));
+                }
+                within.sort_unstable();
+                within
+            }
+        };
+        let mut links: Vec<usize> = nodes
+            .iter()
+            .flat_map(|&node| self.links_of(node).iter().copied())
+            .collect();
+        links.sort_unstable();
+        links.dedup();
+        Some(Moved { nodes, links })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{parse_schema, parse_workflow};
+
+    fn schema() -> GraphView {
+        let json = r#"{"tables":[
+            {"name":"a","columns":[{"name":"id","type":"int"}]},
+            {"name":"b","columns":[{"name":"id","type":"int"}]},
+            {"name":"c","columns":[{"name":"id","type":"int"}]}],
+          "relations":[
+            {"from_table":"a","from_column":"id","to_table":"b","to_column":"id"},
+            {"from_table":"b","from_column":"id","to_table":"c","to_column":"id"},
+            {"from_table":"c","from_column":"id","to_table":"c","to_column":"id"}]}"#;
+        GraphView::from_schema(SchemaScene::new(parse_schema(json).expect("schema")))
+    }
+
+    fn workflow() -> GraphView {
+        let json = include_str!("../../../examples/workflows/Order_Processing.flow.json");
+        GraphView::from_workflow(WorkflowScene::new(
+            parse_workflow(json).expect("workflow"),
+            None,
+        ))
+    }
+
+    fn blue(_: usize) -> u32 {
+        0x4ab8d8
+    }
+
+    #[test]
+    fn connections_are_listed_on_both_their_ends_once() {
+        let view = schema();
+        assert_eq!((view.node_count(), view.link_count()), (3, 3));
+        assert_eq!(view.links_of(0), [0]);
+        assert_eq!(view.links_of(1), [0, 1]);
+        // The table that refers to itself lists that relation once.
+        assert_eq!(view.links_of(2), [1, 2]);
+        assert_eq!(view.label(2), Some("c"));
+    }
+
+    #[test]
+    fn moving_and_refreshing_equals_building_from_scratch() {
+        for mut view in [schema(), workflow()] {
+            let mut batch = view.batch(blue).expect("finite");
+            assert_eq!(batch.len(), view.link_count());
+            for step in 0..view.node_count() {
+                let node = step * 7 % view.node_count();
+                let before: Vec<_> = (0..view.node_count()).map(|n| view.transform(n)).collect();
+                let moved = view
+                    .move_node(node, [0.7, 0.1 * step as f32, -0.4])
+                    .expect("valid move");
+                assert!(moved.nodes.contains(&node));
+                // Exactly the reported nodes changed.
+                for (other, old) in before.iter().enumerate() {
+                    assert_eq!(view.transform(other) != *old, moved.nodes.contains(&other));
+                }
+                view.refresh(&mut batch, &moved.links, blue);
+                assert_eq!(batch, view.batch(blue).expect("finite"), "node {node}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_container_takes_its_contents_along() {
+        let mut view = workflow();
+        let sizes: Vec<usize> = (0..view.node_count())
+            .map(|node| {
+                view.move_node(node, [0.0, 0.0, 0.0])
+                    .expect("known node")
+                    .nodes
+                    .len()
+            })
+            .collect();
+        assert!(sizes.iter().any(|&count| count > 1), "{sizes:?}");
+        assert!(view.move_node(view.node_count(), [1.0; 3]).is_none());
+        assert!(view.move_node(0, [f32::NAN, 0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn a_moved_table_is_picked_where_it_now_is() {
+        let mut view = schema();
+        let camera = Camera::top();
+        view.move_node(0, [0.0, 3.0, 0.0]).expect("valid move");
+        let centre = view.transform(0).expect("table").translation;
+        let at = camera.project_point(centre, 800.0, 600.0);
+        assert_eq!(view.pick_node(&camera, at, 800.0, 600.0), Some(0));
+    }
+}

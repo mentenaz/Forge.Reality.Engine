@@ -201,7 +201,7 @@ impl ConnectionLayer {
             buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("forge_reality_connection_vertices"),
                 contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             }),
             vertex_count,
             ranges,
@@ -209,6 +209,46 @@ impl ConnectionLayer {
         self.count = batch.len();
         self.selected = self.selected.filter(|&index| index < self.count);
         Ok(())
+    }
+
+    /// Sends only the listed connections of `batch`, which must otherwise be
+    /// the one on the GPU. If any connection's size changed, everything is
+    /// uploaded again. Returns whether it was done in place.
+    pub(crate) fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        batch: &ConnectionBatch,
+        changed: &[usize],
+    ) -> anyhow::Result<bool> {
+        ensure!(
+            changed.iter().all(|&index| index < batch.len()),
+            "Changed connection index is outside the batch"
+        );
+        let Some(uploaded) = self
+            .uploaded
+            .as_ref()
+            .filter(|uploaded| same_layout(&uploaded.ranges, batch))
+        else {
+            self.set(device, batch)?;
+            return Ok(false);
+        };
+        for &index in changed {
+            let range = uploaded
+                .ranges
+                .get(index)
+                .context("Connection range is missing")?;
+            let vertices: Vec<GpuLineVertex> = batch
+                .vertices_of(index)
+                .iter()
+                .map(GpuLineVertex::from)
+                .collect();
+            if !vertices.is_empty() {
+                let offset = u64::from(range.start) * std::mem::size_of::<GpuLineVertex>() as u64;
+                queue.write_buffer(&uploaded.buffer, offset, bytemuck::cast_slice(&vertices));
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) fn select(&mut self, selected: Option<usize>) -> anyhow::Result<()> {
@@ -238,6 +278,16 @@ impl ConnectionLayer {
     }
 }
 
+/// Whether every connection of `batch` has the vertices it had on upload.
+fn same_layout(ranges: &[Range<u32>], batch: &ConnectionBatch) -> bool {
+    ranges.len() == batch.len()
+        && ranges.iter().enumerate().all(|(index, uploaded)| {
+            batch.range(index).is_some_and(|range| {
+                range.start == uploaded.start as usize && range.end == uploaded.end as usize
+            })
+        })
+}
+
 /// The batch as GPU vertices, with each connection's range.
 fn prepare(batch: &ConnectionBatch) -> anyhow::Result<(Vec<GpuLineVertex>, Vec<Range<u32>>)> {
     let vertices = batch.vertices().iter().map(GpuLineVertex::from).collect();
@@ -252,7 +302,7 @@ fn prepare(batch: &ConnectionBatch) -> anyhow::Result<(Vec<GpuLineVertex>, Vec<R
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuLineVertex, prepare};
+    use super::{GpuLineVertex, prepare, same_layout};
     use forge_reality_engine::{Connection, ConnectionBatch, ConnectionPath, glam::Vec3};
 
     #[test]
@@ -274,5 +324,11 @@ mod tests {
         );
         assert_eq!(vertices.len(), 4);
         assert_eq!(std::mem::size_of::<GpuLineVertex>(), 16);
+        assert!(same_layout(&ranges, &batch));
+        // Moved but the same size: in place. Longer: not.
+        batch.replace(0, &line(Vec3::ONE, Vec3::X, 1), 0.01);
+        assert!(same_layout(&ranges, &batch));
+        batch.replace(1, &line(Vec3::ONE, Vec3::X, 1), 0.01);
+        assert!(!same_layout(&ranges, &batch));
     }
 }

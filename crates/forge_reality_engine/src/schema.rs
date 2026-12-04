@@ -312,6 +312,26 @@ impl SchemaScene {
         &self.nodes
     }
 
+    /// Moves a table's box by `offset`. `false`, changing nothing, for an
+    /// unknown table or a result that is not finite.
+    pub fn move_table(&mut self, table: usize, offset: [f32; 3]) -> bool {
+        let (Some(id), Some(node)) = (self.object_id(table), self.nodes.get_mut(table)) else {
+            return false;
+        };
+        let moved = Vec3::from(node.transform.translation) + Vec3::from(offset);
+        let Some(mut local) = self.graph.local(id).copied() else {
+            return false;
+        };
+        if !moved.is_finite() {
+            return false;
+        }
+        node.transform.translation = moved.to_array();
+        local.translation = moved.to_array();
+        self.graph.set_local(id, local);
+        self.graph.update();
+        true
+    }
+
     /// Box mesh shared by every node; scale it with the node transform.
     pub fn box_mesh(&self) -> &Mesh {
         &self.mesh

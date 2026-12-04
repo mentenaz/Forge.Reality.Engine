@@ -107,6 +107,9 @@ Effort is in focused working days for one developer. Tick an item here when it i
   `Projection` and `CameraFlight` in the engine; the WGPU renderer follows the target and takes near and
   far from the camera. Saved views live in the window viewer only and are not written to disk; the GPUI
   viewers keep their own easing and the default projection.
+- [ ] Done when: a few thousand nodes and their connections render smoothly and can be selected and
+  moved, measured against the budgets. Measured 4 Dec with the `graph_viewer` example (60 fps on a GTX
+  680 up to 5,000 nodes / 10,000 connections; table in `docs/ROADMAP.md`). Waiting for a hands-on check.
 
 ### M3: A richer engine (18 to 30 days)
 

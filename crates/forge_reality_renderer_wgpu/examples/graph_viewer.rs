@@ -1,0 +1,959 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A database schema or a workflow in the WGPU renderer: boxes and arrows
+//! that can be selected and moved. Boxes carry no text.
+//!
+//! ```text
+//! cargo run --release -p forge-reality-renderer-wgpu --example graph_viewer -- <file> [--measure]
+//! ```
+//!
+//! A `*.flow.json` file is read as a workflow (with the `*.flow.layout.json`
+//! beside it, if any), anything else as a schema. `--measure` checks that
+//! moving things in place draws the same pixels as rebuilding, times the
+//! operations offscreen, then times frames in a window, still and while
+//! orbiting and moving a node every frame, and exits.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, ensure};
+use forge_reality_engine::{
+    Camera, CameraFlight, ConnectionBatch, GraphView, Projection, SchemaScene, WorkflowScene,
+    glam::Vec3, parse_schema, parse_workflow, parse_workflow_layout,
+};
+use forge_reality_renderer_wgpu::GpuMeshRenderer;
+use winit::{
+    application::ApplicationHandler,
+    dpi::{PhysicalPosition, PhysicalSize},
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::{Key, NamedKey},
+    window::{Window, WindowId},
+};
+
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 800;
+const LINK_COLOR: u32 = 0x3d8fb0;
+const MARKED_COLOR: u32 = 0xffc71f;
+/// How near, in pixels, a click must be to a connection.
+const LINK_REACH: f32 = 6.0;
+/// Pointer travel beyond which a press is a drag, not a click.
+const CLICK_SLOP: f64 = 4.0;
+const FLIGHT_SECONDS: f32 = 0.6;
+const FOCUS_ZOOM: f32 = 0.8;
+const KEY_STEP: f32 = 0.2;
+/// Where `--measure` saves a picture of the whole graph.
+const IMAGE_PATH: &str = "target/graph.ppm";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Selection {
+    Node(usize),
+    Link(usize),
+}
+
+/// The graph being shown and what has been done to it. The renderer is kept
+/// up to date by every change, without rebuilding.
+struct Session {
+    view: GraphView,
+    batch: ConnectionBatch,
+    selection: Option<Selection>,
+}
+
+impl Session {
+    fn load(path: &Path) -> anyhow::Result<Self> {
+        let read = |path: &Path| {
+            std::fs::read_to_string(path)
+                .with_context(|| format!("Could not read {}", path.display()))
+        };
+        let text = read(path)?;
+        let name = path.to_string_lossy();
+        let view = match name.strip_suffix(".flow.json") {
+            Some(stem) => {
+                let layout_path = PathBuf::from(format!("{stem}.flow.layout.json"));
+                let layout = layout_path
+                    .exists()
+                    .then(|| anyhow::Ok(parse_workflow_layout(&read(&layout_path)?)?))
+                    .transpose()?;
+                GraphView::from_workflow(WorkflowScene::new(
+                    parse_workflow(&text)?,
+                    layout.as_ref(),
+                ))
+            }
+            None => GraphView::from_schema(SchemaScene::new(parse_schema(&text)?)),
+        };
+        Self::new(view)
+    }
+
+    fn new(view: GraphView) -> anyhow::Result<Self> {
+        ensure!(view.node_count() > 0, "There is nothing to show");
+        let batch = view
+            .batch(|_| LINK_COLOR)
+            .context("A connection has a non-finite position")?;
+        Ok(Self {
+            view,
+            batch,
+            selection: None,
+        })
+    }
+
+    /// Sends everything to the renderer.
+    fn upload(&self, renderer: &mut GpuMeshRenderer) -> anyhow::Result<()> {
+        let transforms: Vec<_> = (0..self.view.node_count())
+            .map(|node| self.view.transform(node).context("Node has no transform"))
+            .collect::<anyhow::Result<_>>()?;
+        let meshes: Vec<_> = transforms
+            .iter()
+            .enumerate()
+            .map(|(node, transform)| {
+                Ok((self.view.mesh(node).context("Node has no box")?, transform))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        renderer.set_scene(&meshes)?;
+        renderer.set_connections(&self.batch)?;
+        self.show_selection(renderer)
+    }
+
+    fn color(view: &GraphView, selection: Option<Selection>, link: usize) -> u32 {
+        match selection {
+            Some(Selection::Node(node))
+                if view
+                    .link(link)
+                    .is_some_and(|(from, to)| from == node || to == node) =>
+            {
+                MARKED_COLOR
+            }
+            _ => LINK_COLOR,
+        }
+    }
+
+    fn show_selection(&self, renderer: &mut GpuMeshRenderer) -> anyhow::Result<()> {
+        let (node, link) = match self.selection {
+            Some(Selection::Node(node)) => (Some(node), None),
+            Some(Selection::Link(link)) => (None, Some(link)),
+            None => (None, None),
+        };
+        renderer.set_selected_object(node)?;
+        renderer.set_selected_connection(link)
+    }
+
+    fn refresh(&mut self, renderer: &mut GpuMeshRenderer, links: &[usize]) -> anyhow::Result<()> {
+        let (view, selection) = (&self.view, self.selection);
+        view.refresh(&mut self.batch, links, |link| {
+            Self::color(view, selection, link)
+        });
+        renderer.update_connections(&self.batch, links)?;
+        Ok(())
+    }
+
+    /// Changes the selection, recoloring only the connections it touches.
+    fn select(
+        &mut self,
+        renderer: &mut GpuMeshRenderer,
+        selection: Option<Selection>,
+    ) -> anyhow::Result<()> {
+        let mut links = Vec::new();
+        for choice in [self.selection, selection] {
+            if let Some(Selection::Node(node)) = choice {
+                links.extend_from_slice(self.view.links_of(node));
+            }
+        }
+        links.sort_unstable();
+        links.dedup();
+        self.selection = selection;
+        self.refresh(renderer, &links)?;
+        self.show_selection(renderer)
+    }
+
+    /// The node under a pixel, else the connection.
+    fn pick(&self, camera: &Camera, pixel: [f32; 2], width: f32, height: f32) -> Option<Selection> {
+        self.view
+            .pick_node(camera, pixel, width, height)
+            .map(Selection::Node)
+            .or_else(|| {
+                self.batch
+                    .pick(camera, pixel, width, height, LINK_REACH)
+                    .map(Selection::Link)
+            })
+    }
+
+    fn move_node(
+        &mut self,
+        renderer: &mut GpuMeshRenderer,
+        node: usize,
+        offset: [f32; 3],
+    ) -> anyhow::Result<()> {
+        let Some(moved) = self.view.move_node(node, offset) else {
+            return Ok(());
+        };
+        for &changed in &moved.nodes {
+            let transform = self
+                .view
+                .transform(changed)
+                .context("Moved node vanished")?;
+            renderer.set_object_transform(changed, &transform)?;
+        }
+        self.refresh(renderer, &moved.links)
+    }
+
+    /// A camera that sees the whole graph from the `view` direction.
+    fn fitted(&self, view: Camera, width: f32, height: f32) -> Camera {
+        let corners = self.view.corners();
+        let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+        for &corner in &corners {
+            low = low.min(corner.into());
+            high = high.max(corner.into());
+        }
+        let mut camera = Camera {
+            projection: Projection::for_scene((high - low).length() / 2.0),
+            ..view
+        };
+        camera.fit_to_points(&corners, width, height, 0.08);
+        camera
+    }
+
+    /// The node with the most connections, counting those of what it holds.
+    fn busiest_node(&mut self) -> usize {
+        (0..self.view.node_count())
+            .max_by_key(|&node| {
+                self.view
+                    .move_node(node, [0.0; 3])
+                    .map_or(0, |moved| moved.nodes.len() + moved.links.len())
+            })
+            .unwrap_or(0)
+    }
+}
+
+fn median(mut samples: Vec<Duration>) -> Duration {
+    samples.sort_unstable();
+    samples.get(samples.len() / 2).copied().unwrap_or_default()
+}
+
+fn percentile(samples: &mut [Duration], fraction: f64) -> Duration {
+    samples.sort_unstable();
+    let index = ((samples.len() as f64 * fraction).ceil() as usize).saturating_sub(1);
+    samples.get(index).copied().unwrap_or_default()
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+/// A spread of distinct positions for repeated measurements.
+fn nth(sample: usize, count: usize) -> usize {
+    sample.wrapping_mul(7919) % count.max(1)
+}
+
+/// Writes RGBA pixels of a `WIDTH` by `HEIGHT` frame as a PPM image.
+fn write_image(path: &Path, pixels: &[u8]) -> anyhow::Result<()> {
+    let mut data = format!(
+        "P6
+{WIDTH} {HEIGHT}
+255
+"
+    )
+    .into_bytes();
+    for pixel in pixels.as_chunks::<4>().0 {
+        data.extend_from_slice(&pixel[..3]);
+    }
+    std::fs::write(path, data).with_context(|| format!("Could not write {}", path.display()))
+}
+
+/// Offscreen: correctness of in-place changes, then timings.
+fn measure_offscreen(path: &Path) -> anyhow::Result<()> {
+    let mut renderer = pollster::block_on(GpuMeshRenderer::new())?;
+    println!("Adapter: {}", renderer.adapter_name());
+    let started = Instant::now();
+    let mut session = Session::load(path)?;
+    let load = started.elapsed();
+    let started = Instant::now();
+    session.upload(&mut renderer)?;
+    let upload = started.elapsed();
+    println!(
+        "{}: {} nodes, {} connections, {} segments | load {:.1} ms | upload {:.1} ms",
+        path.display(),
+        session.view.node_count(),
+        session.view.link_count(),
+        session.batch.segment_count(),
+        ms(load),
+        ms(upload),
+    );
+    let (width, height) = (WIDTH as f32, HEIGHT as f32);
+    let fitted = session.fitted(Camera::isometric(), width, height);
+    let busiest = session.busiest_node();
+
+    let image = renderer.render_scene_rgba(&fitted, WIDTH, HEIGHT)?;
+    write_image(Path::new(IMAGE_PATH), &image)?;
+    println!("Wrote {IMAGE_PATH}");
+
+    // Select and move things, then compare with a rebuild from scratch.
+    let count = session.view.node_count();
+    session.select(&mut renderer, Some(Selection::Node(busiest)))?;
+    for sample in 0..25 {
+        session.move_node(&mut renderer, nth(sample, count), [0.4, 0.3, -0.2])?;
+    }
+    session.move_node(&mut renderer, busiest, [1.0, 0.5, 1.0])?;
+    let close = Camera {
+        target: session
+            .view
+            .transform(busiest)
+            .context("Busiest node has no transform")?
+            .translation,
+        zoom: FOCUS_ZOOM,
+        ..fitted
+    };
+    let in_place = [
+        renderer.render_scene_rgba(&fitted, WIDTH, HEIGHT)?,
+        renderer.render_scene_rgba(&close, WIDTH, HEIGHT)?,
+    ];
+    session.batch = session
+        .view
+        .batch(|link| Session::color(&session.view, session.selection, link))
+        .context("A connection has a non-finite position")?;
+    session.upload(&mut renderer)?;
+    for (camera, before) in [fitted, close].iter().zip(&in_place) {
+        ensure!(
+            renderer.render_scene_rgba(camera, WIDTH, HEIGHT)? == *before,
+            "Changes made in place differ from a rebuild"
+        );
+    }
+    println!("Verified: selecting and moving in place matches a rebuild, pixel for pixel.");
+
+    for (name, camera) in [("whole graph", fitted), ("close up", close)] {
+        let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
+        for frame in 0..70 {
+            let mut turned = camera;
+            turned.orbit(frame as f32 * 0.005, 0.0);
+            let measured = renderer.render_scene_rgba_measured(&turned, WIDTH, HEIGHT)?;
+            if frame >= 10 {
+                cpu.push(measured.cpu_render_submit);
+                gpu.extend(measured.gpu_render);
+            }
+        }
+        println!(
+            "  frame, {name}: CPU submit {:.2} ms | GPU pass {:.2} ms (medians)",
+            ms(median(cpu)),
+            ms(median(gpu))
+        );
+    }
+
+    let timed = |action: &mut dyn FnMut(usize) -> anyhow::Result<()>| {
+        let mut samples = Vec::with_capacity(60);
+        for sample in 0..60 {
+            let started = Instant::now();
+            action(sample)?;
+            samples.push(started.elapsed());
+        }
+        let worst = percentile(&mut samples, 1.0);
+        anyhow::Ok(format!(
+            "median {:.3} ms | max {:.3} ms",
+            ms(median(samples)),
+            ms(worst)
+        ))
+    };
+    let line = timed(&mut |s| session.move_node(&mut renderer, nth(s, count), [0.01, 0.0, 0.0]))?;
+    println!("  move a node: {line}");
+    let line = timed(&mut |_| session.move_node(&mut renderer, busiest, [0.01, 0.0, 0.0]))?;
+    let size = session
+        .view
+        .move_node(busiest, [0.0; 3])
+        .unwrap_or_default();
+    println!(
+        "  move the busiest ({} nodes, {} connections): {line}",
+        size.nodes.len(),
+        size.links.len()
+    );
+    let line = timed(&mut |s| {
+        let target = Some(Selection::Node(nth(s, count)));
+        session.select(&mut renderer, target)
+    })?;
+    println!("  change the selection: {line}");
+    for (name, camera) in [("whole graph", fitted), ("close up", close)] {
+        let mut hits = 0;
+        let line = timed(&mut |s| {
+            let pixel = [
+                (nth(s + 1, 997) as f32 / 997.0) * width,
+                (nth(s + 31, 991) as f32 / 991.0) * height,
+            ];
+            hits += usize::from(session.pick(&camera, pixel, width, height).is_some());
+            Ok(())
+        })?;
+        println!("  click, {name}: {line} ({hits}/60 hit something)");
+    }
+    Ok(())
+}
+
+/// What a timed run of window frames does.
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// Nothing changes: shows how even the display's own pacing is.
+    Still,
+    /// The view turns and a node moves every frame, in step with the display.
+    Busy,
+    /// The same without waiting for the display: shows the headroom.
+    Free,
+}
+
+/// Frames timed in the window, one phase after another.
+struct Measurement {
+    phase: Phase,
+    frame: usize,
+    previous: Option<Instant>,
+    intervals: Vec<Duration>,
+    work: Vec<Duration>,
+}
+
+impl Measurement {
+    fn new(phase: Phase) -> Self {
+        Self {
+            phase,
+            frame: 0,
+            previous: None,
+            intervals: Vec::new(),
+            work: Vec::new(),
+        }
+    }
+
+    fn report(&mut self, width: u32, height: u32) {
+        let count = self.intervals.len();
+        let mean = self.intervals.iter().sum::<Duration>() / count.max(1) as u32;
+        let late = self
+            .intervals
+            .iter()
+            .filter(|interval| **interval > Duration::from_micros(17_500))
+            .count();
+        let name = match self.phase {
+            Phase::Still => "vsync, nothing changing",
+            Phase::Busy => "vsync, orbiting and moving a node",
+            Phase::Free => "not waiting for the display, orbiting and moving a node",
+        };
+        // With vsync the time inside the frame includes waiting, so it is
+        // only reported when running free.
+        let work = if self.phase == Phase::Free {
+            format!(
+                " | CPU per frame median {:.2} ms, p99 {:.2} ms",
+                ms(median(self.work.clone())),
+                ms(percentile(&mut self.work, 0.99))
+            )
+        } else {
+            String::new()
+        };
+        println!(
+            "  window {width}x{height}, {name}: frame interval mean {:.2} ms, median {:.2} ms, p99 {:.2} ms, over 17.5 ms {late}/{count}{work}",
+            ms(mean),
+            ms(median(self.intervals.clone())),
+            ms(percentile(&mut self.intervals, 0.99)),
+        );
+    }
+}
+
+const WARMUP_FRAMES: usize = 30;
+const MEASURED_FRAMES: usize = 240;
+
+struct Viewer {
+    window: Arc<Window>,
+    _instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+    configuration: wgpu::SurfaceConfiguration,
+    renderer: GpuMeshRenderer,
+    session: Session,
+    camera: Camera,
+    flight: Option<CameraFlight>,
+    last_tick: Instant,
+    pointer: [f64; 2],
+    pressed: Option<[f64; 2]>,
+    dragged: bool,
+    /// The node being dragged, if the press began on the selected one.
+    carrying: Option<usize>,
+    panning: bool,
+    last_frame: Duration,
+    measurement: Option<Measurement>,
+}
+
+impl Viewer {
+    fn new(event_loop: &ActiveEventLoop, path: &Path, measure: bool) -> anyhow::Result<Self> {
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    Window::default_attributes()
+                        .with_title("Forge Reality Engine - Graph Viewer")
+                        .with_inner_size(PhysicalSize::new(WIDTH, HEIGHT))
+                        .with_resizable(!measure),
+                )
+                .context("Could not create the window")?,
+        );
+        let instance = wgpu::Instance::default();
+        let surface = instance
+            .create_surface(window.clone())
+            .context("Could not create a surface")?;
+        let mut renderer =
+            pollster::block_on(GpuMeshRenderer::new_for_surface(&instance, &surface))?;
+        let size = window.inner_size();
+        let configuration = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: renderer.surface_format(),
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        renderer.configure_surface(&surface, &configuration);
+        let session = Session::load(path)?;
+        session.upload(&mut renderer)?;
+        let camera = session.fitted(
+            Camera::isometric(),
+            configuration.width as f32,
+            configuration.height as f32,
+        );
+        if !measure {
+            println!(
+                "{} nodes, {} connections",
+                session.view.node_count(),
+                session.view.link_count()
+            );
+            println!("Click: select | Drag the selected node: move it | Drag elsewhere: orbit");
+            println!("Right drag: pan | Scroll: zoom | G: fly to selection | H/T: whole graph");
+            println!(
+                "Arrows: move the selected node | PageUp/PageDown: raise, lower | Esc: deselect"
+            );
+        }
+        Ok(Self {
+            window,
+            _instance: instance,
+            surface,
+            configuration,
+            renderer,
+            session,
+            camera,
+            flight: None,
+            last_tick: Instant::now(),
+            pointer: [0.0; 2],
+            pressed: None,
+            dragged: false,
+            carrying: None,
+            panning: false,
+            last_frame: Duration::ZERO,
+            measurement: measure.then(|| Measurement::new(Phase::Still)),
+        })
+    }
+
+    fn size(&self) -> (f32, f32) {
+        (
+            self.configuration.width as f32,
+            self.configuration.height as f32,
+        )
+    }
+
+    fn pixel(&self) -> [f32; 2] {
+        [self.pointer[0] as f32, self.pointer[1] as f32]
+    }
+
+    fn fly_to(&mut self, camera: Camera) {
+        self.flight = Some(CameraFlight::new(self.camera, camera, FLIGHT_SECONDS));
+        self.last_tick = Instant::now();
+    }
+
+    fn fly_to_selection(&mut self) {
+        let target = match self.session.selection {
+            Some(Selection::Node(node)) => self
+                .session
+                .view
+                .transform(node)
+                .map(|transform| transform.translation),
+            Some(Selection::Link(link)) => self
+                .session
+                .view
+                .link_ends(link)
+                .map(|(from, to)| from.midpoint(to).to_array()),
+            None => None,
+        };
+        if let Some(target) = target {
+            self.fly_to(Camera {
+                target,
+                zoom: FOCUS_ZOOM,
+                ..self.camera
+            });
+        }
+    }
+
+    fn nudge(&mut self, offset: [f32; 3]) -> anyhow::Result<()> {
+        if let Some(Selection::Node(node)) = self.session.selection {
+            self.session.move_node(&mut self.renderer, node, offset)?;
+        }
+        Ok(())
+    }
+
+    fn pointer_moved(&mut self, position: PhysicalPosition<f64>) -> anyhow::Result<()> {
+        let previous = self.pointer;
+        self.pointer = [position.x, position.y];
+        let (width, height) = self.size();
+        let delta = [
+            (position.x - previous[0]) as f32,
+            (position.y - previous[1]) as f32,
+        ];
+        if self.panning {
+            self.camera.pan_pixels(delta[0], delta[1], width, height);
+        } else if let Some(origin) = self.pressed {
+            self.dragged |= (position.x - origin[0]).hypot(position.y - origin[1]) > CLICK_SLOP;
+            if !self.dragged {
+                return Ok(());
+            }
+            match self.carrying {
+                // Along the node's own height, so it stays under the pointer.
+                Some(node) => {
+                    let Some(transform) = self.session.view.transform(node) else {
+                        return Ok(());
+                    };
+                    let level = transform.translation[1];
+                    let ground =
+                        |at: [f32; 2]| self.camera.unproject_to_plane(at, width, height, level);
+                    let before = ground([previous[0] as f32, previous[1] as f32]);
+                    if let (Some(before), Some(after)) = (before, ground(self.pixel())) {
+                        let offset = [after[0] - before[0], 0.0, after[2] - before[2]];
+                        self.session.move_node(&mut self.renderer, node, offset)?;
+                    }
+                }
+                None => self.camera.orbit(delta[0] * 0.01, delta[1] * 0.01),
+            }
+        } else {
+            return Ok(());
+        }
+        self.window.request_redraw();
+        Ok(())
+    }
+
+    fn left_button(&mut self, state: ElementState) -> anyhow::Result<()> {
+        let (width, height) = self.size();
+        if state == ElementState::Pressed {
+            self.flight = None;
+            self.pressed = Some(self.pointer);
+            self.dragged = false;
+            self.carrying = match self.session.selection {
+                Some(Selection::Node(node))
+                    if self
+                        .session
+                        .view
+                        .pick_node(&self.camera, self.pixel(), width, height)
+                        == Some(node) =>
+                {
+                    Some(node)
+                }
+                _ => None,
+            };
+        } else if self.pressed.take().is_some() && !self.dragged {
+            let picked = self.session.pick(&self.camera, self.pixel(), width, height);
+            self.session.select(&mut self.renderer, picked)?;
+        }
+        self.window.request_redraw();
+        Ok(())
+    }
+
+    fn key(&mut self, key: &Key) -> anyhow::Result<()> {
+        let (width, height) = self.size();
+        match key {
+            Key::Named(NamedKey::Escape) => self.session.select(&mut self.renderer, None)?,
+            Key::Named(NamedKey::ArrowLeft) => self.nudge([-KEY_STEP, 0.0, 0.0])?,
+            Key::Named(NamedKey::ArrowRight) => self.nudge([KEY_STEP, 0.0, 0.0])?,
+            Key::Named(NamedKey::ArrowUp) => self.nudge([0.0, 0.0, -KEY_STEP])?,
+            Key::Named(NamedKey::ArrowDown) => self.nudge([0.0, 0.0, KEY_STEP])?,
+            Key::Named(NamedKey::PageUp) => self.nudge([0.0, KEY_STEP, 0.0])?,
+            Key::Named(NamedKey::PageDown) => self.nudge([0.0, -KEY_STEP, 0.0])?,
+            Key::Character(character) if character.eq_ignore_ascii_case("g") => {
+                self.fly_to_selection();
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("h") => {
+                self.fly_to(self.session.fitted(Camera::isometric(), width, height));
+            }
+            Key::Character(character) if character.eq_ignore_ascii_case("t") => {
+                self.fly_to(self.session.fitted(Camera::top(), width, height));
+            }
+            _ => {}
+        }
+        self.window.request_redraw();
+        Ok(())
+    }
+
+    fn update_title(&self) {
+        let selected = match self.session.selection {
+            Some(Selection::Node(node)) => format!(
+                " | {} ({} connections)",
+                self.session.view.label(node).unwrap_or("?"),
+                self.session.view.links_of(node).len()
+            ),
+            Some(Selection::Link(link)) => {
+                let name = |node| self.session.view.label(node).unwrap_or("?");
+                self.session
+                    .view
+                    .link(link)
+                    .map_or_else(String::new, |(from, to)| {
+                        format!(" | {} -> {}", name(from), name(to))
+                    })
+            }
+            None => String::new(),
+        };
+        self.window.set_title(&format!(
+            "Graph viewer | {} nodes, {} connections | frame {:.2} ms{selected}",
+            self.session.view.node_count(),
+            self.session.view.link_count(),
+            ms(self.last_frame),
+        ));
+    }
+
+    /// Draws one frame. Returns `false` when a measurement run is over.
+    fn render(&mut self) -> anyhow::Result<bool> {
+        let started = Instant::now();
+        if let Some(flight) = self.flight.as_mut() {
+            self.camera = flight.advance(started.duration_since(self.last_tick).as_secs_f32());
+            if flight.is_finished() {
+                self.flight = None;
+            }
+        }
+        self.last_tick = started;
+        let surface_texture = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.renderer
+                    .configure_surface(&self.surface, &self.configuration);
+                return Ok(true);
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                ensure!(
+                    self.measurement.is_none(),
+                    "The window was hidden during the measurement"
+                );
+                return Ok(true);
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                anyhow::bail!("The surface reported a validation error")
+            }
+        };
+        // Waiting for the display is not work.
+        let working = Instant::now();
+        if self
+            .measurement
+            .as_ref()
+            .is_some_and(|measurement| measurement.phase != Phase::Still)
+        {
+            // The worst kind of frame: the view turns and a node is dragged.
+            let frame = self.measurement.as_ref().map_or(0, |m| m.frame);
+            let node = nth(frame / 40, self.session.view.node_count());
+            self.camera.orbit(0.004, 0.0);
+            self.session
+                .move_node(&mut self.renderer, node, [0.01, 0.0, 0.0])?;
+        }
+        self.window.pre_present_notify();
+        self.renderer.render_surface_texture(
+            surface_texture,
+            &self.camera,
+            self.configuration.width,
+            self.configuration.height,
+        )?;
+        let work = working.elapsed();
+        self.last_frame = work;
+
+        let Some(measurement) = self.measurement.as_mut() else {
+            self.update_title();
+            return Ok(true);
+        };
+        let now = Instant::now();
+        if measurement.frame >= WARMUP_FRAMES
+            && let Some(previous) = measurement.previous
+        {
+            measurement.intervals.push(now.duration_since(previous));
+            measurement.work.push(work);
+        }
+        measurement.previous = Some(now);
+        measurement.frame += 1;
+        if measurement.frame < WARMUP_FRAMES + MEASURED_FRAMES {
+            return Ok(true);
+        }
+        measurement.report(self.configuration.width, self.configuration.height);
+        let next = match measurement.phase {
+            Phase::Still => Phase::Busy,
+            Phase::Busy => Phase::Free,
+            Phase::Free => return Ok(false),
+        };
+        *measurement = Measurement::new(next);
+        if next == Phase::Free {
+            self.configuration.present_mode = wgpu::PresentMode::AutoNoVsync;
+            self.renderer
+                .configure_surface(&self.surface, &self.configuration);
+        }
+        Ok(true)
+    }
+
+    fn event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) -> anyhow::Result<()> {
+        let interactive = self.measurement.is_none();
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                self.configuration.width = size.width;
+                self.configuration.height = size.height;
+                self.renderer
+                    .configure_surface(&self.surface, &self.configuration);
+                self.window.request_redraw();
+            }
+            WindowEvent::RedrawRequested => {
+                if !self.render()? {
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if interactive && event.state == ElementState::Pressed =>
+            {
+                self.key(&event.logical_key)?;
+            }
+            WindowEvent::CursorMoved { position, .. } if interactive => {
+                self.pointer_moved(position)?;
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } if interactive => self.left_button(state)?,
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } if interactive => {
+                self.flight = None;
+                self.panning = state == ElementState::Pressed;
+            }
+            WindowEvent::MouseWheel { delta, .. } if interactive => {
+                let scroll = match delta {
+                    MouseScrollDelta::LineDelta(_, vertical) => vertical,
+                    MouseScrollDelta::PixelDelta(position) => position.y as f32 / 40.0,
+                };
+                self.flight = None;
+                self.camera.zoom_by(1.15_f32.powf(scroll));
+                self.window.request_redraw();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+struct App {
+    path: PathBuf,
+    measure: bool,
+    viewer: Option<Viewer>,
+    failure: Option<anyhow::Error>,
+}
+
+impl App {
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
+        self.failure = Some(error);
+        event_loop.exit();
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.viewer.is_some() {
+            return;
+        }
+        match Viewer::new(event_loop, &self.path, self.measure) {
+            Ok(viewer) => {
+                viewer.window.request_redraw();
+                self.viewer = Some(viewer);
+            }
+            Err(error) => self.fail(event_loop, error),
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(viewer) = self.viewer.as_mut()
+            && let Err(error) = viewer.event(event_loop, event)
+        {
+            self.fail(event_loop, error);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let animating = self
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| viewer.flight.is_some() || viewer.measurement.is_some());
+        if animating && let Some(viewer) = &self.viewer {
+            viewer.window.request_redraw();
+        }
+        event_loop.set_control_flow(if animating {
+            ControlFlow::Poll
+        } else {
+            ControlFlow::Wait
+        });
+    }
+}
+
+fn parse_arguments(arguments: &[String]) -> anyhow::Result<(PathBuf, bool)> {
+    match arguments {
+        [path] if !path.starts_with("--") => Ok((path.into(), false)),
+        [path, flag] if !path.starts_with("--") && flag == "--measure" => Ok((path.into(), true)),
+        _ => anyhow::bail!("Usage: graph_viewer <schema.json | name.flow.json> [--measure]"),
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let (path, measure) = parse_arguments(&arguments)?;
+    if measure {
+        measure_offscreen(&path)?;
+    }
+    let event_loop = EventLoop::new().context("Could not create the event loop")?;
+    let mut app = App {
+        path,
+        measure,
+        viewer: None,
+        failure: None,
+    };
+    event_loop
+        .run_app(&mut app)
+        .context("The event loop failed")?;
+    app.failure.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> Session {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/workflows/Order_Processing.flow.json");
+        Session::load(&path).expect("example workflow")
+    }
+
+    #[test]
+    fn the_fitted_camera_sees_every_box() {
+        let session = session();
+        let camera = session.fitted(Camera::isometric(), 800.0, 600.0);
+        for corner in session.view.corners() {
+            let [x, y] = camera.project_point(corner, 800.0, 600.0);
+            assert!((0.0..=800.0).contains(&x) && (0.0..=600.0).contains(&y));
+        }
+    }
+
+    #[test]
+    fn only_the_selected_node_s_connections_are_marked() {
+        let session = session();
+        let (from, _) = session.view.link(0).expect("a connection");
+        let selection = Some(Selection::Node(from));
+        for link in 0..session.view.link_count() {
+            let marked = Session::color(&session.view, selection, link) == MARKED_COLOR;
+            assert_eq!(marked, session.view.links_of(from).contains(&link));
+        }
+    }
+
+    #[test]
+    fn arguments_name_a_file_and_optionally_measure() {
+        let parse = |list: &[&str]| {
+            parse_arguments(&list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(parse(&["a.json"]).expect("file"), ("a.json".into(), false));
+        assert!(parse(&["a.json", "--measure"]).expect("measure").1);
+        assert!(parse(&[]).is_err() && parse(&["--measure"]).is_err());
+    }
+}

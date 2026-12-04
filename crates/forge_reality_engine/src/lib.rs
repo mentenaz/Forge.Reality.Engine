@@ -6,6 +6,7 @@ mod arena;
 mod bounds;
 mod connection;
 mod flight;
+mod graph_view;
 pub mod math;
 mod minimap;
 mod obj;
@@ -25,6 +26,7 @@ pub use bounds::{Aabb, BoundingSphere};
 pub use connection::{Arrow, Connection, ConnectionBatch, ConnectionPath, LineVertex};
 pub use flight::CameraFlight;
 pub use glam;
+pub use graph_view::{GraphView, Moved};
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};
 pub use projection::{Lens, Projection};
@@ -419,6 +421,16 @@ impl Camera {
         (distance - z) / (2.0 * distance) <= NEAR_CULL_DEPTH
     }
 
+    /// Projection with the rotation built once, for many points.
+    fn projector(&self, width: f32, height: f32) -> Projector {
+        Projector {
+            camera: *self,
+            rotation: self.view_rotation(),
+            width,
+            height,
+        }
+    }
+
     pub fn project_point_with_depth(&self, point: [f32; 3], width: f32, height: f32) -> [f32; 3] {
         let [x, y, z] = self.rotate_point(point);
         let [screen_x, screen_y] = self.project_view_point([x, y, z], width, height);
@@ -461,6 +473,29 @@ impl Camera {
     /// Converts a view-space direction back to a world-space direction.
     fn unrotate_point(&self, direction: [f32; 3]) -> [f32; 3] {
         (self.rotation().inverse() * glam::Vec3::from(direction)).to_array()
+    }
+}
+
+struct Projector {
+    camera: Camera,
+    rotation: glam::Mat3,
+    width: f32,
+    height: f32,
+}
+
+impl Projector {
+    /// The screen position, or `None` behind the near plane.
+    fn project(&self, point: [f32; 3]) -> Option<glam::Vec2> {
+        let view = self.camera.view_with(&self.rotation, point.into());
+        let distance = self.camera.lens().distance;
+        if (distance - view.z) / (2.0 * distance) <= NEAR_CULL_DEPTH {
+            return None;
+        }
+        Some(
+            self.camera
+                .project_view_point(view.to_array(), self.width, self.height)
+                .into(),
+        )
     }
 }
 
@@ -622,6 +657,15 @@ impl Mesh {
         }
 
         Ok(Self { vertices, faces })
+    }
+
+    /// The same shape with every face in `color` (0xRRGGBB).
+    pub fn recolored(&self, color: u32) -> Self {
+        let mut mesh = self.clone();
+        for face in &mut mesh.faces {
+            face.color = color;
+        }
+        mesh
     }
 
     pub fn cube() -> Self {

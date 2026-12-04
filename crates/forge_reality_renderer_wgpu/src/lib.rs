@@ -274,6 +274,19 @@ impl GpuMeshRenderer {
         self.connections.set(&self.device, batch)
     }
 
+    /// Sends only the `changed` connections of `batch` to the GPU, for
+    /// moves and recoloring. `batch` must be the one last uploaded, with just
+    /// those connections replaced; if any changed size, all of it is uploaded
+    /// again. Returns whether the update was done in place.
+    pub fn update_connections(
+        &mut self,
+        batch: &ConnectionBatch,
+        changed: &[usize],
+    ) -> anyhow::Result<bool> {
+        self.connections
+            .update(&self.device, &self.queue, batch, changed)
+    }
+
     /// Highlights one connection of the current batch (its index from
     /// [`ConnectionBatch::push`]), visible even behind objects.
     pub fn set_selected_connection(&mut self, selected: Option<usize>) -> anyhow::Result<()> {

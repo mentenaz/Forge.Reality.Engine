@@ -22,6 +22,7 @@ use std::ops::Range;
 
 use glam::Vec3;
 
+use crate::Camera;
 use crate::bounds::Aabb;
 
 /// How deep curve subdivision may go: 2^16 segments for one curve at most.
@@ -245,6 +246,72 @@ impl ConnectionBatch {
         Some(self.ranges.len() - 1)
     }
 
+    /// Replaces connection `index`, keeping its number. Returns `Some(true)`
+    /// when it took as many vertices as before, so only
+    /// [`ConnectionBatch::range`] changed, and `Some(false)` when later
+    /// connections had to shift. `None`, changing nothing, for an unknown
+    /// index or input [`ConnectionBatch::push`] would reject.
+    pub fn replace(
+        &mut self,
+        index: usize,
+        connection: &Connection,
+        tolerance: f32,
+    ) -> Option<bool> {
+        let range = self.range(index)?;
+        let mut single = Self::new();
+        single.push(connection, tolerance)?;
+        let (old, new) = (range.len(), single.vertices.len());
+        self.vertices.splice(range.clone(), single.vertices);
+        if old == new {
+            return Some(true);
+        }
+        self.ranges[index] = range.start..range.start + new;
+        for later in &mut self.ranges[index + 1..] {
+            *later = later.start + new - old..later.end + new - old;
+        }
+        Some(false)
+    }
+
+    /// The connection passing nearest a screen pixel, if one comes within
+    /// `reach` pixels of it. Segments with an end behind the camera are
+    /// skipped. Looks at every segment.
+    pub fn pick(
+        &self,
+        camera: &Camera,
+        pixel: [f32; 2],
+        width: f32,
+        height: f32,
+        reach: f32,
+    ) -> Option<usize> {
+        let at = glam::Vec2::from(pixel);
+        if !(at.is_finite() && width > 0.0 && height > 0.0 && reach >= 0.0) {
+            return None;
+        }
+        let projector = camera.projector(width, height);
+        let mut best: Option<(f32, usize)> = None;
+        for (index, range) in self.ranges.iter().enumerate() {
+            for segment in self.vertices[range.clone()].as_chunks::<2>().0 {
+                let (Some(a), Some(b)) = (
+                    projector.project(segment[0].position),
+                    projector.project(segment[1].position),
+                ) else {
+                    continue;
+                };
+                let along = b - a;
+                let t = if along.length_squared() > 0.0 {
+                    ((at - a).dot(along) / along.length_squared()).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let distance = at.distance(a + along * t);
+                if distance <= reach && best.is_none_or(|(nearest, _)| distance < nearest) {
+                    best = Some((distance, index));
+                }
+            }
+        }
+        best.map(|(_, index)| index)
+    }
+
     /// Every vertex, two per segment, in the order pushed.
     pub fn vertices(&self) -> &[LineVertex] {
         &self.vertices
@@ -311,6 +378,64 @@ mod tests {
 
     fn line(from: Vec3, to: Vec3) -> Connection {
         Connection::new(ConnectionPath::Line { from, to }, 0xff8800)
+    }
+
+    #[test]
+    fn replacing_gives_the_batch_that_pushing_would_have() {
+        let curve =
+            |lift: f32| Connection::new(ConnectionPath::arched(Vec3::ZERO, Vec3::X * 4.0, lift), 7);
+        let straight = line(Vec3::Y, Vec3::Z);
+        let build = |middle: &Connection| {
+            let mut batch = ConnectionBatch::new();
+            for connection in [&straight, middle, &curve(0.5)] {
+                batch.push(connection, 0.01).expect("valid");
+            }
+            batch
+        };
+        let mut batch = build(&straight);
+        // Same size, longer, then shorter again.
+        let moved = line(Vec3::X, Vec3::ONE);
+        assert_eq!(batch.replace(1, &moved, 0.01), Some(true));
+        assert_eq!(batch, build(&moved));
+        assert_eq!(batch.replace(1, &curve(2.0), 0.01), Some(false));
+        assert_eq!(batch, build(&curve(2.0)));
+        assert_eq!(batch.replace(1, &straight, 0.01), Some(false));
+        assert_eq!(batch, build(&straight));
+        assert_eq!(batch.replace(3, &straight, 0.01), None);
+        assert_eq!(batch.replace(0, &straight, -1.0), None);
+        assert_eq!(batch, build(&straight));
+    }
+
+    #[test]
+    fn picking_takes_the_nearest_connection_within_reach() {
+        let camera = Camera::front();
+        let (width, height) = (800.0, 600.0);
+        let mut batch = ConnectionBatch::new();
+        for y in [-0.5, 0.5] {
+            batch
+                .push(&line(Vec3::new(-1.0, y, 0.0), Vec3::new(1.0, y, 0.0)), 0.01)
+                .expect("valid");
+        }
+        let [x, y] = camera.project_point([0.3, 0.5, 0.0], width, height);
+        let pick = |pixel| batch.pick(&camera, pixel, width, height, 4.0);
+        assert_eq!(pick([x, y + 3.0]), Some(1));
+        assert_eq!(pick([x, y + 6.0]), None);
+        assert_eq!(pick([f32::NAN, y]), None);
+        // Beyond the end of the line.
+        let [end, _] = camera.project_point([1.0, 0.5, 0.0], width, height);
+        assert_eq!(pick([end + 10.0, y]), None);
+        // Behind the camera.
+        let mut behind = ConnectionBatch::new();
+        behind
+            .push(
+                &line(Vec3::new(-1.0, 0.0, 9.0), Vec3::new(1.0, 0.0, 9.0)),
+                0.01,
+            )
+            .expect("valid");
+        assert_eq!(
+            behind.pick(&camera, [400.0, 300.0], width, height, 50.0),
+            None
+        );
     }
 
     #[test]

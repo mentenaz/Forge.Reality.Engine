@@ -47,3 +47,7 @@ path = "examples/instancing.rs"
 [[example]]
 name = "camera"
 path = "examples/camera.rs"
+
+[[example]]
+name = "graph_viewer"
+path = "examples/graph_viewer.rs"

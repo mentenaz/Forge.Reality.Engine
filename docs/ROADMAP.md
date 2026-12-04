@@ -151,6 +151,25 @@ Connection picking is still measured in screen pixels.
 Done when: a few thousand nodes and their connections render smoothly and can be selected and moved,
 measured and recorded against the performance budgets in section 6.
 
+**Status (4 Dec 2026): measured; waiting for a hands-on check.** `graph_viewer` (WGPU renderer
+example) shows schemas and workflows, selects nodes and connections and moves nodes in place; moving
+in place was verified to draw the same pixels as a rebuild. With `--measure`, on a GTX 680 in a
+1280x800 window, each frame orbiting and moving one node:
+
+| Workload (nodes / connections) | With vsync | CPU per frame, not waiting | GPU pass | Click |
+|---|---|---|---|---|
+| Small (100 / 200) | 60 fps | 0.7 ms | 0.04 ms | 0.05 ms |
+| Medium (1,000 / 2,000) | 60 fps | 0.7 ms | 0.17 ms | 0.5 ms |
+| Large (5,000 / 10,000) | 60 fps | 0.7 ms | 0.8 ms | 2.3 ms |
+| Order Processing x97 (3,007 / 1,912) | 60 fps | 0.7 ms | 0.13 ms | 0.5 ms |
+
+Moving a node took 0.015 to 0.06 ms (median), changing the selection under 0.05 ms, and loading the
+5,000-table schema about 1 s, nearly all of it layout. The budget workloads are generated schemas
+with extra random relations. In some runs the first vsync phase after the window opened was uneven
+(about 40% of frames late), once with nothing changing at all; later reruns had no late frames, and
+the cause is not established. Not covered: text labels, line fading or width (a 5,000-table schema
+seen whole is a solid mass in the middle), other GPUs, and larger windows.
+
 ### M3: A richer engine (about 18 to 30 days, medium to high risk)
 
 - [ ] **Labels in 3D** (6 to 10 days, high risk). Text must stay sharp and readable at distance.
