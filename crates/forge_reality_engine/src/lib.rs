@@ -17,6 +17,7 @@ mod ray;
 mod scene;
 mod schema;
 mod screen_index;
+mod scroll_panel;
 mod stress_scene;
 mod workflow;
 mod workflow_actions;
@@ -41,6 +42,7 @@ pub use schema::{
     parse_schema,
 };
 pub use screen_index::{ScreenIndex, box_screen_bounds};
+pub use scroll_panel::ScrollPanel;
 pub use stress_scene::{
     StressSceneError, StressSceneObject, build_stress_scene, pick_stress_scene, stress_scene_graph,
 };

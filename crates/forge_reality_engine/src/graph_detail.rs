@@ -11,10 +11,44 @@ const SUCCESS_LINK: u32 = 0x45b9e0;
 const MIXED_LINK: u32 = 0xe0a13a;
 const FAILURE_LINK: u32 = 0xe0525e;
 
-/// Most lines a description runs to.
-const MAX_LINES: usize = 60;
+/// Most lines a description runs to; panels scroll, so this only guards
+/// against absurd inputs.
+const MAX_LINES: usize = 2000;
+/// How deep nested inputs are laid out before they are shown as written.
+const MAX_DEPTH: usize = 6;
 /// A name needs room for at least this many characters to be shown.
 const MIN_CHARACTERS: usize = 4;
+
+/// Adds `name: value` at `indent` spaces. Text with line breaks, such as a
+/// script, keeps its lines; objects and lists are laid out one entry a line.
+fn push_value(lines: &mut Vec<String>, indent: usize, name: &str, value: &Value, depth: usize) {
+    let pad = " ".repeat(indent);
+    let nested = depth < MAX_DEPTH;
+    match value {
+        Value::String(text) if text.trim_end().contains('\n') => {
+            lines.push(format!("{pad}{name}:"));
+            for line in text.trim_end().lines() {
+                lines.push(format!("{pad}  {}", line.replace('\t', "    ")));
+            }
+        }
+        Value::String(text) => lines.push(format!("{pad}{name}: {}", text.trim_end())),
+        Value::Object(entries) if nested && !entries.is_empty() => {
+            lines.push(format!("{pad}{name}:"));
+            for (name, value) in entries {
+                push_value(lines, indent + 2, name, value, depth + 1);
+            }
+        }
+        Value::Array(items)
+            if nested && items.iter().any(|item| item.is_object() || item.is_array()) =>
+        {
+            lines.push(format!("{pad}{name}:"));
+            for (number, item) in items.iter().enumerate() {
+                push_value(lines, indent + 2, &number.to_string(), item, depth + 1);
+            }
+        }
+        other => lines.push(format!("{pad}{name}: {other}")),
+    }
+}
 
 /// A box's name, placed on screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -183,11 +217,7 @@ impl GraphView {
                     lines.push(String::new());
                     lines.push("Inputs".to_owned());
                     for (name, value) in inputs {
-                        let shown = match value {
-                            Value::String(text) => text.replace(['\n', '\r'], " "),
-                            other => other.to_string(),
-                        };
-                        lines.push(format!("  {name}: {shown}"));
+                        push_value(&mut lines, 2, name, value, 0);
                     }
                 }
             }
@@ -363,6 +393,32 @@ mod tests {
         let wide = transform.scale[0].max(transform.scale[2]) * 2.0 * 800.0 * 0.34 * zoom(leaf);
         assert!((wide - 512.0).abs() < 1.0, "{wide}");
         assert_eq!(view.focus_zoom(view.node_count(), 1280.0, 800.0), None);
+    }
+
+    #[test]
+    fn scripts_keep_their_lines_and_nested_inputs_are_laid_out() {
+        let value: Value = serde_json::from_str(
+            r#"{"code":"import json\n\tprint(1)\n","empty":{},"retries":3,
+                "steps":[{"name":"x"}],"tags":["a","b"]}"#,
+        )
+        .expect("json");
+        let mut lines = Vec::new();
+        push_value(&mut lines, 0, "source", &value, 0);
+        assert_eq!(
+            lines,
+            [
+                "source:",
+                "  code:",
+                "    import json",
+                "        print(1)",
+                "  empty: {}",
+                "  retries: 3",
+                "  steps:",
+                "    0:",
+                "      name: x",
+                "  tags: [\"a\",\"b\"]",
+            ]
+        );
     }
 
     #[test]

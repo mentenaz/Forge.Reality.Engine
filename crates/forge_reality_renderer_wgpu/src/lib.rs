@@ -294,8 +294,9 @@ impl GpuMeshRenderer {
         Ok(())
     }
 
-    /// Outlines every object of following frames, which keeps neighbouring
-    /// faces of one color apart. Off by default.
+    /// Outlines the objects of following frames, which keeps neighbouring
+    /// faces of one color apart. Objects only a few pixels wide on screen are
+    /// left plain. Off by default.
     pub fn set_edges_visible(&mut self, visible: bool) {
         self.edges_visible = visible;
     }

@@ -98,6 +98,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 "#;
 
 pub(crate) const OUTLINE_SHADER: &str = r#"
+// Boxes narrower on screen than this have no edges drawn.
+const MIN_EDGED_PIXELS: f32 = 24.0;
+
 struct Camera {
     rotation: vec4<f32>,
     zoom_distance: vec4<f32>,
@@ -147,6 +150,16 @@ fn vertex_main(input: VertexInput) -> @builtin(position) vec4<f32> {
 // Edges lie exactly on faces: drawn a hair nearer, they do not flicker.
 @vertex
 fn vertex_edge(input: VertexInput) -> @builtin(position) vec4<f32> {
+    // On a box only a few pixels wide, edges are all that would be seen.
+    let center = rotate(camera.rotation, input.translation_id.xyz - camera.focus.xyz);
+    let distance = max(camera.zoom_distance.y - center.z, camera.zoom_distance.z);
+    let size = max(abs(input.scale.x), abs(input.scale.z)) * 2.0;
+    let pixels = size * camera.viewport.z * camera.zoom_distance.x
+        * camera.zoom_distance.y / distance;
+    if pixels < MIN_EDGED_PIXELS {
+        // Beyond the far plane: not drawn.
+        return vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    }
     return place(input, 0.9995);
 }
 

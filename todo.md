@@ -116,7 +116,7 @@ Effort is in focused working days for one developer. Tick an item here when it i
 ### Graph viewer: catching up with the GPUI viewers (before M3)
 
 - [x] Search. (4 Dec 2026)
-- [ ] Scrolling inspector.
+- [x] Scrolling inspector. (4 Dec 2026) With it: no box edges on boxes only a few pixels wide.
 - [ ] Minimap.
 - [ ] Right-click menu.
 - [ ] Smoother edges and text.

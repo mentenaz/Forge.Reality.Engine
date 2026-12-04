@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, ensure};
 use forge_reality_engine::{
-    Camera, CameraFlight, ConnectionBatch, GraphView, Projection, SchemaScene, SearchBox,
-    WorkflowScene, glam::Vec3, parse_schema, parse_workflow, parse_workflow_layout,
+    Camera, CameraFlight, ConnectionBatch, GraphView, Projection, SchemaScene, ScrollPanel,
+    SearchBox, WorkflowScene, glam::Vec3, parse_schema, parse_workflow, parse_workflow_layout,
 };
 use forge_reality_renderer_wgpu::{CHARACTER_SIZE, GpuMeshRenderer, Overlay, TextLabel};
 use winit::{
@@ -48,6 +48,9 @@ const MAX_LABELS: usize = 400;
 const UNRELATED_STRENGTH: f32 = 0.25;
 const DENSE_STRENGTH: f32 = 0.5;
 const DENSE: usize = 3000;
+/// Panel lines per notch of the scroll wheel.
+const SCROLL_LINES: f32 = 3.0;
+const PAGE_LINES: f32 = 20.0;
 /// Two clicks closer together than this fly to what was clicked.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const KEY_STEP: f32 = 0.2;
@@ -70,6 +73,8 @@ struct Session {
     view: GraphView,
     batch: ConnectionBatch,
     selection: Option<Selection>,
+    /// What the inspector says about the selection.
+    inspector: ScrollPanel,
     /// The last search; it is on screen while `searching`.
     search: SearchBox,
     searching: bool,
@@ -109,6 +114,7 @@ impl Session {
             view,
             batch,
             selection: None,
+            inspector: ScrollPanel::default(),
             search: SearchBox::new(),
             searching: false,
         })
@@ -173,6 +179,34 @@ impl Session {
         Ok(())
     }
 
+    /// Records the selection and what the inspector says about it. Choosing
+    /// the same thing again keeps the inspector where it was scrolled to.
+    fn set_selection(&mut self, selection: Option<Selection>) {
+        if selection == self.selection {
+            return;
+        }
+        self.selection = selection;
+        self.inspector = ScrollPanel::new(match selection {
+            Some(Selection::Node(node)) => self.view.describe_node(node),
+            Some(Selection::Link(link)) => self.view.describe_link(link),
+            None => Vec::new(),
+        });
+    }
+
+    /// Scrolls the search results or the inspector, whichever is showing, by
+    /// `lines` (down is positive) on a window of this size.
+    fn scroll_panel(&mut self, lines: isize, width: f32, height: f32, scale: u32) {
+        if self.searching {
+            self.search.step(lines.signum());
+        } else {
+            self.inspector.scroll_by(
+                lines,
+                Overlay::panel_columns(width as u32, scale),
+                Overlay::panel_capacity(height as u32, scale),
+            );
+        }
+    }
+
     /// Changes the selection, recoloring only the connections it touches.
     fn select(
         &mut self,
@@ -187,7 +221,7 @@ impl Session {
         }
         links.sort_unstable();
         links.dedup();
-        self.selection = selection;
+        self.set_selection(selection);
         self.refresh(renderer, &links)?;
         self.show_selection(renderer)
     }
@@ -235,13 +269,12 @@ impl Session {
                 position: label.position,
             })
             .collect();
-        let panel = match self.selection {
-            _ if self.searching => self
-                .search
-                .lines(Overlay::panel_capacity(height as u32, scale)),
-            Some(Selection::Node(node)) => self.view.describe_node(node),
-            Some(Selection::Link(link)) => self.view.describe_link(link),
-            None => Vec::new(),
+        let rows = Overlay::panel_capacity(height as u32, scale);
+        let panel = if self.searching {
+            self.search.lines(rows)
+        } else {
+            self.inspector
+                .view(Overlay::panel_columns(width as u32, scale), rows)
         };
         Text {
             labels,
@@ -726,6 +759,7 @@ impl Viewer {
                 "Arrows: move the selected node | PageUp/PageDown: raise, lower | Esc: deselect"
             );
             println!("/ or Ctrl+F: search | N / Shift+N: next or previous match");
+            println!("Over the inspector: scroll or PageUp/PageDown to read on");
         }
         Ok(Self {
             window,
@@ -784,6 +818,13 @@ impl Viewer {
             .is_some_and(|[left, top, right, bottom]| {
                 (left..right).contains(&x) && (top..bottom).contains(&y)
             })
+    }
+
+    fn scroll_panel(&mut self, lines: f32) {
+        let (width, height) = self.size();
+        let scale = display_scale(&self.window);
+        self.session
+            .scroll_panel(lines.round() as isize, width, height, scale);
     }
 
     /// Takes the search result under the pointer, if there is one.
@@ -927,6 +968,9 @@ impl Viewer {
             Key::Named(NamedKey::ArrowRight) => self.nudge([KEY_STEP, 0.0, 0.0])?,
             Key::Named(NamedKey::ArrowUp) => self.nudge([0.0, 0.0, -KEY_STEP])?,
             Key::Named(NamedKey::ArrowDown) => self.nudge([0.0, 0.0, KEY_STEP])?,
+            // Over the inspector these page through it; elsewhere they move.
+            Key::Named(NamedKey::PageUp) if self.over_panel() => self.scroll_panel(-PAGE_LINES),
+            Key::Named(NamedKey::PageDown) if self.over_panel() => self.scroll_panel(PAGE_LINES),
             Key::Named(NamedKey::PageUp) => self.nudge([0.0, KEY_STEP, 0.0])?,
             Key::Named(NamedKey::PageDown) => self.nudge([0.0, -KEY_STEP, 0.0])?,
             Key::Character(character)
@@ -1102,8 +1146,8 @@ impl Viewer {
                     MouseScrollDelta::LineDelta(_, vertical) => vertical,
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / 40.0,
                 };
-                if self.session.searching && self.over_panel() {
-                    self.session.search.step(-scroll.round() as isize);
+                if self.over_panel() {
+                    self.scroll_panel(-scroll * SCROLL_LINES);
                 } else {
                     self.flight = None;
                     self.camera.zoom_by(1.15_f32.powf(scroll));
@@ -1235,7 +1279,7 @@ mod tests {
         let node = (0..session.view.node_count())
             .find(|&node| !session.view.is_container(node))
             .expect("an action");
-        session.selection = Some(Selection::Node(node));
+        session.set_selection(Some(Selection::Node(node)));
         let goal = session.focus(whole, width, height, 1).expect("selected");
         assert!(goal.zoom > whole.zoom * 2.0, "{} {}", goal.zoom, whole.zoom);
         let text = session.text(&goal, width, height, 1);
@@ -1252,7 +1296,7 @@ mod tests {
     #[test]
     fn the_search_panel_replaces_the_inspector_while_open() {
         let mut session = session();
-        session.selection = Some(Selection::Node(0));
+        session.set_selection(Some(Selection::Node(0)));
         let camera = Camera::isometric();
         assert_eq!(session.text(&camera, 1280.0, 800.0, 1).panel[0], "NODE");
         session.open_search();
@@ -1265,6 +1309,32 @@ mod tests {
         );
         session.searching = false;
         assert_eq!(session.text(&camera, 1280.0, 800.0, 1).panel[0], "NODE");
+    }
+
+    #[test]
+    fn the_inspector_scrolls_and_keeps_its_place_until_something_else_is_chosen() {
+        let mut session = session();
+        let camera = Camera::isometric();
+        // The node with the most to say, in a window too short for it.
+        let node = (0..session.view.node_count())
+            .max_by_key(|&node| session.view.describe_node(node).len())
+            .expect("nodes");
+        session.set_selection(Some(Selection::Node(node)));
+        let panel = |session: &Session| session.text(&camera, 1280.0, 200.0, 1).panel;
+        let top = panel(&session);
+        assert!(
+            top.last()
+                .is_some_and(|line| line.starts_with("-- lines 1-"))
+        );
+        session.scroll_panel(4, 1280.0, 200.0, 1);
+        let lower = panel(&session);
+        assert_eq!(lower[0], top[0]);
+        assert_ne!(lower[1], top[1]);
+        session.set_selection(Some(Selection::Node(node)));
+        assert_eq!(panel(&session), lower);
+        session.set_selection(None);
+        session.set_selection(Some(Selection::Node(node)));
+        assert_eq!(panel(&session), top);
     }
 
     #[test]

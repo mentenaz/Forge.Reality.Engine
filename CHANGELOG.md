@@ -16,6 +16,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- The graph viewer's inspector scrolls (wheel or PageUp/PageDown over it) and wraps long lines; scripts
+  and nested inputs are laid out line by line. `ScrollPanel` in the engine and `Overlay::panel_columns`
+  in the renderer.
 - Search in the graph viewer: `/` or Ctrl+F, results as you type, Enter or a click to select and fly to
   one, and `N` / Shift+`N` to go through the matches afterwards. `GraphView::search` and `SearchBox` in
   the engine; `Overlay::panel_capacity` and `Overlay::panel_line_at` in the renderer.
@@ -124,6 +127,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- `set_edges_visible` no longer outlines objects only a few pixels wide on screen, which made large
+  scenes look pale seen whole.
 - `Camera` has a new public field, `projection`; code that lists every field must add it. The default
   keeps the old distances.
 - The WGPU renderer's `lib.rs` is split into modules, and object positions are applied on the GPU. On a

@@ -34,6 +34,14 @@ impl Overlay<'_> {
         self.scale.clamp(1, 4) as f32
     }
 
+    /// How many characters a panel line can hold on a window `width` pixels
+    /// wide.
+    pub fn panel_columns(width: u32, scale: u32) -> usize {
+        let factor = scale.clamp(1, 4) as f32;
+        let wide = (PANEL_WIDTH * factor).min(width as f32 * 0.5);
+        ((wide - 2.0 * PANEL_PADDING * factor) / (CHARACTER_SIZE * factor)).max(0.0) as usize
+    }
+
     /// How many lines the panel can show on a window `height` pixels high.
     pub fn panel_capacity(height: u32, scale: u32) -> usize {
         let factor = scale.clamp(1, 4) as f32;
@@ -257,6 +265,23 @@ mod tests {
             );
         }
         assert_eq!(Overlay::panel_capacity(10, 1), 0);
+    }
+
+    #[test]
+    fn a_line_of_the_stated_width_is_not_cut() {
+        for (width, scale) in [(1280, 1), (700, 1), (2560, 2)] {
+            let columns = Overlay::panel_columns(width, scale);
+            let panel = vec!["x".repeat(columns), "y".repeat(columns + 1)];
+            let overlay = Overlay {
+                labels: &[],
+                panel: &panel,
+                scale,
+            };
+            // The first fits; the second loses one character and gains two
+            // dots in its place.
+            let drawn = overlay_vertices(&overlay, width, 600).len() / 6 - 2;
+            assert_eq!(drawn, 2 * columns, "{width} at {scale}");
+        }
     }
 
     #[test]
