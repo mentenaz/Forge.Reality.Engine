@@ -98,7 +98,11 @@ Effort is in focused working days for one developer. Tick an item here when it i
   `connections` example checks the pixels and times it (GTX 680, 1280x800: 20,000 connections add about
   1.2 ms of GPU time; building them takes 22 ms on the CPU). Left for later: lines wider than one pixel,
   picking them in 3D, and the GPUI viewers still paint their own.
-- [ ] Instanced node rendering and incremental scene updates; split the renderer `lib.rs`.
+- [x] Instanced node rendering and incremental scene updates; split the renderer `lib.rs`. (4 Dec 2026)
+  Equal meshes are stored once and drawn in one call; `set_object_transform` updates one object (about
+  0.02 ms against 16 to 21 ms to rebuild 10,000 on a GTX 680, per the `instancing` example). Left: adding or
+  removing objects still rebuilds, connections are rebuilt whole, and the GPUI viewers do not use this
+  renderer.
 - [ ] Camera upgrades: projection settings, fly-to, saved views; honour the focus target.
 
 ### M3: A richer engine (18 to 30 days)

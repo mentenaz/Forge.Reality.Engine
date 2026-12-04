@@ -39,3 +39,7 @@ path = "examples/benchmark.rs"
 [[example]]
 name = "connections"
 path = "examples/connections.rs"
+
+[[example]]
+name = "instancing"
+path = "examples/instancing.rs"

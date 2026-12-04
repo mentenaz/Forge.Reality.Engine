@@ -25,6 +25,9 @@ use winit::{
     window::{Window, WindowId},
 };
 
+/// How far one press of the up or down arrow moves the selected object.
+const LIFT_STEP: f32 = 0.05;
+
 fn isometric_view() -> Camera {
     Camera {
         yaw: PI / 4.0,
@@ -321,6 +324,7 @@ impl WindowState {
             "CPU frame time includes queue submission; cached world-space scene geometry is uploaded only on workload changes."
         );
         println!("Left/Right: select previous/next object | Backspace: clear selection");
+        println!("Up/Down: raise or lower the selected object (R keeps it; 1/2/3 reload)");
         println!("C: show connections from each object to the next; the selected one's is gold");
         if let Some(mode) = benchmark_mode {
             let (warmup_frames, measured_frames) = mode.frame_counts();
@@ -449,6 +453,31 @@ impl WindowState {
             .selected_object()
             .filter(|&index| self.show_connections && index < count);
         self.renderer.set_selected_connection(selected)
+    }
+
+    /// Raises or lowers the selected object, updating only that object on
+    /// the GPU.
+    fn lift_selected(&mut self, height: f32) -> anyhow::Result<()> {
+        let (Some(id), Some(index)) = (self.selection, self.selected_object()) else {
+            return Ok(());
+        };
+        let Some(object) = self.scene.get_mut(index) else {
+            return Ok(());
+        };
+        let mut transform = object.transform;
+        transform.translation[1] += height;
+        self.renderer.set_object_transform(index, &transform)?;
+        object.transform = transform;
+        anyhow::ensure!(
+            self.graph.set_local(id, transform),
+            "The selected object is not in the scene graph"
+        );
+        self.graph.update();
+        if self.show_connections {
+            self.refresh_connections()?;
+        }
+        self.update_title();
+        Ok(())
     }
 
     /// The selected object's index in the current scene.
@@ -595,6 +624,8 @@ impl WindowState {
             Key::Named(NamedKey::Escape) => event_loop.exit(),
             Key::Named(NamedKey::ArrowLeft) => self.select_adjacent_object(false)?,
             Key::Named(NamedKey::ArrowRight) => self.select_adjacent_object(true)?,
+            Key::Named(NamedKey::ArrowUp) => self.lift_selected(LIFT_STEP)?,
+            Key::Named(NamedKey::ArrowDown) => self.lift_selected(-LIFT_STEP)?,
             Key::Named(NamedKey::Backspace) => self.set_selected_object(None)?,
             Key::Named(NamedKey::Space) => self.paused = !self.paused,
             Key::Character(character) if character.eq_ignore_ascii_case("r") => self.reset(),

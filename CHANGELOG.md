@@ -16,6 +16,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- Instanced rendering and in-place updates (roadmap M2): the WGPU renderer stores each distinct mesh
+  once and draws all objects using it in one call. `set_object_transform` moves one object by sending only
+  its record, `render_scene_rgba` renders the uploaded scene offscreen, and `scene_mesh_count` reports the
+  number of meshes. Up and Down lift the selected object in the window viewer; a new `instancing` example
+  checks and times updates.
 - Connections (roadmap M2): `Connection`, `ConnectionPath` (lines, cubic and arched curves
   flattened to a given tolerance), `Arrow` and `ConnectionBatch`, which collects many connections into
   one list of line segments with a vertex range for each. The WGPU renderer draws a batch in one call
@@ -100,6 +105,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- The WGPU renderer's `lib.rs` is split into modules, and object positions are applied on the GPU. On a
+  GTX 680, 47 of 48 reference renders are byte-identical to before and one differs by a single pixel.
 - The camera, `Transform::transform_point` and both WGPU shaders rotate with quaternions instead of
   Euler sines and cosines; `yaw`, `pitch`, `roll` and `Transform::rotation` are unchanged as the public
   interface. Offscreen renders on a GTX 680 matched the old ones apart from single edge pixels, and

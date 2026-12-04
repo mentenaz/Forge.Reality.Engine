@@ -138,8 +138,11 @@ Connection picking is still measured in screen pixels.
   add about 1.2 ms to the GPU pass; building them takes about 22 ms and uploading 5 ms, so they should
   not be rebuilt every frame. Lines are one pixel wide, cannot yet be picked in 3D, and the GPUI viewers
   do not use them.
-- [ ] **Instanced node rendering and incremental scene updates**, and split the 1,900-line renderer
+- [x] **Instanced node rendering and incremental scene updates**, and split the 1,900-line renderer
   `lib.rs` into modules (5 to 8 days). Moving one node must not rebuild the scene.
+  Done 4 Dec 2026. On a GTX 680 at 1280x800 with 10,000 objects sharing 10 meshes, moving one object
+  takes about 0.02 ms against 16 to 21 ms for a rebuild, and the GPU pass is about 0.4 ms. Adding or removing
+  objects still rebuilds, connections are rebuilt whole, and the GPUI viewers do not use this renderer.
 - [ ] **Camera upgrades**: projection settings, near and far control, smooth fly-to, saved views; the
   renderer honours the focus target (3 to 5 days).
 

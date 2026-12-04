@@ -2,7 +2,23 @@
 //! The shaders and pipelines for faces and the selection outline.
 
 use crate::DEPTH_FORMAT;
-use crate::geometry::Vertex;
+use crate::geometry::{EdgeVertex, Instance, Vertex};
+
+/// Where the object records start among the shader inputs.
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    3 => Float32x4,
+    4 => Float32x4,
+    5 => Float32x4,
+    6 => Float32x4
+];
+
+fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Instance>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &INSTANCE_ATTRIBUTES,
+    }
+}
 
 pub(crate) const SHADER: &str = r#"
 struct Camera {
@@ -24,7 +40,10 @@ struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) object_id: f32,
+    @location(3) translation_id: vec4<f32>,
+    @location(4) rotation: vec4<f32>,
+    @location(5) scale: vec4<f32>,
+    @location(6) normal_scale: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -42,7 +61,8 @@ fn vertex_main(input: VertexInput) -> VertexOutput {
     let zoom = camera.zoom_distance.x;
     let camera_distance = camera.zoom_distance.y;
 
-    let view = rotate(camera.rotation, input.position);
+    let world = rotate(input.rotation, input.position * input.scale.xyz) + input.translation_id.xyz;
+    let view = rotate(camera.rotation, world);
     let view_x = view.x;
     let view_y = view.y;
     let view_distance = camera_distance - view.z;
@@ -57,9 +77,9 @@ fn vertex_main(input: VertexInput) -> VertexOutput {
         depth_scale * view_distance - depth_offset,
         view_distance,
     );
-    output.normal = normalize(input.normal);
+    output.normal = normalize(rotate(input.rotation, input.normal * input.normal_scale.xyz));
     output.color = input.color;
-    output.object_id = input.object_id;
+    output.object_id = input.translation_id.w;
     return output;
 }
 
@@ -93,46 +113,31 @@ var<uniform> camera: Camera;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
-    @location(2) color: vec4<f32>,
-    @location(3) object_id: f32,
-};
-
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    // Flat: smooth interpolation can turn 7.0 into 6.9999995 at some
-    // pixels, and the fragment shader compares it exactly.
-    @location(1) @interpolate(flat) object_id: f32,
+    @location(3) translation_id: vec4<f32>,
+    @location(4) rotation: vec4<f32>,
+    @location(5) scale: vec4<f32>,
 };
 
 @vertex
-fn vertex_main(input: VertexInput) -> VertexOutput {
-    var output: VertexOutput;
-    let view = rotate(camera.rotation, input.position);
-    let view_x = view.x;
-    let view_y = view.y;
+fn vertex_main(input: VertexInput) -> @builtin(position) vec4<f32> {
+    let world = rotate(input.rotation, input.position * input.scale.xyz) + input.translation_id.xyz;
+    let view = rotate(camera.rotation, world);
     let distance = camera.zoom_distance.y - view.z;
     let far = 100.0;
     let near = 0.1;
     let clip_scale = camera.viewport.z * camera.zoom_distance.x * 2.0
         / camera.viewport.x * camera.zoom_distance.y;
-    output.position = vec4<f32>(
-        view_x * clip_scale,
-        view_y * clip_scale * camera.viewport.x / camera.viewport.y,
+    return vec4<f32>(
+        view.x * clip_scale,
+        view.y * clip_scale * camera.viewport.x / camera.viewport.y,
         far / (far - near) * distance - far * near / (far - near),
         distance,
     );
-    output.color = input.color;
-    output.object_id = input.object_id;
-    return output;
 }
 
 @fragment
-fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    if input.object_id != camera.viewport.w {
-        discard;
-    }
-    return input.color;
+fn fragment_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.78, 0.12, 1.0);
 }
 "#;
 
@@ -151,16 +156,18 @@ pub(crate) fn create_pipeline(
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vertex_main"),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![
-                    0 => Float32x3,
-                    1 => Float32x3,
-                    2 => Float32x4,
-                    3 => Float32
-                ],
-            })],
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32x4
+                    ],
+                }),
+                Some(instance_layout()),
+            ],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
@@ -210,16 +217,14 @@ pub(crate) fn create_outline_pipeline(
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vertex_main"),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![
-                    0 => Float32x3,
-                    1 => Float32x3,
-                    2 => Float32x4,
-                    3 => Float32
-                ],
-            })],
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<EdgeVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                }),
+                Some(instance_layout()),
+            ],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {

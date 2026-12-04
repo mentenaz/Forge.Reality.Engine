@@ -4,6 +4,7 @@ mod connections;
 mod geometry;
 mod inspector;
 mod mesh_pipeline;
+mod scene_buffers;
 mod timing;
 
 use std::sync::mpsc;
@@ -17,10 +18,10 @@ use crate::camera::{
     create_camera_resources,
 };
 use crate::connections::ConnectionLayer;
-use crate::geometry::{Vertex, make_outline_vertices, make_world_vertices};
 pub use crate::inspector::{INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH};
 use crate::inspector::{InspectorResources, create_inspector_resources, make_inspector_vertices};
 use crate::mesh_pipeline::{create_outline_pipeline, create_pipeline};
+use crate::scene_buffers::SceneBuffers;
 use crate::timing::{
     TIMESTAMP_QUERY_COUNT, TimestampQueries, create_timestamp_queries, read_gpu_duration,
 };
@@ -28,6 +29,12 @@ use crate::timing::{
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const BYTES_PER_PIXEL: u32 = 4;
+const CLEAR_COLOR: wgpu::Color = wgpu::Color {
+    r: 0.027,
+    g: 0.067,
+    b: 0.122,
+    a: 1.0,
+};
 
 struct DepthTarget {
     _texture: wgpu::Texture,
@@ -62,11 +69,7 @@ pub struct GpuMeshRenderer {
     timestamp_period: f32,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
-    scene_vertex_buffer: Option<wgpu::Buffer>,
-    scene_vertex_count: u32,
-    outline_vertex_buffer: Option<wgpu::Buffer>,
-    outline_vertex_count: u32,
-    scene_object_count: usize,
+    scene: Option<SceneBuffers>,
     selected_object: Option<usize>,
     depth_target: Option<DepthTarget>,
 }
@@ -105,40 +108,13 @@ impl GpuMeshRenderer {
             .await
             .context("Could not create the GPU device")?;
 
-        let camera_bind_group_layout = create_camera_bind_group_layout(&device);
-        let camera_pipeline_layout =
-            create_camera_pipeline_layout(&device, &camera_bind_group_layout);
-        let pipeline = create_pipeline(&device, surface_format, &camera_pipeline_layout);
-        let outline_pipeline =
-            create_outline_pipeline(&device, surface_format, &camera_pipeline_layout);
-        let connections = ConnectionLayer::new(&device, surface_format, &camera_pipeline_layout);
-        let inspector = create_inspector_resources(&device, &queue, surface_format)?;
-        let (camera_buffer, camera_bind_group) =
-            create_camera_resources(&device, &camera_bind_group_layout);
-        let timestamp_queries = create_timestamp_queries(&device, timestamp_queries_supported);
-        let timestamp_period = queue.get_timestamp_period();
-
-        Ok(Self {
+        Self::from_device(
             device,
             queue,
-            pipeline,
-            outline_pipeline,
-            connections,
-            inspector,
             adapter_name,
             surface_format,
-            timestamp_queries,
-            timestamp_period,
-            camera_buffer,
-            camera_bind_group,
-            scene_vertex_buffer: None,
-            scene_vertex_count: 0,
-            outline_vertex_buffer: None,
-            outline_vertex_count: 0,
-            scene_object_count: 0,
-            selected_object: None,
-            depth_target: None,
-        })
+            timestamp_queries_supported,
+        )
     }
 
     pub async fn new_for_surface(
@@ -180,6 +156,22 @@ impl GpuMeshRenderer {
             })
             .await
             .context("Could not create the window GPU device")?;
+        Self::from_device(
+            device,
+            queue,
+            adapter_name,
+            surface_format,
+            timestamp_queries_supported,
+        )
+    }
+
+    fn from_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter_name: String,
+        surface_format: wgpu::TextureFormat,
+        timestamp_queries_supported: bool,
+    ) -> anyhow::Result<Self> {
         let camera_bind_group_layout = create_camera_bind_group_layout(&device);
         let camera_pipeline_layout =
             create_camera_pipeline_layout(&device, &camera_bind_group_layout);
@@ -192,7 +184,6 @@ impl GpuMeshRenderer {
             create_camera_resources(&device, &camera_bind_group_layout);
         let timestamp_queries = create_timestamp_queries(&device, timestamp_queries_supported);
         let timestamp_period = queue.get_timestamp_period();
-
         Ok(Self {
             device,
             queue,
@@ -206,11 +197,7 @@ impl GpuMeshRenderer {
             timestamp_period,
             camera_buffer,
             camera_bind_group,
-            scene_vertex_buffer: None,
-            scene_vertex_count: 0,
-            outline_vertex_buffer: None,
-            outline_vertex_count: 0,
-            scene_object_count: 0,
+            scene: None,
             selected_object: None,
             depth_target: None,
         })
@@ -236,58 +223,43 @@ impl GpuMeshRenderer {
         surface.configure(&self.device, configuration);
     }
 
+    /// Uploads a scene for window frames and
+    /// [`GpuMeshRenderer::render_scene_rgba`]. Each distinct mesh is stored
+    /// once and drawn with one call however many objects use it. Object
+    /// numbers are positions in `meshes`.
     pub fn set_scene(&mut self, meshes: &[(&Mesh, &Transform)]) -> anyhow::Result<()> {
-        let vertices = make_world_vertices(meshes)?;
-        let outline_vertices = make_outline_vertices(meshes)?;
-        ensure!(!vertices.is_empty(), "Scene must contain at least one face");
-        let vertex_buffer_size = u64::try_from(vertices.len())
-            .context("Vertex count exceeds address space")?
-            .checked_mul(std::mem::size_of::<Vertex>() as u64)
-            .context("Vertex buffer size overflowed")?;
-        ensure!(
-            vertex_buffer_size <= self.device.limits().max_buffer_size,
-            "Scene vertex buffer exceeds the GPU's maximum buffer size"
-        );
-        self.scene_vertex_count =
-            u32::try_from(vertices.len()).context("Vertex count exceeds GPU limits")?;
-        self.scene_vertex_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("forge_reality_cached_scene_vertices"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
-        let outline_buffer_size = u64::try_from(outline_vertices.len())
-            .context("Outline vertex count exceeds address space")?
-            .checked_mul(std::mem::size_of::<Vertex>() as u64)
-            .context("Outline buffer size overflowed")?;
-        ensure!(
-            outline_buffer_size <= self.device.limits().max_buffer_size,
-            "Scene outline buffer exceeds the GPU's maximum buffer size"
-        );
-        self.outline_vertex_count = u32::try_from(outline_vertices.len())
-            .context("Outline vertex count exceeds GPU limits")?;
-        self.outline_vertex_buffer = (!outline_vertices.is_empty()).then(|| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("forge_reality_cached_outline_vertices"),
-                    contents: bytemuck::cast_slice(&outline_vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
-        self.scene_object_count = meshes.len();
-        if self
+        let scene = SceneBuffers::new(&self.device, meshes)?;
+        ensure!(scene.has_faces(), "Scene must contain at least one face");
+        self.selected_object = self
             .selected_object
-            .is_some_and(|selected_object| selected_object >= self.scene_object_count)
-        {
-            self.selected_object = None;
-        }
+            .filter(|&selected| selected < scene.object_count());
+        self.scene = Some(scene);
         Ok(())
     }
 
+    /// Moves, turns or resizes one object of the uploaded scene without
+    /// rebuilding it: only that object's record is sent to the GPU. On error
+    /// nothing changes.
+    pub fn set_object_transform(
+        &mut self,
+        object: usize,
+        transform: &Transform,
+    ) -> anyhow::Result<()> {
+        self.scene
+            .as_ref()
+            .context("No scene has been uploaded")?
+            .set_transform(&self.queue, object, transform)
+    }
+
+    /// Distinct meshes in the uploaded scene.
+    pub fn scene_mesh_count(&self) -> usize {
+        self.scene.as_ref().map_or(0, SceneBuffers::mesh_count)
+    }
+
     pub fn set_selected_object(&mut self, selected_object: Option<usize>) -> anyhow::Result<()> {
+        let count = self.scene.as_ref().map_or(0, SceneBuffers::object_count);
         ensure!(
-            selected_object.is_none_or(|index| index < self.scene_object_count),
+            selected_object.is_none_or(|index| index < count),
             "Selected object index is outside the current scene"
         );
         self.selected_object = selected_object;
@@ -393,8 +365,8 @@ impl GpuMeshRenderer {
             surface_texture.texture.format() == self.surface_format,
             "Surface texture format does not match the renderer pipeline"
         );
-        let scene_vertex_buffer = self
-            .scene_vertex_buffer
+        let scene = self
+            .scene
             .as_ref()
             .context("Set a scene before rendering to a window surface")?;
         if self
@@ -439,83 +411,13 @@ impl GpuMeshRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("forge_reality_window_encoder"),
             });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("forge_reality_window_depth_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.027,
-                            g: 0.067,
-                            b: 0.122,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_target.view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: if measure_gpu {
-                    self.timestamp_queries
-                        .as_ref()
-                        .map(|queries| wgpu::RenderPassTimestampWrites {
-                            query_set: &queries.query_set,
-                            beginning_of_pass_write_index: Some(0),
-                            end_of_pass_write_index: Some(1),
-                        })
-                } else {
-                    None
-                },
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            pass.set_vertex_buffer(0, scene_vertex_buffer.slice(..));
-            pass.draw(0..self.scene_vertex_count, 0..1);
-            self.connections.draw(&mut pass);
-        }
-        if self.selected_object.is_some()
-            && self.outline_vertex_count > 0
-            && let Some(outline_vertex_buffer) = &self.outline_vertex_buffer
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("forge_reality_selected_outline_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_target.view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.outline_pipeline);
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            pass.set_vertex_buffer(0, outline_vertex_buffer.slice(..));
-            pass.draw(0..self.outline_vertex_count, 0..1);
-        }
+        self.encode_scene(
+            &mut encoder,
+            Some(scene),
+            &color_view,
+            &depth_target.view,
+            self.timestamp_queries.as_ref().filter(|_| measure_gpu),
+        );
         if let Some(inspector_lines) = inspector_lines {
             let vertices = make_inspector_vertices(inspector_lines, width, height, ui_scale);
             if !vertices.is_empty() {
@@ -609,7 +511,7 @@ impl GpuMeshRenderer {
         height: u32,
     ) -> anyhow::Result<Vec<u8>> {
         Ok(self
-            .render_rgba_internal(meshes, camera, width, height, false)?
+            .render_meshes(meshes, camera, width, height, false)?
             .pixels)
     }
 
@@ -620,10 +522,124 @@ impl GpuMeshRenderer {
         width: u32,
         height: u32,
     ) -> anyhow::Result<RenderMeasurement> {
-        self.render_rgba_internal(meshes, camera, width, height, true)
+        self.render_meshes(meshes, camera, width, height, true)
     }
 
-    fn render_rgba_internal(
+    /// Renders the scene uploaded with [`GpuMeshRenderer::set_scene`]
+    /// offscreen, without building or uploading any geometry.
+    pub fn render_scene_rgba(
+        &self,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<Vec<u8>> {
+        let scene = self.uploaded_scene()?;
+        Ok(self
+            .render_offscreen(
+                scene,
+                camera,
+                width,
+                height,
+                false,
+                std::time::Instant::now(),
+            )?
+            .pixels)
+    }
+
+    /// [`GpuMeshRenderer::render_scene_rgba`] with timings.
+    pub fn render_scene_rgba_measured(
+        &self,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<RenderMeasurement> {
+        let scene = self.uploaded_scene()?;
+        self.render_offscreen(
+            scene,
+            camera,
+            width,
+            height,
+            true,
+            std::time::Instant::now(),
+        )
+    }
+
+    /// The face pass (with the connections), then the selected object's
+    /// outline. `timestamps` measures the first of the two.
+    fn encode_scene(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: Option<&SceneBuffers>,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        timestamps: Option<&TimestampQueries>,
+    ) {
+        let attachments = |load_color, load_depth| {
+            (
+                [Some(wgpu::RenderPassColorAttachment {
+                    view: color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: load_color,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: load_depth,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                },
+            )
+        };
+        {
+            let (colors, depth_attachment) =
+                attachments(wgpu::LoadOp::Clear(CLEAR_COLOR), wgpu::LoadOp::Clear(1.0));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("forge_reality_depth_pass"),
+                color_attachments: &colors,
+                depth_stencil_attachment: Some(depth_attachment),
+                timestamp_writes: timestamps.map(|queries| wgpu::RenderPassTimestampWrites {
+                    query_set: &queries.query_set,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: Some(1),
+                }),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            if let Some(scene) = scene {
+                scene.draw_faces(&mut pass);
+            }
+            self.connections.draw(&mut pass);
+        }
+        if let (Some(scene), Some(selected)) = (scene, self.selected_object)
+            && scene.has_outline(selected)
+        {
+            let (colors, depth_attachment) = attachments(wgpu::LoadOp::Load, wgpu::LoadOp::Load);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("forge_reality_selected_outline_pass"),
+                color_attachments: &colors,
+                depth_stencil_attachment: Some(depth_attachment),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.outline_pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            scene.draw_outline(&mut pass, selected);
+        }
+    }
+
+    fn uploaded_scene(&self) -> anyhow::Result<&SceneBuffers> {
+        self.scene.as_ref().context("No scene has been uploaded")
+    }
+
+    fn render_meshes(
         &self,
         meshes: &[(&Mesh, &Transform)],
         camera: &Camera,
@@ -632,6 +648,19 @@ impl GpuMeshRenderer {
         measure_gpu: bool,
     ) -> anyhow::Result<RenderMeasurement> {
         let started = std::time::Instant::now();
+        let scene = SceneBuffers::new(&self.device, meshes)?;
+        self.render_offscreen(&scene, camera, width, height, measure_gpu, started)
+    }
+
+    fn render_offscreen(
+        &self,
+        scene: &SceneBuffers,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        measure_gpu: bool,
+        started: std::time::Instant,
+    ) -> anyhow::Result<RenderMeasurement> {
         ensure!(
             self.surface_format == COLOR_FORMAT,
             "This renderer was initialized for a window surface"
@@ -646,15 +675,6 @@ impl GpuMeshRenderer {
             "Render target exceeds the GPU's maximum 2D texture size"
         );
 
-        let vertices = make_world_vertices(meshes)?;
-        let vertex_buffer_size = u64::try_from(vertices.len())
-            .context("Vertex count exceeds address space")?
-            .checked_mul(std::mem::size_of::<Vertex>() as u64)
-            .context("Vertex buffer size overflowed")?;
-        ensure!(
-            vertex_buffer_size <= self.device.limits().max_buffer_size,
-            "Vertex buffer exceeds the GPU's maximum buffer size"
-        );
         let color_texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("forge_reality_color_target"),
             size: wgpu::Extent3d {
@@ -685,15 +705,6 @@ impl GpuMeshRenderer {
             view_formats: &[],
         });
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let vertex_buffer = (!vertices.is_empty()).then(|| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("forge_reality_vertices"),
-                    contents: bytemuck::cast_slice(&vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
-
         let bytes_per_row = width
             .checked_mul(BYTES_PER_PIXEL)
             .context("Render target row size overflowed")?;
@@ -728,84 +739,13 @@ impl GpuMeshRenderer {
         let timestamp_queries = measure_gpu
             .then_some(self.timestamp_queries.as_ref())
             .flatten();
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("forge_reality_depth_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.027,
-                            g: 0.067,
-                            b: 0.122,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: timestamp_queries.map(|queries| {
-                    wgpu::RenderPassTimestampWrites {
-                        query_set: &queries.query_set,
-                        beginning_of_pass_write_index: Some(0),
-                        end_of_pass_write_index: Some(1),
-                    }
-                }),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            if let Some(vertex_buffer) = &vertex_buffer {
-                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                let vertex_count =
-                    u32::try_from(vertices.len()).context("Vertex count exceeds GPU limits")?;
-                pass.draw(0..vertex_count, 0..1);
-            }
-            self.connections.draw(&mut pass);
-        }
-
-        if self.selected_object.is_some()
-            && self.outline_vertex_count > 0
-            && let Some(outline_vertex_buffer) = &self.outline_vertex_buffer
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("forge_reality_selected_outline_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.outline_pipeline);
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            pass.set_vertex_buffer(0, outline_vertex_buffer.slice(..));
-            pass.draw(0..self.outline_vertex_count, 0..1);
-        }
+        self.encode_scene(
+            &mut encoder,
+            Some(scene),
+            &color_view,
+            &depth_view,
+            timestamp_queries,
+        );
 
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -913,35 +853,8 @@ mod tests {
     use crate::camera::{
         CAMERA_DISTANCE, CAMERA_FAR, CAMERA_NEAR, camera_uniform, shader_project_point,
     };
-    use crate::geometry::{make_outline_vertices, make_world_vertices};
     use crate::inspector::make_inspector_vertices;
-    use forge_reality_engine::{Camera, Mesh, Transform};
-
-    #[test]
-    fn caches_world_space_triangles_for_builtin_meshes() {
-        let cube = Mesh::cube();
-        let pyramid = Mesh::pyramid();
-        let meshes = [
-            (&cube, &Transform::default()),
-            (
-                &pyramid,
-                &Transform::new([2.0, 0.0, 0.0], [0.0; 3], [0.5; 3]),
-            ),
-        ];
-        let vertices = make_world_vertices(&meshes).expect("built-in geometry should cache");
-
-        assert_eq!(vertices.len(), (6 * 2 + 2 + 4) * 3);
-        assert_eq!(vertices[0].position, [-1.0, -1.0, -1.0]);
-        assert_eq!(vertices[0].object_id, 0.0);
-        assert_eq!(vertices[36].object_id, 1.0);
-        assert!(vertices.iter().all(|vertex| {
-            vertex
-                .position
-                .iter()
-                .chain(vertex.color.iter())
-                .all(|coordinate| coordinate.is_finite())
-        }));
-    }
+    use forge_reality_engine::Camera;
 
     #[test]
     fn camera_uniform_matches_projected_viewport_scale() {
@@ -1024,19 +937,5 @@ mod tests {
 
         assert!(before_near[2] < 0.0);
         assert!(beyond_far[2] > 1.0);
-    }
-
-    #[test]
-    fn outline_geometry_deduplicates_shared_edges() {
-        let cube = Mesh::cube();
-        let vertices = make_outline_vertices(&[(&cube, &Transform::default())])
-            .expect("cube outline should build");
-
-        assert_eq!(vertices.len(), 12 * 2);
-        assert!(
-            vertices
-                .iter()
-                .all(|vertex| vertex.color == [1.0, 0.78, 0.12, 1.0])
-        );
     }
 }
