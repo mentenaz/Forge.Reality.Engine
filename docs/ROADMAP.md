@@ -199,8 +199,11 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 
 Start with a **spike of 3 to 5 days** after M1 to learn what is actually possible, then decide.
 
-- [ ] Find out how GPUI presents an external texture on each platform, and what `wgpu` backend and
-  version each platform uses. Document the answer.
+**Spike done 4 December 2026: see `GPUI_INTEGRATION.md`.** It recommends keeping readback (D4), which
+holds 60 fps inside GPUI up to a maximized 1080p window on a GTX 680. The decision is the owner's.
+
+- [x] Find out how GPUI presents an external texture on each platform, and what `wgpu` backend and
+  version each platform uses. Document the answer. (Read from the sources; only Windows was run.)
 - [ ] Decide: keep readback (acceptable for small scenes), draw through GPUI's own painting, or
   interop with DirectX and Metal. Decision D4.
 - [ ] Implement the chosen path (5 to 15 days or more; this number is a guess until the spike).

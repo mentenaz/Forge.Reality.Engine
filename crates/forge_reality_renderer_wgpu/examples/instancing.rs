@@ -55,8 +55,21 @@ fn verify(renderer: &mut GpuMeshRenderer) -> anyhow::Result<()> {
         updated == rebuilt,
         "Moving objects one at a time differs from rebuilding the scene"
     );
+    // A kept frame target gives the same pixels as one made for the frame,
+    // again after it has been used, and after smoothing is switched.
+    let mut target = renderer.create_frame_target(WIDTH, HEIGHT)?;
+    for smooth in [false, false, true, false] {
+        renderer.set_smoothing(smooth);
+        let fresh = renderer.render_scene_rgba(&camera, WIDTH, HEIGHT)?;
+        let kept = renderer.render_scene_into(&camera, &mut target)?.pixels;
+        ensure!(
+            kept == fresh,
+            "A kept frame target differs (smoothing {smooth})"
+        );
+    }
     renderer.set_selected_object(None)?;
     println!("Verified: updating objects in place matches a full rebuild, pixel for pixel.");
+    println!("Verified: frames drawn into a kept target match, smoothed or not.");
     Ok(())
 }
 

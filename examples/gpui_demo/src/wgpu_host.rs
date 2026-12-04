@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[path = "gpu_frames.rs"]
+mod gpu_frames;
+
 use std::time::Duration;
 use std::{
     path::{Path, PathBuf},
@@ -8,6 +11,7 @@ use std::{
 use anyhow::{Context as _, ensure};
 use forge_reality_engine::{Camera, Mesh, StressSceneObject, Transform, parse_obj};
 use forge_reality_renderer_wgpu::GpuMeshRenderer;
+use gpu_frames::Frames;
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, FocusHandle, Focusable, FontWeight,
     ImageSource, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -42,7 +46,7 @@ struct WgpuHost {
     focus_handle: FocusHandle,
     camera: Camera,
     scene: Arc<Vec<StressSceneObject>>,
-    frame: Option<Arc<RenderImage>>,
+    frames: Frames,
     status: String,
     paused: bool,
     rotation_speed: f32,
@@ -61,14 +65,14 @@ impl WgpuHost {
             focus_handle,
             camera: Camera::isometric(),
             scene: Arc::new(default_scene()),
-            frame: None,
+            frames: Frames::default(),
             status: initial_status,
             paused: false,
             rotation_speed: INITIAL_ROTATION_SPEED,
             last_pointer_position: None,
         };
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if let Some(path) = obj_path {
                 let scene = match cx
                     .background_spawn(async move { load_obj_scene(&path) })
@@ -166,8 +170,8 @@ impl WgpuHost {
                 match rendered_frame.and_then(rgba_frame_to_gpui) {
                     Ok(frame) => {
                         if this
-                            .update(cx, |host, cx| {
-                                host.frame = Some(frame);
+                            .update_in(cx, |host, window, cx| {
+                                host.frames.show(frame, window);
                                 if !host.paused {
                                     host.camera = camera;
                                 }
@@ -389,7 +393,7 @@ impl Focusable for WgpuHost {
 
 impl Render for WgpuHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = self.frame.clone();
+        let frame = self.frames.current();
         let status = self.status.clone();
         let paused = self.paused;
         let rotation_speed = self.rotation_speed;

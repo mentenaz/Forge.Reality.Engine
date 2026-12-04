@@ -16,6 +16,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- The GPUI trial (roadmap M5): `forge-reality-graph-gpui` shows a schema or workflow rendered by the
+  WGPU renderer in a GPUI window, with GPUI text for names and an inspector, orbit, zoom and selection,
+  and `--measure`. In the renderer, `FrameTarget`, `create_frame_target` and `render_scene_into` keep
+  offscreen buffers between frames, and `GpuMeshRenderer::new_bgra` renders in GPUI's pixel order.
+  Findings in `docs/GPUI_INTEGRATION.md`.
 - A right-click menu in the graph viewer: for a node, focusing, zooming into a container, jumping to
   connected nodes, copying its path, id, inputs or columns, and (for workflows) requests for a host
   application, which are printed to the console here; on the background, fit all and the view
@@ -163,6 +168,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Fixed
 
+- `forge-reality-wgpu-gpui` never released the images of old frames, so its memory grew by about 48 MB a
+  second.
 - WGPU window colors were washed out: the first surface format offered was an sRGB one, which converted
   colors a second time. A format without that conversion is now preferred.
 - The WGPU renderer ignored the camera's target, so panning and focusing had no effect there.

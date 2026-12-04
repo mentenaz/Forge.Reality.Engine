@@ -52,6 +52,29 @@ struct DepthTarget {
     height: u32,
 }
 
+/// The textures and readback buffer of offscreen frames of one size. Keeping
+/// one and rendering into it again avoids creating them for every frame,
+/// which costs far more than drawing.
+pub struct FrameTarget {
+    color: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    targets: DepthTarget,
+    readback: wgpu::Buffer,
+    bytes_per_row: u32,
+    padded_bytes_per_row: u32,
+    samples: u32,
+}
+
+impl FrameTarget {
+    pub fn width(&self) -> u32 {
+        self.targets.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.targets.height
+    }
+}
+
 /// Samples per pixel when edges are smoothed; every adapter supports four.
 const SMOOTH_SAMPLES: u32 = 4;
 
@@ -111,6 +134,17 @@ pub struct GpuMeshRenderer {
 
 impl GpuMeshRenderer {
     pub async fn new() -> anyhow::Result<Self> {
+        Self::new_offscreen(COLOR_FORMAT).await
+    }
+
+    /// An offscreen renderer that writes pixels in blue, green, red, alpha
+    /// order, for hosts that want them that way. Use it with a
+    /// [`FrameTarget`]; the `render_rgba` family refuses.
+    pub async fn new_bgra() -> anyhow::Result<Self> {
+        Self::new_offscreen(wgpu::TextureFormat::Bgra8Unorm).await
+    }
+
+    async fn new_offscreen(surface_format: wgpu::TextureFormat) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::default();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -122,7 +156,6 @@ impl GpuMeshRenderer {
             .await
             .context("No compatible GPU adapter was found")?;
         let adapter_name = adapter.get_info().name;
-        let surface_format = COLOR_FORMAT;
         let timestamp_queries_supported =
             adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = adapter
@@ -856,19 +889,8 @@ impl GpuMeshRenderer {
         self.render_offscreen(&scene, camera, width, height, measure_gpu, started)
     }
 
-    fn render_offscreen(
-        &self,
-        scene: &SceneBuffers,
-        camera: &Camera,
-        width: u32,
-        height: u32,
-        measure_gpu: bool,
-        started: std::time::Instant,
-    ) -> anyhow::Result<RenderMeasurement> {
-        ensure!(
-            self.surface_format == COLOR_FORMAT,
-            "This renderer was initialized for a window surface"
-        );
+    /// Buffers for offscreen frames of this size.
+    pub fn create_frame_target(&self, width: u32, height: u32) -> anyhow::Result<FrameTarget> {
         ensure!(
             width > 0 && height > 0,
             "Render target dimensions must be non-zero"
@@ -878,8 +900,7 @@ impl GpuMeshRenderer {
                 && height <= self.device.limits().max_texture_dimension_2d,
             "Render target exceeds the GPU's maximum 2D texture size"
         );
-
-        let color_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let color = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("forge_reality_color_target"),
             size: wgpu::Extent3d {
                 width,
@@ -889,13 +910,11 @@ impl GpuMeshRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: COLOR_FORMAT,
+            format: self.surface_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let targets = self.create_targets(width, height);
-
+        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         let bytes_per_row = width
             .checked_mul(BYTES_PER_PIXEL)
             .context("Render target row size overflowed")?;
@@ -912,13 +931,69 @@ impl GpuMeshRenderer {
             readback_size <= self.device.limits().max_buffer_size,
             "Readback buffer exceeds the GPU's maximum buffer size"
         );
-        let readback_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("forge_reality_readback"),
             size: readback_size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
+        Ok(FrameTarget {
+            color,
+            color_view,
+            targets: self.create_targets(width, height),
+            readback,
+            bytes_per_row,
+            padded_bytes_per_row,
+            samples: self.samples,
+        })
+    }
 
+    /// Renders the uploaded scene into `target` and reads the pixels back, in
+    /// this renderer's channel order.
+    pub fn render_scene_into(
+        &self,
+        camera: &Camera,
+        target: &mut FrameTarget,
+    ) -> anyhow::Result<RenderMeasurement> {
+        let started = std::time::Instant::now();
+        let scene = self.uploaded_scene()?;
+        // Smoothing may have been switched since the target was made.
+        if target.samples != self.samples {
+            target.targets = self.create_targets(target.width(), target.height());
+            target.samples = self.samples;
+        }
+        self.render_to_target(scene, camera, target, true, started)
+    }
+
+    fn render_offscreen(
+        &self,
+        scene: &SceneBuffers,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        measure_gpu: bool,
+        started: std::time::Instant,
+    ) -> anyhow::Result<RenderMeasurement> {
+        ensure!(
+            self.surface_format == COLOR_FORMAT,
+            "This renderer does not produce RGBA offscreen frames"
+        );
+        let target = self.create_frame_target(width, height)?;
+        self.render_to_target(scene, camera, &target, measure_gpu, started)
+    }
+
+    fn render_to_target(
+        &self,
+        scene: &SceneBuffers,
+        camera: &Camera,
+        target: &FrameTarget,
+        measure_gpu: bool,
+        started: std::time::Instant,
+    ) -> anyhow::Result<RenderMeasurement> {
+        let (width, height) = (target.width(), target.height());
+        let (bytes_per_row, padded_bytes_per_row) =
+            (target.bytes_per_row, target.padded_bytes_per_row);
+        let readback_buffer = &target.readback;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -933,21 +1008,21 @@ impl GpuMeshRenderer {
         self.encode_scene(
             &mut encoder,
             Some(scene),
-            &color_view,
-            &targets,
+            &target.color_view,
+            &target.targets,
             timestamp_queries,
         );
-        self.encode_overlay(&mut encoder, &color_view);
+        self.encode_overlay(&mut encoder, &target.color_view);
 
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &color_texture,
+                texture: &target.color,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &readback_buffer,
+                buffer: readback_buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bytes_per_row),

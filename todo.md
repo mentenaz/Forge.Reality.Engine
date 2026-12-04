@@ -122,6 +122,14 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] Smoother edges, and solid arrowheads. (4 Dec 2026)
 - [ ] Smoother text (still the 8 pixel font).
 
+### M5 spike: the renderer inside GPUI
+
+- [x] Find out what GPUI allows and measure it. (4 Dec 2026) `docs/GPUI_INTEGRATION.md`;
+  `forge-reality-graph-gpui` shows a schema or workflow in a GPUI window.
+- [x] Fix the frame leak in `forge-reality-wgpu-gpui` found on the way. (4 Dec 2026)
+- [ ] Decide D4 (recommended: keep readback).
+- [ ] Then: move search, minimap, menu and inspector into the GPUI program, using GPUI's own widgets.
+
 ### M3: A richer engine (18 to 30 days)
 
 - [ ] Labels in 3D (decide D2 first).
