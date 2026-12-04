@@ -16,6 +16,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- `forge-reality-graph-gpui` switches between the workflows of a folder: `[` and `]` step through them
+  and `O` lists them; it can also be started on a folder. The listing is shared with the workflow viewer.
 - In `forge-reality-graph-gpui`: the tables and columns each column links to, cardinality labels on the
   selected table's lines, a workflow step's script or request body file in the inspector, and
   Shift+Backspace to undo moves. In the engine, `GraphView::restore_layout`, `GraphView::cardinalities`,

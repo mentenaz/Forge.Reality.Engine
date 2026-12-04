@@ -227,6 +227,55 @@ impl Host {
             .into_any_element()
     }
 
+    pub(crate) fn picker_element(
+        &self,
+        cursor: usize,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = Self::search_rows(height).saturating_sub(3).max(1);
+        // Scrolled only as far as keeps the highlight in sight.
+        let first = (cursor + 1).saturating_sub(rows);
+        panel(("flows", 0), height)
+            .overflow_hidden()
+            .child(div().text_color(rgb(TITLE)).child("WORKFLOWS"))
+            .children(
+                self.flows
+                    .iter()
+                    .enumerate()
+                    .skip(first)
+                    .take(rows)
+                    .map(|(number, flow)| {
+                        let mut row = div()
+                            .id(("flow", number))
+                            .h(px(LINE_HEIGHT))
+                            .px_1()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(DIVIDER)))
+                            .child(flow.name.clone())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |host, _, window, cx| {
+                                    host.picker = None;
+                                    host.switch_to(number, window, cx);
+                                }),
+                            );
+                        if number == cursor {
+                            row = row.bg(rgb(HIGHLIGHT));
+                        }
+                        row
+                    }),
+            )
+            .child(
+                div()
+                    .pt_2()
+                    .child("Enter: open  Up/Down: choose  Esc: close"),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn menu_element(&self, window_size: [f32; 2], cx: &mut Context<Self>) -> AnyElement {
         let Some((menu, position)) = &self.menu else {
             return div().into_any_element();

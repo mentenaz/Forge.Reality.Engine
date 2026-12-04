@@ -9,10 +9,13 @@
 //! ```
 //!
 //! A `*.flow.json` file is a workflow (with the layout file beside it, if
-//! any), anything else a schema. `--measure` turns the view on every frame,
+//! any), anything else a schema. Given a workflow or a folder, `[`, `]` and
+//! `O` switch between the workflows of that folder. `--measure` turns the view on every frame,
 //! prints what each step costs and quits. `--no-map` and `--no-names` leave
 //! those out, for finding what a frame's time goes on.
 
+#[path = "flows.rs"]
+mod flows;
 #[path = "gpu_frames.rs"]
 mod gpu_frames;
 #[path = "graph_ui.rs"]
@@ -25,6 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, ensure};
+use flows::{FlowEntry, offer};
 use forge_reality_engine::{
     Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphView, MARKED_LINK_COLOR,
     Menu, MenuAction, Mesh, SchemaScene, SearchBox, Selection, Transform, WorkflowScene,
@@ -83,6 +87,50 @@ fn load(path: &Path) -> anyhow::Result<GraphState> {
     GraphState::new(view).context("There is nothing that can be shown")
 }
 
+/// The graph to show first, and the workflows that can be switched to.
+struct Opened {
+    path: PathBuf,
+    state: GraphState,
+    flows: Vec<FlowEntry>,
+    current: usize,
+}
+
+/// Opens a schema file, a workflow file, or the first workflow of a folder
+/// that loads.
+fn open(path: &Path) -> anyhow::Result<Opened> {
+    let workflow = path.to_string_lossy().ends_with(".flow.json");
+    if !(workflow || path.is_dir()) {
+        return Ok(Opened {
+            path: path.to_owned(),
+            state: load(path)?,
+            flows: Vec::new(),
+            current: 0,
+        });
+    }
+    let (flows, start, may_skip) = offer(path.to_owned()).map_err(anyhow::Error::msg)?;
+    let mut failure = None;
+    let tries = if may_skip { flows.len() } else { 1 };
+    for current in (0..flows.len()).cycle().skip(start).take(tries) {
+        match load(&flows[current].path) {
+            Ok(state) => {
+                return Ok(Opened {
+                    path: flows[current].path.clone(),
+                    state,
+                    current,
+                    flows,
+                });
+            }
+            Err(error) => failure = Some(error),
+        }
+    }
+    Err(failure.unwrap_or_else(|| anyhow::anyhow!("There is no workflow to open")))
+}
+
+/// The flow before or after `current` among `count`, going round.
+fn neighbour(count: usize, current: usize, forward: bool) -> usize {
+    (current + if forward { 1 } else { count.saturating_sub(1) }) % count.max(1)
+}
+
 /// Everything the renderer is first given.
 struct Upload {
     boxes: Vec<(Mesh, Transform)>,
@@ -134,6 +182,8 @@ struct Request {
 
 /// A frame's request with what must be applied first.
 struct Job {
+    /// A different graph, to replace the one the renderer holds.
+    reload: Option<Upload>,
     request: Request,
     marks: Marks,
     changes: Changes,
@@ -151,22 +201,33 @@ struct Gpu {
 impl Gpu {
     async fn new(upload: Upload) -> anyhow::Result<Self> {
         let mut renderer = GpuMeshRenderer::new_bgra().await?;
+        renderer.set_edges_visible(true);
+        renderer.set_smoothing(true);
+        let mut gpu = Self {
+            renderer,
+            target: None,
+        };
+        gpu.load(&upload)?;
+        Ok(gpu)
+    }
+
+    /// Replaces the graph the renderer holds.
+    fn load(&mut self, upload: &Upload) -> anyhow::Result<()> {
         let meshes: Vec<_> = upload
             .boxes
             .iter()
             .map(|(mesh, transform)| (mesh, transform))
             .collect();
-        renderer.set_scene(&meshes)?;
-        renderer.set_edges_visible(true);
-        renderer.set_smoothing(true);
-        renderer.set_connections(&upload.batch)?;
-        Ok(Self {
-            renderer,
-            target: None,
-        })
+        self.renderer.set_selected_object(None)?;
+        self.renderer.set_selected_connection(None)?;
+        self.renderer.set_scene(&meshes)?;
+        self.renderer.set_connections(&upload.batch)
     }
 
     fn render(&mut self, job: &Job) -> anyhow::Result<Vec<u8>> {
+        if let Some(upload) = &job.reload {
+            self.load(upload)?;
+        }
         for (node, transform) in &job.changes.nodes {
             self.renderer.set_object_transform(*node, transform)?;
         }
@@ -247,6 +308,17 @@ struct Host {
     focus: FocusHandle,
     /// The file shown; companion files are looked for beside it.
     path: PathBuf,
+    /// The workflows that can be switched to, which is shown, and which was
+    /// last asked for.
+    flows: Vec<FlowEntry>,
+    current: usize,
+    attempted: usize,
+    /// The highlighted row of the open workflow list.
+    picker: Option<usize>,
+    /// A graph the renderer has yet to be given, and the revision it came
+    /// with: frames asked for before it are of the old one.
+    reload: Option<Upload>,
+    loaded_at: usize,
     state: GraphState,
     /// `None` while a frame is being rendered.
     gpu: Option<Gpu>,
@@ -279,13 +351,13 @@ struct Host {
 }
 
 impl Host {
-    fn new(
-        path: PathBuf,
-        state: GraphState,
-        measure: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(opened: Opened, measure: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Opened {
+            path,
+            state,
+            flows,
+            current,
+        } = opened;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         match Upload::of(&state) {
@@ -311,6 +383,12 @@ impl Host {
         Self {
             focus,
             path,
+            flows,
+            current,
+            attempted: current,
+            picker: None,
+            reload: None,
+            loaded_at: 0,
             state,
             gpu: None,
             frames: Frames::default(),
@@ -456,6 +534,7 @@ impl Host {
         };
         let changes = std::mem::take(&mut self.pending);
         let job = Job {
+            reload: self.reload.take(),
             request,
             marks: Marks {
                 node: self.state.selected_node(),
@@ -478,6 +557,11 @@ impl Host {
             let rendered = started.elapsed();
             this.update_in(cx, |host, window, cx| {
                 host.gpu = Some(gpu);
+                if request.revision < host.loaded_at {
+                    // A picture of the graph that has since been replaced.
+                    host.request_frame(window, cx);
+                    return;
+                }
                 host.shown = Some(request);
                 match frame {
                     Ok(frame) => {
@@ -662,6 +746,77 @@ impl Host {
         self.changed(window, cx);
     }
 
+    // ----- switching workflows -----
+
+    /// Shows `flows[index]` from the start. One that does not load leaves the
+    /// current one open and says why.
+    fn switch_to(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.flows.get(index).map(|flow| flow.path.clone()) else {
+            return;
+        };
+        self.attempted = index;
+        let loaded = load(&path).and_then(|state| Ok((Upload::of(&state)?, state)));
+        match loaded {
+            Ok((upload, state)) => {
+                self.state = state;
+                self.path = path;
+                self.current = index;
+                self.reload = Some(upload);
+                // Everything that names a node or a place belongs to the old one.
+                self.revision += 1;
+                self.loaded_at = self.revision;
+                self.selections += 1;
+                self.pending = Changes::default();
+                self.details.clear();
+                self.camera = None;
+                self.shown = None;
+                self.flight = None;
+                self.press = None;
+                self.search = SearchBox::new();
+                self.searching = false;
+                self.menu = None;
+                self.notice.clear();
+            }
+            Err(error) => self.notice = format!("{error:#}"),
+        }
+        self.changed(window, cx);
+    }
+
+    fn step_flow(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.flows.len() > 1 {
+            let next = neighbour(self.flows.len(), self.attempted, forward);
+            self.switch_to(next, window, cx);
+        }
+    }
+
+    fn open_picker(&mut self) {
+        if !self.flows.is_empty() {
+            self.searching = false;
+            self.menu = None;
+            self.picker = Some(self.attempted.min(self.flows.len() - 1));
+        }
+    }
+
+    fn picker_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cursor) = self.picker else {
+            return;
+        };
+        let last = self.flows.len().saturating_sub(1);
+        match key {
+            "escape" => self.picker = None,
+            "up" => self.picker = Some(cursor.saturating_sub(1)),
+            "down" => self.picker = Some((cursor + 1).min(last)),
+            "pageup" => self.picker = Some(cursor.saturating_sub(10)),
+            "pagedown" => self.picker = Some((cursor + 10).min(last)),
+            "enter" => {
+                self.picker = None;
+                self.switch_to(cursor, window, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     // ----- search and menu -----
 
     fn take_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -743,6 +898,10 @@ impl Host {
             cx.notify();
             return;
         }
+        if self.picker.is_some() {
+            self.picker_key(key, window, cx);
+            return;
+        }
         if self.searching {
             match key {
                 "escape" => self.searching = false,
@@ -781,6 +940,9 @@ impl Host {
                 }
             }
             "escape" => self.select(None, window, cx),
+            "[" => self.step_flow(false, window, cx),
+            "]" => self.step_flow(true, window, cx),
+            "o" => self.open_picker(),
             "backspace" if modifiers.shift => self.restore_layout(window, cx),
             "left" => self.move_selected([-KEY_STEP, 0.0, 0.0], window, cx),
             "right" => self.move_selected([KEY_STEP, 0.0, 0.0], window, cx),
@@ -797,6 +959,7 @@ impl Host {
         self.search = SearchBox::new();
         self.searching = true;
         self.menu = None;
+        self.picker = None;
     }
 
     fn left_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -807,6 +970,7 @@ impl Host {
             return;
         }
         self.searching = false;
+        self.picker = None;
         if let Some(ground) = self.map().and_then(|map| map.ground_at(self.pointer)) {
             if let Some(camera) = self.camera {
                 let mut goal = camera;
@@ -1079,7 +1243,9 @@ impl Render for Host {
                     .child(map_overlay(self.map_view(&map, &shown.camera)));
             }
         }
-        if self.searching {
+        if let Some(cursor) = self.picker {
+            root = root.child(self.picker_element(cursor, height, cx));
+        } else if self.searching {
             root = root.child(self.search_element(height, cx));
         } else if self.state.selection().is_some() {
             root = root.child(inspector_element(&self.details, self.selections, height));
@@ -1089,9 +1255,24 @@ impl Render for Host {
         } else {
             &self.status
         };
-        if !message.is_empty() {
-            root = root.child(div().absolute().left_3().top_3().child(message.clone()));
+        let mut top_left = div().absolute().left_3().top_3().flex().flex_col().gap_1();
+        if let Some(flow) = self.flows.get(self.current) {
+            top_left = top_left.child(format!(
+                "{}  ({} of {}){}",
+                flow.name,
+                self.current + 1,
+                self.flows.len(),
+                if self.flows.len() > 1 {
+                    "   [ ] switch   O list"
+                } else {
+                    ""
+                }
+            ));
         }
+        if !message.is_empty() {
+            top_left = top_left.child(message.clone());
+        }
+        root = root.child(top_left);
         let root = root
             .child(
                 div()
@@ -1161,7 +1342,7 @@ fn main() -> anyhow::Result<()> {
         no_map,
         no_names,
     } = parse_arguments(&arguments)?;
-    let state = load(&path)?;
+    let opened = open(&path)?;
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
         let opened = cx.open_window(
@@ -1175,7 +1356,7 @@ fn main() -> anyhow::Result<()> {
             },
             |window, cx| {
                 cx.new(|cx| {
-                    let mut host = Host::new(path, state, measure, window, cx);
+                    let mut host = Host::new(opened, measure, window, cx);
                     host.show_map = !no_map;
                     host.show_names = !no_names;
                     host
@@ -1232,6 +1413,38 @@ mod tests {
             Some(Camera::front())
         );
         assert_eq!(view_of(&MenuAction::Focus(0), current), None);
+    }
+
+    #[test]
+    fn a_folder_opens_its_first_workflow_that_loads() {
+        let dir = std::env::temp_dir().join(format!("forge-graph-flows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let good = include_str!("../../workflows/Order_Processing.flow.json");
+        std::fs::write(dir.join("a.flow.json"), "not json").expect("write");
+        std::fs::write(dir.join("b.flow.json"), good).expect("write");
+        std::fs::write(dir.join("c.flow.json"), good).expect("write");
+        let opened = open(&dir).expect("one loads");
+        assert_eq!((opened.current, opened.flows.len()), (1, 3));
+        // A file asked for by name is opened or reported, never replaced.
+        assert!(open(&dir.join("a.flow.json")).is_err());
+        let third = open(&dir.join("c.flow.json")).expect("loads");
+        assert_eq!(third.current, 2);
+        // A schema offers no workflows to switch to.
+        std::fs::write(
+            dir.join("s.json"),
+            r#"{"tables":[{"name":"t","columns":[]}]}"#,
+        )
+        .expect("write");
+        assert!(open(&dir.join("s.json")).expect("schema").flows.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stepping_through_workflows_goes_round() {
+        assert_eq!(neighbour(3, 2, true), 0);
+        assert_eq!(neighbour(3, 0, false), 2);
+        assert_eq!(neighbour(3, 0, true), 1);
+        assert_eq!(neighbour(1, 0, false), 0);
     }
 
     #[test]

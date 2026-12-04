@@ -138,7 +138,9 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] Column links in the schema inspector and cardinalities on the selected table's lines. (4 Dec 2026)
 - [x] Script and request body files in the inspector. (4 Dec 2026)
 - [x] Undo moves with Shift+Backspace. (4 Dec 2026)
-- [ ] Switching between the workflows of a folder.
+- [x] Switching between the workflows of a folder (`[`, `]`, `O`). (5 Dec 2026)
+- [ ] Bug: without a layout file, the automatic workflow layout overlaps sibling boxes (8 pairs in
+  Order Processing; none with its layout file). Found 5 Dec.
 - [ ] Left-to-right layout (`FORGE_FLOW_DIRECTION=right`).
 - [ ] Dimming around a container zoomed into, and unrelated tables around a selected one.
 - [ ] Keys agreed: F and the arrows differ from the originals.
