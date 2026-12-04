@@ -172,6 +172,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Fixed
 
+- `forge-reality-graph-gpui` dropped frames when maximized because it painted every box of the map again
+  on each frame; the map's boxes are now an image redrawn only when they change. `--no-map` and
+  `--no-names` help find such costs.
 - `forge-reality-wgpu-gpui` never released the images of old frames, so its memory grew by about 48 MB a
   second.
 - WGPU window colors were washed out: the first surface format offered was an sRGB one, which converted

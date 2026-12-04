@@ -42,9 +42,13 @@ view every frame, with GPUI text for names:
 
 Both hold the display's 60 frames per second. The picture is one frame behind the input.
 
-With the map, search and the other panels added later the same day, windowed runs stayed at 16.7-16.8
-ms mean (p99 19-20 ms); maximized runs averaged 17.0-17.2 ms with a p99 of 33 ms, so a few per cent
-of frames were late. What causes that has not been examined.
+With the map, search and the other panels added later the same day, maximized runs at first dropped
+frames (mean 17.0 to 20.5 ms, p99 33 ms). Leaving out either the map or the names removed it. The map
+was being painted as thousands of separate rectangles on every frame; drawn once into an image and
+redrawn only when something on it changes, eight runs of both files, windowed and maximized, averaged
+16.64 to 16.67 ms with a p99 of 19 to 20 ms, the same as with map and names left out. Describing the
+frame to GPUI takes 0.9 to 1.8 ms, mostly placing and building the names. **Anything drawn as many
+GPUI elements or quads every frame should be checked this way.**
 
 ## A leak found on the way
 

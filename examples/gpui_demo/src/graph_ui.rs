@@ -4,8 +4,8 @@
 
 use forge_reality_engine::{Camera, MARKED_LINK_COLOR, MenuAction};
 use gpui::{
-    AnyElement, Bounds, Context, IntoElement, MouseButton, PathBuilder, Pixels, canvas, div, fill,
-    point, prelude::*, px, rgb, rgba, size,
+    AnyElement, Context, IntoElement, MouseButton, PathBuilder, canvas, div, point, prelude::*, px,
+    rgb, rgba,
 };
 
 use crate::Host;
@@ -16,6 +16,7 @@ const RIM: u32 = 0x2f6f8f;
 const TITLE: u32 = 0x4dd1fa;
 const HIGHLIGHT: u32 = 0x1f5f86;
 const DIVIDER: u32 = 0x2a3a50;
+const MAP_BACKGROUND: u32 = 0x090e17;
 
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
 pub(crate) const PANEL_MARGIN: f32 = 12.0;
@@ -30,35 +31,61 @@ const MENU_PADDING: f32 = 6.0;
 const MENU_CHARACTER: f32 = 7.4;
 
 /// A rectangle in window pixels and its color.
-type Block = ([f32; 4], u32);
+pub(crate) type Block = ([f32; 4], u32);
 
-/// What the map shows.
-pub(crate) struct MapPicture {
+/// The part of the map that does not follow the camera: background and
+/// boxes, as an image of `size` device pixels. Painting thousands of boxes
+/// one by one on every frame costs more than the whole 3D picture.
+pub(crate) fn map_pixels(
+    [left, top]: [f32; 2],
+    scale: f32,
+    [width, height]: [u32; 2],
+    blocks: &[Block],
+) -> Vec<u8> {
+    let bgra = |color: u32| {
+        let [_, red, green, blue] = color.to_be_bytes();
+        [blue, green, red, 255]
+    };
+    let mut pixels = bgra(MAP_BACKGROUND).repeat(width as usize * height as usize);
+    let across = |value: f32, origin: f32, limit: u32| {
+        (((value - origin) * scale).round().max(0.0) as u32).min(limit)
+    };
+    for &([x0, y0, x1, y1], color) in blocks {
+        let (x0, x1) = (across(x0, left, width), across(x1, left, width));
+        let (y0, y1) = (across(y0, top, height), across(y1, top, height));
+        // Never so thin that rounding loses a box.
+        let x1 = x1.max(x0 + 1).min(width);
+        let y1 = y1.max(y0 + 1).min(height);
+        let color = bgra(color);
+        for y in y0..y1 {
+            let row = (y * width) as usize;
+            for pixel in pixels[(row + x0 as usize) * 4..(row + x1 as usize) * 4]
+                .as_chunks_mut::<4>()
+                .0
+            {
+                *pixel = color;
+            }
+        }
+    }
+    pixels
+}
+
+/// What of the map follows the camera.
+pub(crate) struct MapView {
     pub area: [f32; 4],
-    pub blocks: Vec<Block>,
     pub outline: Vec<[f32; 2]>,
     /// The point looked at.
     pub cross: Option<[f32; 2]>,
 }
 
-fn bounds_of(origin: gpui::Point<Pixels>, [left, top, right, bottom]: [f32; 4]) -> Bounds<Pixels> {
-    Bounds::new(
-        point(origin.x + px(left), origin.y + px(top)),
-        size(px(right - left), px(bottom - top)),
-    )
-}
-
-/// The map, painted over the whole window in window coordinates.
-pub(crate) fn map_element(picture: MapPicture) -> impl IntoElement {
+/// The camera's outline and the map's rim, painted over the map image in
+/// window coordinates.
+pub(crate) fn map_overlay(view: MapView) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let origin = bounds.origin;
-            let [left, top, right, bottom] = picture.area;
-            window.paint_quad(fill(bounds_of(origin, picture.area), rgba(0x090e17f0)));
-            for &(area, color) in &picture.blocks {
-                window.paint_quad(fill(bounds_of(origin, area), rgb(color)));
-            }
+            let [left, top, right, bottom] = view.area;
             let mut line = |points: &[[f32; 2]], closed: bool, color: u32| {
                 let Some((first, rest)) = points.split_first() else {
                     return;
@@ -76,8 +103,8 @@ pub(crate) fn map_element(picture: MapPicture) -> impl IntoElement {
                     window.paint_path(path, rgb(color));
                 }
             };
-            line(&picture.outline, true, 0xe8eefc);
-            if let Some([x, y]) = picture.cross {
+            line(&view.outline, true, 0xe8eefc);
+            if let Some([x, y]) = view.cross {
                 line(&[[x - 4.0, y], [x + 4.0, y]], false, MARKED_LINK_COLOR);
                 line(&[[x, y - 4.0], [x, y + 4.0]], false, MARKED_LINK_COLOR);
             }

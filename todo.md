@@ -130,6 +130,7 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [ ] Decide D4 (recommended: keep readback).
 - [x] Search, minimap, right-click menu, inspector, panning, moving boxes and flights in the GPUI
   program, with GPUI's own panels and text. (4 Dec 2026) Waiting for a hands-on check.
+- [x] Late frames when maximized: the map is drawn as a cached image. (4 Dec 2026)
 - [ ] Share `GraphState` with the standalone `graph_viewer`, or retire that example.
 
 ### M3: A richer engine (18 to 30 days)

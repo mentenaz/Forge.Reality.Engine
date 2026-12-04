@@ -5,12 +5,13 @@
 //! `docs/GPUI_INTEGRATION.md`.
 //!
 //! ```text
-//! cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- <file> [--measure] [--maximized]
+//! cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- <file> [--measure] [--maximized] [--no-map] [--no-names]
 //! ```
 //!
 //! A `*.flow.json` file is a workflow (with the layout file beside it, if
 //! any), anything else a schema. `--measure` turns the view on every frame,
-//! prints what each step costs and quits.
+//! prints what each step costs and quits. `--no-map` and `--no-names` leave
+//! those out, for finding what a frame's time goes on.
 
 #[path = "gpu_frames.rs"]
 mod gpu_frames;
@@ -37,8 +38,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use graph_ui::{
-    LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapPicture, PANEL_MARGIN, PANEL_WIDTH, inspector_element,
-    label_element, map_element, view_of,
+    LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapView, PANEL_MARGIN, PANEL_WIDTH, inspector_element,
+    label_element, map_overlay, map_pixels, view_of,
 };
 use image::{Frame, RgbaImage};
 
@@ -202,6 +203,9 @@ struct Measurement {
     frames: usize,
     intervals: Vec<Duration>,
     renders: Vec<Duration>,
+    /// Time spent describing each frame's elements to GPUI.
+    builds: Vec<Duration>,
+    last_build: Duration,
 }
 
 fn percentile(samples: &mut [Duration], fraction: f64) -> f64 {
@@ -256,6 +260,11 @@ struct Host {
     searching: bool,
     menu: Option<(Menu, [f32; 2])>,
     show_map: bool,
+    /// The map's boxes as an image, and the revision and size it was made
+    /// for.
+    map_images: Frames,
+    map_drawn: Option<(usize, [u32; 2])>,
+    show_names: bool,
     notice: String,
     status: String,
     measurement: Option<Measurement>,
@@ -304,6 +313,9 @@ impl Host {
             searching: false,
             menu: None,
             show_map: true,
+            map_images: Frames::default(),
+            map_drawn: None,
+            show_names: true,
             notice: String::new(),
             status: "Starting the renderer...".to_owned(),
             measurement: measure.then(Measurement::default),
@@ -351,8 +363,22 @@ impl Host {
         self.state.view().map(area, MAP_PADDING)
     }
 
-    fn map_picture(&self, camera: &Camera) -> Option<MapPicture> {
-        let map = self.map()?;
+    /// Redraws the map's image if what it shows has changed.
+    fn update_map_image(&mut self, window: &mut Window) {
+        let Some(map) = self.map() else {
+            return;
+        };
+        let scale = self.window.1;
+        let [left, top, right, bottom] = map.area();
+        let size = [
+            ((right - left) * scale).round() as u32,
+            ((bottom - top) * scale).round() as u32,
+        ];
+        // Boxes only move or change color with a new revision.
+        let drawn = (self.revision, size);
+        if self.map_drawn == Some(drawn) {
+            return;
+        }
         let view = self.state.view();
         let color = |node| view.mesh(node)?.faces().first().map(|face| face.color);
         let mut blocks: Vec<([f32; 4], u32)> = (0..view.node_count())
@@ -365,14 +391,23 @@ impl Host {
         {
             blocks.push((bounds, MARKED_LINK_COLOR));
         }
+        match to_image(map_pixels([left, top], scale, size, &blocks), size) {
+            Ok(image) => {
+                self.map_images.show(image, window);
+                self.map_drawn = Some(drawn);
+            }
+            Err(error) => self.status = format!("Could not draw the map: {error:#}"),
+        }
+    }
+
+    fn map_view(&self, map: &GraphMap, camera: &Camera) -> MapView {
         let [width, height] = self.physical();
         let cross = map.to_window([camera.target[0], camera.target[2]]);
-        Some(MapPicture {
+        MapView {
             area: map.area(),
-            blocks,
             outline: map.view_outline(camera, width, height),
             cross: map.contains(cross).then_some(cross),
-        })
+        }
     }
 
     // ----- frames -----
@@ -465,6 +500,7 @@ impl Host {
         {
             measurement.intervals.push(now.duration_since(previous));
             measurement.renders.push(rendered);
+            measurement.builds.push(measurement.last_build);
         }
         measurement.previous = Some(now);
         measurement.frames += 1;
@@ -472,7 +508,7 @@ impl Host {
             let count = measurement.intervals.len();
             let mean = measurement.intervals.iter().sum::<Duration>() / count as u32;
             println!(
-                "{nodes} nodes in GPUI at {}x{}: frame interval mean {:.2} ms, median {:.2} ms, p99 {:.2} ms | render and read back median {:.2} ms, p99 {:.2} ms",
+                "{nodes} nodes in GPUI at {}x{}: frame interval mean {:.2} ms, median {:.2} ms, p99 {:.2} ms | render and read back median {:.2} ms, p99 {:.2} ms | build elements median {:.2} ms | late {}/{count}",
                 size[0],
                 size[1],
                 mean.as_secs_f64() * 1000.0,
@@ -480,6 +516,12 @@ impl Host {
                 percentile(&mut measurement.intervals, 0.99),
                 percentile(&mut measurement.renders, 0.5),
                 percentile(&mut measurement.renders, 0.99),
+                percentile(&mut measurement.builds, 0.5),
+                measurement
+                    .intervals
+                    .iter()
+                    .filter(|interval| **interval > Duration::from_micros(17_500))
+                    .count(),
             );
             cx.quit();
             return;
@@ -926,6 +968,7 @@ fn notches(event: &ScrollEvent) -> f32 {
 
 impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let building = Instant::now();
         // The first frame, and a new one after the window is resized.
         self.request_frame(window, cx);
         let [width, height] = self.window.0;
@@ -955,13 +998,26 @@ impl Render for Host {
                     .h(px(tall)),
             );
             // Names are GPUI text over the picture, sharp at any distance.
-            root = root.children(
-                self.labels(&shown)
-                    .into_iter()
-                    .map(|(text, position)| label_element(text, position)),
-            );
-            if let Some(picture) = self.map_picture(&shown.camera) {
-                root = root.child(map_element(picture));
+            if self.show_names {
+                root = root.children(
+                    self.labels(&shown)
+                        .into_iter()
+                        .map(|(text, position)| label_element(text, position)),
+                );
+            }
+            self.update_map_image(window);
+            if let (Some(map), Some(image)) = (self.map(), self.map_images.current()) {
+                let [left, top, right, bottom] = map.area();
+                root = root
+                    .child(
+                        img(ImageSource::Render(image))
+                            .absolute()
+                            .left(px(left))
+                            .top(px(top))
+                            .w(px(right - left))
+                            .h(px(bottom - top)),
+                    )
+                    .child(map_overlay(self.map_view(&map, &shown.camera)));
             }
         }
         if self.searching {
@@ -977,19 +1033,24 @@ impl Render for Host {
         if !message.is_empty() {
             root = root.child(div().absolute().left_3().top_3().child(message.clone()));
         }
-        root.child(
-            div()
-                .absolute()
-                .right_3()
-                .bottom_2()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .bg(rgba(0x07111fd8))
-                .text_color(rgb(0x9fb4cc))
-                .child(HELP),
-        )
-        .child(self.menu_element([width, height], cx))
+        let root = root
+            .child(
+                div()
+                    .absolute()
+                    .right_3()
+                    .bottom_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgba(0x07111fd8))
+                    .text_color(rgb(0x9fb4cc))
+                    .child(HELP),
+            )
+            .child(self.menu_element([width, height], cx));
+        if let Some(measurement) = self.measurement.as_mut() {
+            measurement.last_build = building.elapsed();
+        }
+        root
     }
 }
 
@@ -998,6 +1059,9 @@ struct Arguments {
     path: PathBuf,
     measure: bool,
     maximized: bool,
+    /// Left out while looking for what costs frame time.
+    no_map: bool,
+    no_names: bool,
 }
 
 fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
@@ -1005,12 +1069,16 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
         path: PathBuf::new(),
         measure: false,
         maximized: false,
+        no_map: false,
+        no_names: false,
     };
     let mut paths = 0;
     for argument in arguments {
         match argument.as_str() {
             "--measure" => parsed.measure = true,
             "--maximized" => parsed.maximized = true,
+            "--no-map" => parsed.no_map = true,
+            "--no-names" => parsed.no_names = true,
             flag if flag.starts_with("--") => anyhow::bail!("Unknown option {flag}"),
             path => {
                 parsed.path = path.into();
@@ -1020,7 +1088,7 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
     }
     ensure!(
         paths == 1,
-        "Usage: forge-reality-graph-gpui <schema.json | name.flow.json> [--measure] [--maximized]"
+        "Usage: forge-reality-graph-gpui <schema.json | name.flow.json> [--measure] [--maximized] [--no-map] [--no-names]"
     );
     Ok(parsed)
 }
@@ -1031,6 +1099,8 @@ fn main() -> anyhow::Result<()> {
         path,
         measure,
         maximized,
+        no_map,
+        no_names,
     } = parse_arguments(&arguments)?;
     let state = load(&path)?;
     application().run(move |cx: &mut App| {
@@ -1044,7 +1114,14 @@ fn main() -> anyhow::Result<()> {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Host::new(state, measure, window, cx)),
+            |window, cx| {
+                cx.new(|cx| {
+                    let mut host = Host::new(state, measure, window, cx);
+                    host.show_map = !no_map;
+                    host.show_names = !no_names;
+                    host
+                })
+            },
         );
         if let Err(error) = opened {
             eprintln!("Could not open the window: {error:#}");
@@ -1073,6 +1150,8 @@ mod tests {
         let both = parse(&["a.json", "--maximized", "--measure"]).expect("options");
         assert!(both.measure && both.maximized && both.path == Path::new("a.json"));
         assert!(!parse(&["a.json"]).expect("file").measure);
+        let bare = parse(&["a.json", "--no-map", "--no-names"]).expect("switches");
+        assert!(bare.no_map && bare.no_names && !both.no_map);
         assert!(parse(&[]).is_err() && parse(&["a", "b"]).is_err());
         assert!(parse(&["a", "--nonsense"]).is_err());
     }
@@ -1094,6 +1173,24 @@ mod tests {
             Some(Camera::front())
         );
         assert_eq!(view_of(&MenuAction::Focus(0), current), None);
+    }
+
+    #[test]
+    fn the_map_image_holds_every_box_even_a_hair_thin_one() {
+        let blocks = [
+            ([10.0, 20.0, 12.0, 22.0], 0xff8000),
+            // Thinner than a pixel, and one hanging off the edge.
+            ([13.0, 23.0, 13.1, 23.1], 0x00ff00),
+            ([0.0, 0.0, 99.0, 21.0], 0x0000ff),
+        ];
+        let pixels = map_pixels([10.0, 20.0], 2.0, [8, 8], &blocks);
+        let at = |x: usize, y: usize| &pixels[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4];
+        // Blue, green, red, alpha.
+        assert_eq!(at(0, 3), [0, 128, 255, 255]);
+        assert_eq!(at(6, 6), [0, 255, 0, 255]);
+        assert_eq!(at(7, 0), [255, 0, 0, 255]);
+        assert_eq!(at(7, 7), [0x17, 0x0e, 0x09, 255]);
+        assert_eq!(pixels.len(), 8 * 8 * 4);
     }
 
     #[test]
