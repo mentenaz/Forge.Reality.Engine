@@ -128,7 +128,9 @@ Effort is in focused working days for one developer. Tick an item here when it i
   `forge-reality-graph-gpui` shows a schema or workflow in a GPUI window.
 - [x] Fix the frame leak in `forge-reality-wgpu-gpui` found on the way. (4 Dec 2026)
 - [ ] Decide D4 (recommended: keep readback).
-- [ ] Then: move search, minimap, menu and inspector into the GPUI program, using GPUI's own widgets.
+- [x] Search, minimap, right-click menu, inspector, panning, moving boxes and flights in the GPUI
+  program, with GPUI's own panels and text. (4 Dec 2026) Waiting for a hands-on check.
+- [ ] Share `GraphState` with the standalone `graph_viewer`, or retire that example.
 
 ### M3: A richer engine (18 to 30 days)
 

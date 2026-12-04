@@ -42,6 +42,10 @@ view every frame, with GPUI text for names:
 
 Both hold the display's 60 frames per second. The picture is one frame behind the input.
 
+With the map, search and the other panels added later the same day, windowed runs stayed at 16.7-16.8
+ms mean (p99 19-20 ms); maximized runs averaged 17.0-17.2 ms with a p99 of 33 ms, so a few per cent
+of frames were late. What causes that has not been examined.
+
 ## A leak found on the way
 
 GPUI keeps every image it has painted in its sprite atlas until `Window::drop_image` is called. The
@@ -73,5 +77,5 @@ power use make the copy matter.
 
 - Only one Windows machine with one old GPU. Linux and macOS were not run.
 - 2560x1440 was measured offscreen only, not inside a GPUI window.
-- The pictures inside the GPUI window were not inspected by the author of this note; the offscreen
-  renders and the timings were.
+- The GPUI window was checked from captures of that window while input was sent to it as window
+  messages, not by someone using a mouse.

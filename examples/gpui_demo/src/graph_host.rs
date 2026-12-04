@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A trial of the WGPU graph rendering inside a GPUI window: the scene is
-//! drawn offscreen, read back to the CPU and shown as a GPUI image, with
-//! GPUI's own text for the names and the inspector.
+//! A database schema or a workflow drawn by the WGPU renderer inside a GPUI
+//! window: the scene is rendered offscreen, read back and shown as a GPUI
+//! image, with GPUI's own text, panels, search, map and menu over it. See
+//! `docs/GPUI_INTEGRATION.md`.
 //!
 //! ```text
 //! cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- <file> [--measure] [--maximized]
@@ -13,6 +14,8 @@
 
 #[path = "gpu_frames.rs"]
 mod gpu_frames;
+#[path = "graph_ui.rs"]
+mod graph_ui;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,31 +23,41 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, ensure};
 use forge_reality_engine::{
-    Camera, ConnectionBatch, GraphView, Projection, SchemaScene, WorkflowScene, glam::Vec3,
+    Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphView, MARKED_LINK_COLOR,
+    Menu, MenuAction, Mesh, SchemaScene, SearchBox, Selection, Transform, WorkflowScene,
     parse_schema, parse_workflow, parse_workflow_layout,
 };
 use forge_reality_renderer_wgpu::{FrameTarget, GpuMeshRenderer};
 use gpu_frames::Frames;
 use gpui::{
-    App, AppContext as _, Bounds, Context, ImageSource, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, RenderImage, ScrollDelta, ScrollEvent, Window,
-    WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, rgba, size,
+    App, AppContext as _, Bounds, ClipboardItem, Context, FocusHandle, ImageSource, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, RenderImage,
+    ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb,
+    rgba, size,
 };
 use gpui_platform::application;
+use graph_ui::{
+    LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapPicture, PANEL_MARGIN, PANEL_WIDTH, inspector_element,
+    label_element, map_element, view_of,
+};
 use image::{Frame, RgbaImage};
 
-const MARKED_COLOR: u32 = 0xffc71f;
 /// Connection width in logical pixels.
 const LINE_WIDTH: f32 = 2.0;
+/// How near, in logical pixels, a click must be to a connection.
+const LINK_REACH: f32 = 6.0;
 /// Roughly a character and a line of the label font, in logical pixels.
 const LABEL_FONT: [f32; 2] = [7.0, 16.0];
 const MAX_LABELS: usize = 150;
-const PANEL_WIDTH: f32 = 380.0;
 const CLICK_SLOP: f32 = 4.0;
+const FLIGHT_SECONDS: f32 = 0.6;
+/// How far an arrow key moves the selected node.
+const KEY_STEP: f32 = 0.2;
 const WARMUP_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 240;
+const HELP: &str = "/ search   F focus   H whole graph   T top   M map   right click menu";
 
-fn load(path: &Path) -> anyhow::Result<GraphView> {
+fn load(path: &Path) -> anyhow::Result<GraphState> {
     let read = |path: &Path| {
         std::fs::read_to_string(path).with_context(|| format!("Could not read {}", path.display()))
     };
@@ -60,36 +73,45 @@ fn load(path: &Path) -> anyhow::Result<GraphView> {
         }
         None => GraphView::from_schema(SchemaScene::new(parse_schema(&text)?)),
     };
-    ensure!(view.node_count() > 0, "There is nothing to show");
-    Ok(view)
+    GraphState::new(view).context("There is nothing that can be shown")
 }
 
-/// A camera that sees the whole graph.
-fn fitted(view: &GraphView, width: f32, height: f32) -> Camera {
-    let corners = view.corners();
-    let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-    for &corner in &corners {
-        low = low.min(corner.into());
-        high = high.max(corner.into());
-    }
-    let mut camera = Camera {
-        projection: Projection::for_scene((high - low).length() / 2.0),
-        ..Camera::isometric()
-    };
-    camera.fit_to_points(&corners, width, height, 0.08);
-    camera
+/// Everything the renderer is first given.
+struct Upload {
+    boxes: Vec<(Mesh, Transform)>,
+    batch: ConnectionBatch,
 }
 
-fn color(view: &GraphView, selected: Option<usize>, link: usize) -> u32 {
-    let touches = |node| {
-        view.link(link)
-            .is_some_and(|(from, to)| from == node || to == node)
-    };
-    if selected.is_some_and(touches) {
-        MARKED_COLOR
-    } else {
-        view.link_color(link)
+impl Upload {
+    fn of(state: &GraphState) -> anyhow::Result<Self> {
+        let view = state.view();
+        let boxes = (0..view.node_count())
+            .map(|node| {
+                let mesh = view.mesh(node).context("Node has no box")?;
+                let transform = view.transform(node).context("Node has no transform")?;
+                Ok((mesh.clone(), transform))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(Self {
+            boxes,
+            batch: state.batch().clone(),
+        })
     }
+}
+
+/// What has changed since the renderer was last told.
+#[derive(Default)]
+struct Changes {
+    nodes: Vec<(usize, Transform)>,
+    links: Vec<usize>,
+}
+
+/// How the selection is to be drawn.
+#[derive(Clone, Copy)]
+struct Marks {
+    node: Option<usize>,
+    link: Option<usize>,
+    strength: f32,
 }
 
 /// What a frame is asked to show.
@@ -99,7 +121,17 @@ struct Request {
     /// Physical pixels.
     size: [u32; 2],
     scale: f32,
-    selected: Option<usize>,
+    /// Counts changes to the selection and positions.
+    revision: usize,
+}
+
+/// A frame's request with what must be applied first.
+struct Job {
+    request: Request,
+    marks: Marks,
+    changes: Changes,
+    /// The connections as they are now, when any changed.
+    batch: Option<ConnectionBatch>,
 }
 
 /// The renderer and what it holds between frames. It moves to a background
@@ -107,55 +139,41 @@ struct Request {
 struct Gpu {
     renderer: GpuMeshRenderer,
     target: Option<FrameTarget>,
-    batch: ConnectionBatch,
-    selected: Option<usize>,
 }
 
 impl Gpu {
-    async fn new(view: &GraphView) -> anyhow::Result<Self> {
+    async fn new(upload: Upload) -> anyhow::Result<Self> {
         let mut renderer = GpuMeshRenderer::new_bgra().await?;
-        let transforms: Vec<_> = (0..view.node_count())
-            .map(|node| view.transform(node).context("Node has no transform"))
-            .collect::<anyhow::Result<_>>()?;
-        let meshes: Vec<_> = transforms
+        let meshes: Vec<_> = upload
+            .boxes
             .iter()
-            .enumerate()
-            .map(|(node, transform)| Ok((view.mesh(node).context("Node has no box")?, transform)))
-            .collect::<anyhow::Result<_>>()?;
+            .map(|(mesh, transform)| (mesh, transform))
+            .collect();
         renderer.set_scene(&meshes)?;
         renderer.set_edges_visible(true);
         renderer.set_smoothing(true);
-        let batch = view
-            .batch(|link| view.link_color(link))
-            .context("A connection has a non-finite position")?;
-        renderer.set_connections(&batch)?;
+        renderer.set_connections(&upload.batch)?;
         Ok(Self {
             renderer,
             target: None,
-            batch,
-            selected: None,
         })
     }
 
-    fn render(&mut self, view: &GraphView, request: Request) -> anyhow::Result<Vec<u8>> {
-        if request.selected != self.selected {
-            let links: Vec<usize> = [self.selected, request.selected]
-                .into_iter()
-                .flatten()
-                .flat_map(|node| view.links_of(node).iter().copied())
-                .collect();
-            self.selected = request.selected;
-            let selected = self.selected;
-            view.refresh(&mut self.batch, &links, |link| color(view, selected, link));
-            self.renderer.update_connections(&self.batch, &links)?;
-            self.renderer.set_selected_object(selected)?;
-            let strength = if selected.is_some() { 0.25 } else { 1.0 };
-            self.renderer
-                .set_connection_fade(strength, Some(MARKED_COLOR));
+    fn render(&mut self, job: &Job) -> anyhow::Result<Vec<u8>> {
+        for (node, transform) in &job.changes.nodes {
+            self.renderer.set_object_transform(*node, transform)?;
         }
+        if let Some(batch) = &job.batch {
+            self.renderer
+                .update_connections(batch, &job.changes.links)?;
+        }
+        self.renderer.set_selected_object(job.marks.node)?;
+        self.renderer.set_selected_connection(job.marks.link)?;
         self.renderer
-            .set_connection_width(LINE_WIDTH * request.scale);
-        let [width, height] = request.size;
+            .set_connection_fade(job.marks.strength, Some(MARKED_LINK_COLOR));
+        self.renderer
+            .set_connection_width(LINE_WIDTH * job.request.scale);
+        let [width, height] = job.request.size;
         if self
             .target
             .as_ref()
@@ -166,7 +184,7 @@ impl Gpu {
         let target = self.target.as_mut().context("No frame target")?;
         Ok(self
             .renderer
-            .render_scene_into(&request.camera, target)?
+            .render_scene_into(&job.request.camera, target)?
             .pixels)
     }
 }
@@ -197,82 +215,188 @@ fn percentile(samples: &mut [Duration], fraction: f64) -> f64 {
         * 1000.0
 }
 
+/// What a held button is doing.
+#[derive(Clone, Copy)]
+enum Drag {
+    /// Left button on the scene; moving the node it started on, if selected.
+    Left {
+        carrying: Option<usize>,
+    },
+    Map,
+    Right,
+}
+
+#[derive(Clone, Copy)]
+struct Press {
+    origin: [f32; 2],
+    moved: bool,
+    drag: Drag,
+}
+
 struct Host {
-    view: Arc<GraphView>,
+    focus: FocusHandle,
+    state: GraphState,
     /// `None` while a frame is being rendered.
     gpu: Option<Gpu>,
     frames: Frames,
     shown: Option<Request>,
     camera: Option<Camera>,
-    selected: Option<usize>,
+    /// Logical width and height, and the display scale, as last seen.
+    window: ([f32; 2], f32),
+    revision: usize,
+    pending: Changes,
+    /// What the inspector says, kept while the selection stays.
+    details: Vec<String>,
+    /// Counts selections, so the inspector starts each at the top.
+    selections: usize,
+    flight: Option<(CameraFlight, Instant)>,
     pointer: [f32; 2],
-    pressed: Option<[f32; 2]>,
-    dragged: bool,
+    press: Option<Press>,
+    search: SearchBox,
+    searching: bool,
+    menu: Option<(Menu, [f32; 2])>,
+    show_map: bool,
+    notice: String,
     status: String,
     measurement: Option<Measurement>,
 }
 
 impl Host {
-    fn new(view: GraphView, measure: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let view = Arc::new(view);
-        let scene = view.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let gpu = cx
-                .background_spawn(async move { Gpu::new(&scene).await })
-                .await;
-            // The window may be gone by now.
-            this.update_in(cx, |host, window, cx| {
-                match gpu {
-                    Ok(gpu) => host.gpu = Some(gpu),
-                    Err(error) => host.status = format!("Could not start: {error:#}"),
-                }
-                host.request_frame(window, cx);
-            })
-            .ok();
-        })
-        .detach();
+    fn new(state: GraphState, measure: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        match Upload::of(&state) {
+            Ok(upload) => {
+                cx.spawn_in(window, async move |this, cx| {
+                    let gpu = cx
+                        .background_spawn(async move { Gpu::new(upload).await })
+                        .await;
+                    // The window may be gone by now.
+                    this.update_in(cx, |host, window, cx| {
+                        match gpu {
+                            Ok(gpu) => host.gpu = Some(gpu),
+                            Err(error) => host.status = format!("Could not start: {error:#}"),
+                        }
+                        host.request_frame(window, cx);
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            Err(error) => eprintln!("Could not prepare the scene: {error:#}"),
+        }
         Self {
-            view,
+            focus,
+            state,
             gpu: None,
             frames: Frames::default(),
             shown: None,
             camera: None,
-            selected: None,
+            window: ([0.0; 2], 1.0),
+            revision: 0,
+            pending: Changes::default(),
+            details: Vec::new(),
+            selections: 0,
+            flight: None,
             pointer: [0.0; 2],
-            pressed: None,
-            dragged: false,
+            press: None,
+            search: SearchBox::new(),
+            searching: false,
+            menu: None,
+            show_map: true,
+            notice: String::new(),
             status: "Starting the renderer...".to_owned(),
             measurement: measure.then(Measurement::default),
         }
     }
 
-    /// What the window should be showing now.
-    fn wanted(&mut self, window: &Window) -> Option<Request> {
-        let viewport = window.viewport_size();
-        let scale = window.scale_factor();
-        let size = [
-            (viewport.width.as_f32() * scale).round() as u32,
-            (viewport.height.as_f32() * scale).round() as u32,
-        ];
-        if size[0] == 0 || size[1] == 0 {
+    // ----- sizes -----
+
+    fn physical(&self) -> [f32; 2] {
+        let ([width, height], scale) = self.window;
+        [(width * scale).round(), (height * scale).round()]
+    }
+
+    /// A window position in the renderer's pixels.
+    fn pixel(&self, at: [f32; 2]) -> [f32; 2] {
+        at.map(|value| value * self.window.1)
+    }
+
+    /// Physical pixels the inspector covers on the right.
+    fn covered(&self) -> f32 {
+        if self.state.selection().is_some() {
+            (PANEL_WIDTH + 2.0 * PANEL_MARGIN) * self.window.1
+        } else {
+            0.0
+        }
+    }
+
+    fn search_rows(height: f32) -> usize {
+        ((height - 2.0 * PANEL_MARGIN - 30.0) / LINE_HEIGHT).max(4.0) as usize
+    }
+
+    fn map(&self) -> Option<GraphMap> {
+        let [width, height] = self.window.0;
+        let wide = MAP_SIZE[0].min(width * 0.35);
+        let tall = MAP_SIZE[1].min(height * 0.35);
+        if !(self.show_map && wide >= 80.0 && tall >= 60.0) {
             return None;
         }
-        let camera = *self
-            .camera
-            .get_or_insert_with(|| fitted(&self.view, size[0] as f32, size[1] as f32));
-        Some(Request {
-            camera,
-            size,
-            scale,
-            selected: self.selected,
+        let area = [
+            PANEL_MARGIN,
+            height - PANEL_MARGIN - tall,
+            PANEL_MARGIN + wide,
+            height - PANEL_MARGIN,
+        ];
+        self.state.view().map(area, MAP_PADDING)
+    }
+
+    fn map_picture(&self, camera: &Camera) -> Option<MapPicture> {
+        let map = self.map()?;
+        let view = self.state.view();
+        let color = |node| view.mesh(node)?.faces().first().map(|face| face.color);
+        let mut blocks: Vec<([f32; 4], u32)> = (0..view.node_count())
+            .filter_map(|node| Some((map.footprint(view, node, 0.0)?, color(node)?)))
+            .collect();
+        if let Some(bounds) = self
+            .state
+            .selected_node()
+            .and_then(|node| map.footprint(view, node, 6.0))
+        {
+            blocks.push((bounds, MARKED_LINK_COLOR));
+        }
+        let [width, height] = self.physical();
+        let cross = map.to_window([camera.target[0], camera.target[2]]);
+        Some(MapPicture {
+            area: map.area(),
+            blocks,
+            outline: map.view_outline(camera, width, height),
+            cross: map.contains(cross).then_some(cross),
         })
     }
+
+    // ----- frames -----
 
     /// Starts rendering if the picture is out of date and nothing is being
     /// rendered already.
     fn request_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(request) = self.wanted(window) else {
+        let viewport = window.viewport_size();
+        self.window = (
+            [viewport.width.as_f32(), viewport.height.as_f32()],
+            window.scale_factor(),
+        );
+        let [width, height] = self.physical();
+        if width < 1.0 || height < 1.0 {
             return;
+        }
+        let camera = *self
+            .camera
+            .get_or_insert_with(|| self.state.fitted(Camera::isometric(), width, height));
+        let request = Request {
+            camera,
+            size: [width as u32, height as u32],
+            scale: self.window.1,
+            revision: self.revision,
         };
         if self.shown == Some(request) {
             return;
@@ -280,14 +404,24 @@ impl Host {
         let Some(mut gpu) = self.gpu.take() else {
             return;
         };
-        let view = self.view.clone();
+        let changes = std::mem::take(&mut self.pending);
+        let job = Job {
+            request,
+            marks: Marks {
+                node: self.state.selected_node(),
+                link: self.state.selected_link(),
+                strength: self.state.link_strength(),
+            },
+            batch: (!changes.links.is_empty()).then(|| self.state.batch().clone()),
+            changes,
+        };
         cx.spawn_in(window, async move |this, cx| {
             let started = Instant::now();
             let (gpu, frame) = cx
                 .background_spawn(async move {
                     let frame = gpu
-                        .render(&view, request)
-                        .and_then(|pixels| to_image(pixels, request.size));
+                        .render(&job)
+                        .and_then(|pixels| to_image(pixels, job.request.size));
                     (gpu, frame)
                 })
                 .await;
@@ -308,6 +442,8 @@ impl Host {
                     cx.on_next_frame(window, move |host, window, cx| {
                         host.measured(rendered, window, cx);
                     });
+                } else if host.flight.is_some() {
+                    cx.on_next_frame(window, Self::fly);
                 } else {
                     host.request_frame(window, cx);
                 }
@@ -319,6 +455,7 @@ impl Host {
 
     fn measured(&mut self, rendered: Duration, window: &mut Window, cx: &mut Context<Self>) {
         let size = self.shown.map(|request| request.size).unwrap_or_default();
+        let nodes = self.state.view().node_count();
         let Some(measurement) = self.measurement.as_mut() else {
             return;
         };
@@ -335,8 +472,7 @@ impl Host {
             let count = measurement.intervals.len();
             let mean = measurement.intervals.iter().sum::<Duration>() / count as u32;
             println!(
-                "{} nodes in GPUI at {}x{}: frame interval mean {:.2} ms, median {:.2} ms, p99 {:.2} ms | render and read back median {:.2} ms, p99 {:.2} ms",
-                self.view.node_count(),
+                "{nodes} nodes in GPUI at {}x{}: frame interval mean {:.2} ms, median {:.2} ms, p99 {:.2} ms | render and read back median {:.2} ms, p99 {:.2} ms",
                 size[0],
                 size[1],
                 mean.as_secs_f64() * 1000.0,
@@ -354,57 +490,437 @@ impl Host {
         self.request_frame(window, cx);
     }
 
-    fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>) {
+    /// Redraws after anything that changes the picture or what is over it.
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_frame(window, cx);
+        cx.notify();
+    }
+
+    // ----- camera -----
+
+    fn fly_to(&mut self, goal: Camera, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(camera) = self.camera else {
+            return;
+        };
+        let idle = self.flight.is_none();
+        self.flight = Some((
+            CameraFlight::new(camera, goal, FLIGHT_SECONDS),
+            Instant::now(),
+        ));
+        if idle {
+            cx.on_next_frame(window, Self::fly);
+        }
+        cx.notify();
+    }
+
+    /// One step of the flight under way.
+    fn fly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // While a frame is being rendered, its arrival asks for the next step.
+        if self.gpu.is_none() {
+            return;
+        }
+        let Some((flight, last)) = self.flight.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        self.camera = Some(flight.advance(now.duration_since(*last).as_secs_f32()));
+        *last = now;
+        if flight.is_finished() {
+            self.flight = None;
+        }
+        let before = self.shown;
+        self.changed(window, cx);
+        // A step too small to change the picture would otherwise end it here.
+        if self.flight.is_some() && self.gpu.is_some() && self.shown == before {
+            cx.on_next_frame(window, Self::fly);
+        }
+    }
+
+    fn focus_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let [width, height] = self.physical();
+        let covered = self.covered();
+        if let Some(goal) = self
+            .camera
+            .and_then(|camera| self.state.focused(camera, width, height, covered))
+        {
+            self.fly_to(goal, window, cx);
+        }
+    }
+
+    fn fly_to_whole(&mut self, from: Camera, window: &mut Window, cx: &mut Context<Self>) {
+        let [width, height] = self.physical();
+        let goal = self.state.fitted(from, width, height);
+        self.fly_to(goal, window, cx);
+    }
+
+    // ----- selection and moving -----
+
+    fn select(
+        &mut self,
+        selection: Option<Selection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if selection == self.state.selection() {
+            return;
+        }
+        let links = self.state.select(selection);
+        self.pending.links.extend(links);
+        self.details = self.state.describe();
+        self.selections += 1;
+        self.revision += 1;
+        self.changed(window, cx);
+    }
+
+    fn move_selected(&mut self, offset: [f32; 3], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.state.selected_node() else {
+            return;
+        };
+        let Some(moved) = self.state.move_node(node, offset) else {
+            return;
+        };
+        for node in moved.nodes {
+            if let Some(transform) = self.state.view().transform(node) {
+                self.pending.nodes.push((node, transform));
+            }
+        }
+        self.pending.links.extend(moved.links);
+        self.revision += 1;
+        self.changed(window, cx);
+    }
+
+    // ----- search and menu -----
+
+    fn take_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = false;
+        if let Some(node) = self.search.chosen().map(|hit| hit.node) {
+            self.select(Some(Selection::Node(node)), window, cx);
+            self.focus_selection(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn scroll_search(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let notches = notches(event);
+        if notches != 0.0 {
+            self.search.step(if notches > 0.0 { -1 } else { 1 });
+            cx.notify();
+        }
+    }
+
+    fn run(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.notice.clear();
+        if let Some(from) = self.camera.and_then(|camera| view_of(&action, camera)) {
+            self.fly_to_whole(from, window, cx);
+            return;
+        }
+        match action {
+            MenuAction::Focus(node) => {
+                self.select(Some(Selection::Node(node)), window, cx);
+                let [width, height] = self.physical();
+                let covered = self.covered();
+                if let Some(goal) = self
+                    .camera
+                    .and_then(|camera| self.state.centred(camera, width, height, covered))
+                {
+                    self.fly_to(goal, window, cx);
+                }
+            }
+            MenuAction::ZoomInto(node) | MenuAction::GoTo(node) => {
+                self.select(Some(Selection::Node(node)), window, cx);
+                self.focus_selection(window, cx);
+            }
+            MenuAction::Copy { what, text } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.notice = format!("Copied {what}");
+            }
+            MenuAction::Host(event) => {
+                // There is no host application here to act on it.
+                println!("event: {event:?}");
+                self.notice = "Request printed to the console".to_owned();
+            }
+            // Handled above.
+            MenuAction::WholeGraph
+            | MenuAction::FrontView
+            | MenuAction::TopView
+            | MenuAction::IsometricView => {}
+        }
+        cx.notify();
+    }
+
+    // ----- input -----
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        if let Some((menu, _)) = self.menu.as_mut() {
+            match key {
+                "up" => menu.step(false),
+                "down" => menu.step(true),
+                "enter" => {
+                    let action = menu.chosen().cloned();
+                    self.menu = None;
+                    if let Some(action) = action {
+                        self.run(action, window, cx);
+                    }
+                }
+                "escape" => self.menu = None,
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        if self.searching {
+            match key {
+                "escape" => self.searching = false,
+                "enter" => self.take_result(window, cx),
+                "up" => self.search.step(-1),
+                "down" => self.search.step(1),
+                "pageup" => self.search.step(-10),
+                "pagedown" => self.search.step(10),
+                "backspace" => self.search.backspace(self.state.view()),
+                _ if modifiers.control || modifiers.platform || modifiers.alt => {}
+                _ => {
+                    let typed = match &event.keystroke.key_char {
+                        Some(text) => text.as_str(),
+                        None if key == "space" => " ",
+                        None => "",
+                    };
+                    self.search.type_text(self.state.view(), typed);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        match key {
+            "f" if modifiers.control => self.open_search(),
+            "/" => self.open_search(),
+            "f" | "g" => self.focus_selection(window, cx),
+            "h" => self.fly_to_whole(Camera::isometric(), window, cx),
+            "t" => self.fly_to_whole(Camera::top(), window, cx),
+            "m" => self.show_map = !self.show_map,
+            "n" => {
+                // Through the last search's results; Shift goes back.
+                let next = self.search.cycle(!modifiers.shift).map(|hit| hit.node);
+                if let Some(node) = next {
+                    self.select(Some(Selection::Node(node)), window, cx);
+                    self.focus_selection(window, cx);
+                }
+            }
+            "escape" => self.select(None, window, cx),
+            "left" => self.move_selected([-KEY_STEP, 0.0, 0.0], window, cx),
+            "right" => self.move_selected([KEY_STEP, 0.0, 0.0], window, cx),
+            "up" => self.move_selected([0.0, 0.0, -KEY_STEP], window, cx),
+            "down" => self.move_selected([0.0, 0.0, KEY_STEP], window, cx),
+            "pageup" => self.move_selected([0.0, KEY_STEP, 0.0], window, cx),
+            "pagedown" => self.move_selected([0.0, -KEY_STEP, 0.0], window, cx),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn open_search(&mut self) {
+        self.search = SearchBox::new();
+        self.searching = true;
+        self.menu = None;
+    }
+
+    fn left_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.pointer = [event.position.x.as_f32(), event.position.y.as_f32()];
-        self.pressed = Some(self.pointer);
-        self.dragged = false;
+        // With a menu open, a click outside it only closes it.
+        if self.menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        self.searching = false;
+        if let Some(ground) = self.map().and_then(|map| map.ground_at(self.pointer)) {
+            if let Some(camera) = self.camera {
+                let mut goal = camera;
+                goal.target = [ground[0], camera.target[1], ground[1]];
+                self.fly_to(goal, window, cx);
+            }
+            self.press = Some(Press {
+                origin: self.pointer,
+                moved: false,
+                drag: Drag::Map,
+            });
+            return;
+        }
+        // The second of two clicks flies to what the first selected.
+        if event.click_count >= 2 && self.state.selection().is_some() {
+            self.press = None;
+            self.focus_selection(window, cx);
+            return;
+        }
+        self.flight = None;
+        let [width, height] = self.physical();
+        let carrying = self.state.selected_node().filter(|&node| {
+            self.camera.is_some_and(|camera| {
+                self.state
+                    .view()
+                    .pick_node(&camera, self.pixel(self.pointer), width, height)
+                    == Some(node)
+            })
+        });
+        self.press = Some(Press {
+            origin: self.pointer,
+            moved: false,
+            drag: Drag::Left { carrying },
+        });
+        cx.notify();
+    }
+
+    fn right_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pointer = [event.position.x.as_f32(), event.position.y.as_f32()];
+        self.menu = None;
+        self.flight = None;
+        self.press = Some(Press {
+            origin: self.pointer,
+            moved: false,
+            drag: Drag::Right,
+        });
+        cx.notify();
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.pointer;
         self.pointer = [event.position.x.as_f32(), event.position.y.as_f32()];
-        let Some(origin) = self.pressed else {
+        let Some(mut press) = self.press else {
             return;
         };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.pressed = None;
+        if event.pressed_button.is_none() {
+            self.press = None;
             return;
         }
-        self.dragged |=
-            (self.pointer[0] - origin[0]).hypot(self.pointer[1] - origin[1]) > CLICK_SLOP;
-        if self.dragged
-            && let Some(camera) = self.camera.as_mut()
-        {
-            camera.orbit(
+        press.moved |= (self.pointer[0] - press.origin[0]).hypot(self.pointer[1] - press.origin[1])
+            > CLICK_SLOP;
+        self.press = Some(press);
+        let Some(camera) = self.camera else {
+            return;
+        };
+        let [width, height] = self.physical();
+        let (before, now) = (self.pixel(previous), self.pixel(self.pointer));
+        let mut next = camera;
+        match press.drag {
+            Drag::Map => {
+                if let Some(map) = self.map() {
+                    let [x, z] = map.nearest_ground(self.pointer);
+                    self.flight = None;
+                    next.target = [x, camera.target[1], z];
+                }
+            }
+            _ if !press.moved => return,
+            Drag::Right => next.pan_pixels(now[0] - before[0], now[1] - before[1], width, height),
+            Drag::Left { carrying: None } => next.orbit(
                 (self.pointer[0] - previous[0]) * 0.01,
                 (self.pointer[1] - previous[1]) * 0.01,
+            ),
+            Drag::Left {
+                carrying: Some(node),
+            } => {
+                // Along the node's own height, so it stays under the pointer.
+                let Some(transform) = self.state.view().transform(node) else {
+                    return;
+                };
+                let level = transform.translation[1];
+                let ground = |at| camera.unproject_to_plane(at, width, height, level);
+                if let (Some(from), Some(to)) = (ground(before), ground(now)) {
+                    self.move_selected([to[0] - from[0], 0.0, to[2] - from[2]], window, cx);
+                }
+                return;
+            }
+        }
+        self.camera = Some(next);
+        self.changed(window, cx);
+    }
+
+    fn left_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        if matches!(press.drag, Drag::Left { .. })
+            && !press.moved
+            && let Some(camera) = self.camera
+        {
+            let [width, height] = self.physical();
+            let picked = self.state.pick(
+                &camera,
+                self.pixel(self.pointer),
+                width,
+                height,
+                LINK_REACH * self.window.1,
             );
-            self.request_frame(window, cx);
+            self.notice.clear();
+            self.select(picked, window, cx);
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pressed.take().is_some()
-            && !self.dragged
-            && let Some(request) = self.wanted(window)
-        {
-            let pixel = self.pointer.map(|value| value * request.scale);
-            let [width, height] = request.size.map(|value| value as f32);
-            self.selected = self.view.pick_node(&request.camera, pixel, width, height);
-            self.request_frame(window, cx);
-            cx.notify();
+    fn right_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        let on_map = self.map().is_some_and(|map| map.contains(self.pointer));
+        if press.moved || on_map || !matches!(press.drag, Drag::Right) {
+            return;
         }
+        let Some(camera) = self.camera else {
+            return;
+        };
+        let [width, height] = self.physical();
+        let node = self
+            .state
+            .view()
+            .pick_node(&camera, self.pixel(self.pointer), width, height);
+        if let Some(node) = node {
+            self.select(Some(Selection::Node(node)), window, cx);
+        }
+        let menu = self.state.view().menu(node);
+        self.searching = false;
+        self.menu = (!menu.is_empty()).then_some((menu, self.pointer));
+        cx.notify();
     }
 
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let notches = match event.delta {
-            ScrollDelta::Lines(lines) => lines.y,
-            ScrollDelta::Pixels(pixels) => pixels.y.as_f32() / 40.0,
-        };
+        self.menu = None;
+        self.flight = None;
         if let Some(camera) = self.camera.as_mut() {
-            camera.zoom_by(1.15_f32.powf(notches));
-            self.request_frame(window, cx);
+            camera.zoom_by(1.15_f32.powf(notches(event)));
+            self.changed(window, cx);
         }
+    }
+
+    /// Names for the boxes on screen, in logical pixels, clear of the map and
+    /// the panel.
+    fn labels(&self, shown: &Request) -> Vec<(String, [f32; 2])> {
+        let font = LABEL_FONT.map(|value| value * shown.scale);
+        let [width, height] = shown.size.map(|value| value as f32);
+        let map = self.map().map(|map| map.area());
+        let panel_left = (self.searching || self.state.selection().is_some())
+            .then(|| self.window.0[0] - PANEL_WIDTH - PANEL_MARGIN);
+        self.state
+            .view()
+            .labels(&shown.camera, width, height, font, MAX_LABELS)
+            .into_iter()
+            .map(|label| {
+                let position = label.position.map(|value| value / shown.scale);
+                (label.text, position)
+            })
+            .filter(|(text, [x, y])| {
+                let right = x + text.chars().count() as f32 * LABEL_FONT[0];
+                let under_map = map.is_some_and(|[left, top, edge, bottom]| {
+                    right > left && *x < edge && y + LABEL_FONT[1] > top && *y < bottom
+                });
+                !under_map && panel_left.is_none_or(|left| right < left)
+            })
+            .collect()
+    }
+}
+
+/// Wheel movement in notches, up positive.
+fn notches(event: &ScrollEvent) -> f32 {
+    match event.delta {
+        ScrollDelta::Lines(lines) => lines.y,
+        ScrollDelta::Pixels(pixels) => pixels.y.as_f32() / 40.0,
     }
 }
 
@@ -412,71 +928,68 @@ impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The first frame, and a new one after the window is resized.
         self.request_frame(window, cx);
+        let [width, height] = self.window.0;
         let mut root = div()
             .size_full()
             .relative()
+            .overflow_hidden()
+            .track_focus(&self.focus)
             .bg(rgb(0x07111f))
             .text_color(rgb(0xf2f6ff))
             .text_size(px(12.0))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::left_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::left_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::right_up))
             .on_scroll(cx.listener(Self::scroll));
         if let (Some(frame), Some(shown)) = (self.frames.current(), self.shown) {
-            let [width, height] = shown.size.map(|value| value as f32 / shown.scale);
+            let [wide, tall] = shown.size.map(|value| value as f32 / shown.scale);
             root = root.child(
                 img(ImageSource::Render(frame))
                     .absolute()
                     .left_0()
                     .top_0()
-                    .w(px(width))
-                    .h(px(height)),
+                    .w(px(wide))
+                    .h(px(tall)),
             );
             // Names are GPUI text over the picture, sharp at any distance.
-            let font = LABEL_FONT.map(|value| value * shown.scale);
-            let labels = self.view.labels(
-                &shown.camera,
-                shown.size[0] as f32,
-                shown.size[1] as f32,
-                font,
-                MAX_LABELS,
+            root = root.children(
+                self.labels(&shown)
+                    .into_iter()
+                    .map(|(text, position)| label_element(text, position)),
             );
-            root = root.children(labels.into_iter().map(|label| {
-                div()
-                    .absolute()
-                    .left(px(label.position[0] / shown.scale))
-                    .top(px(label.position[1] / shown.scale))
-                    .whitespace_nowrap()
-                    .child(label.text)
-            }));
+            if let Some(picture) = self.map_picture(&shown.camera) {
+                root = root.child(map_element(picture));
+            }
         }
-        if let Some(node) = self.selected {
-            root = root.child(
-                div()
-                    .id("inspector")
-                    .absolute()
-                    .top(px(12.0))
-                    .right(px(12.0))
-                    .w(px(PANEL_WIDTH))
-                    .max_h(px(520.0))
-                    .overflow_y_scroll()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgba(0x0b121df2))
-                    // Wheel and clicks here are not for the scene.
-                    .occlude()
-                    .children(
-                        self.view
-                            .describe_node(node)
-                            .into_iter()
-                            .map(|line| div().min_h(px(16.0)).child(line)),
-                    ),
-            );
+        if self.searching {
+            root = root.child(self.search_element(height, cx));
+        } else if self.state.selection().is_some() {
+            root = root.child(inspector_element(&self.details, self.selections, height));
         }
-        if !self.status.is_empty() {
-            root = root.child(div().absolute().left_3().top_3().child(self.status.clone()));
+        let message = if self.status.is_empty() {
+            &self.notice
+        } else {
+            &self.status
+        };
+        if !message.is_empty() {
+            root = root.child(div().absolute().left_3().top_3().child(message.clone()));
         }
-        root
+        root.child(
+            div()
+                .absolute()
+                .right_3()
+                .bottom_2()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(rgba(0x07111fd8))
+                .text_color(rgb(0x9fb4cc))
+                .child(HELP),
+        )
+        .child(self.menu_element([width, height], cx))
     }
 }
 
@@ -519,7 +1032,7 @@ fn main() -> anyhow::Result<()> {
         measure,
         maximized,
     } = parse_arguments(&arguments)?;
-    let view = load(&path)?;
+    let state = load(&path)?;
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
         let opened = cx.open_window(
@@ -531,7 +1044,7 @@ fn main() -> anyhow::Result<()> {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Host::new(view, measure, window, cx)),
+            |window, cx| cx.new(|cx| Host::new(state, measure, window, cx)),
         );
         if let Err(error) = opened {
             eprintln!("Could not open the window: {error:#}");
@@ -546,7 +1059,7 @@ fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    fn example() -> GraphView {
+    fn example() -> GraphState {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../workflows/Order_Processing.flow.json");
         load(&path).expect("example workflow")
@@ -565,24 +1078,22 @@ mod tests {
     }
 
     #[test]
-    fn only_the_selected_node_s_connections_are_marked() {
-        let view = example();
-        let (from, _) = view.link(0).expect("a connection");
-        for link in 0..view.link_count() {
-            let marked = color(&view, Some(from), link) == MARKED_COLOR;
-            assert_eq!(marked, view.links_of(from).contains(&link));
-            assert_ne!(color(&view, None, link), MARKED_COLOR);
-        }
+    fn the_renderer_is_given_every_box_and_connection() {
+        let state = example();
+        let upload = Upload::of(&state).expect("upload");
+        assert_eq!(upload.boxes.len(), state.view().node_count());
+        assert_eq!(upload.batch.len(), state.view().link_count());
     }
 
     #[test]
-    fn the_fitted_camera_sees_every_box() {
-        let view = example();
-        let camera = fitted(&view, 800.0, 600.0);
-        for corner in view.corners() {
-            let [x, y] = camera.project_point(corner, 800.0, 600.0);
-            assert!((0.0..=800.0).contains(&x) && (0.0..=600.0).contains(&y));
-        }
+    fn menu_views_ask_for_a_direction_and_nothing_else_does() {
+        let current = Camera::top();
+        assert_eq!(view_of(&MenuAction::WholeGraph, current), Some(current));
+        assert_eq!(
+            view_of(&MenuAction::FrontView, current),
+            Some(Camera::front())
+        );
+        assert_eq!(view_of(&MenuAction::Focus(0), current), None);
     }
 
     #[test]

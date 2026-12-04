@@ -16,6 +16,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- `forge-reality-graph-gpui` now has what the standalone graph viewer has: search, a map, a right-click
+  menu with copying to the clipboard, panning, moving boxes, flights, connection picking and keyboard
+  control, drawn with GPUI's panels and text. The selection, coloring, moving and camera logic is
+  `GraphState` in the engine, with `Selection` and `MARKED_LINK_COLOR`.
 - The GPUI trial (roadmap M5): `forge-reality-graph-gpui` shows a schema or workflow rendered by the
   WGPU renderer in a GPUI window, with GPUI text for names and an inspector, orbit, zoom and selection,
   and `--measure`. In the renderer, `FrameTarget`, `create_frame_target` and `render_scene_into` keep
