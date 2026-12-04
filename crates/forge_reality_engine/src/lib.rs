@@ -7,6 +7,7 @@ mod bounds;
 mod connection;
 mod flight;
 mod graph_detail;
+mod graph_search;
 mod graph_view;
 pub mod math;
 mod minimap;
@@ -28,6 +29,7 @@ pub use connection::{Arrow, Connection, ConnectionBatch, ConnectionPath, LineVer
 pub use flight::CameraFlight;
 pub use glam;
 pub use graph_detail::NodeLabel;
+pub use graph_search::{SearchBox, SearchHit};
 pub use graph_view::{GraphView, Moved};
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};

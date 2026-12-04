@@ -34,6 +34,27 @@ impl Overlay<'_> {
         self.scale.clamp(1, 4) as f32
     }
 
+    /// How many lines the panel can show on a window `height` pixels high.
+    pub fn panel_capacity(height: u32, scale: u32) -> usize {
+        let factor = scale.clamp(1, 4) as f32;
+        let room = height as f32 / factor - 2.0 * (PANEL_MARGIN + PANEL_PADDING);
+        (room / LINE_HEIGHT + 0.01).max(0.0) as usize
+    }
+
+    /// The panel line under a pixel, counting from 0 at the title.
+    pub fn panel_line_at(&self, width: u32, height: u32, [x, y]: [f32; 2]) -> Option<usize> {
+        let [left, top, right, bottom] = self.panel_bounds(width, height)?;
+        let factor = self.factor();
+        let down = (y - top) / factor - PANEL_PADDING;
+        if !((left..right).contains(&x) && y < bottom && down >= 0.0) {
+            return None;
+        }
+        let line = (down / LINE_HEIGHT) as usize;
+        // The padding below the last whole line holds no text.
+        let rows = ((bottom - top) / factor - 2.0 * PANEL_PADDING) / LINE_HEIGHT + 0.01;
+        (line < self.panel.len() && line < rows as usize).then_some(line)
+    }
+
     /// Where the panel is on a window of this size, as left, top, right,
     /// bottom; `None` when there is no panel or no room for it.
     pub fn panel_bounds(&self, width: u32, height: u32) -> Option<[f32; 4]> {
@@ -200,6 +221,42 @@ mod tests {
         assert_eq!(overlay_vertices(&overlay, 800, 600).len(), 3 * 2 * 6);
         assert!(overlay.panel_bounds(800, 600).is_none());
         assert!(overlay_vertices(&overlay, 0, 600).is_empty());
+    }
+
+    #[test]
+    fn panel_lines_are_found_under_the_pointer_and_fill_the_window() {
+        let panel: Vec<String> = (0..100).map(|line| line.to_string()).collect();
+        for scale in [1, 2] {
+            let overlay = Overlay {
+                labels: &[],
+                panel: &panel,
+                scale,
+            };
+            let [left, top, ..] = overlay.panel_bounds(1600, 900).expect("a panel");
+            let factor = scale as f32;
+            let at = |line: f32| [left + 5.0, top + (12.0 + line * 14.0 + 7.0) * factor];
+            assert_eq!(overlay.panel_line_at(1600, 900, at(0.0)), Some(0));
+            assert_eq!(overlay.panel_line_at(1600, 900, at(7.0)), Some(7));
+            assert_eq!(
+                overlay.panel_line_at(1600, 900, [left - 5.0, at(7.0)[1]]),
+                None
+            );
+            assert_eq!(
+                overlay.panel_line_at(1600, 900, [left + 5.0, top + 1.0]),
+                None
+            );
+            // The last line that fits is inside the panel, the next is not.
+            let fits = Overlay::panel_capacity(900, scale);
+            assert_eq!(
+                overlay.panel_line_at(1600, 900, at(fits as f32 - 1.0)),
+                Some(fits - 1)
+            );
+            assert_eq!(
+                overlay.panel_line_at(1600, 900, at(fits as f32 + 1.0)),
+                None
+            );
+        }
+        assert_eq!(Overlay::panel_capacity(10, 1), 0);
     }
 
     #[test]

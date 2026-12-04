@@ -113,6 +113,14 @@ Effort is in focused working days for one developer. Tick an item here when it i
   needs checking at the physical display. Names, an inspector and clearer lines added after the first
   hands-on look; waiting for another.
 
+### Graph viewer: catching up with the GPUI viewers (before M3)
+
+- [x] Search. (4 Dec 2026)
+- [ ] Scrolling inspector.
+- [ ] Minimap.
+- [ ] Right-click menu.
+- [ ] Smoother edges and text.
+
 ### M3: A richer engine (18 to 30 days)
 
 - [ ] Labels in 3D (decide D2 first).

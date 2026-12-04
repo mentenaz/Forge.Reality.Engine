@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A database schema or a workflow in the WGPU renderer: named boxes and
-//! arrows that can be selected and moved, with an inspector for the selection.
+//! arrows that can be searched, selected and moved, with an inspector for the
+//! selection.
 //!
 //! ```text
 //! cargo run --release -p forge-reality-renderer-wgpu --example graph_viewer -- <file> [--measure]
@@ -18,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, ensure};
 use forge_reality_engine::{
-    Camera, CameraFlight, ConnectionBatch, GraphView, Projection, SchemaScene, WorkflowScene,
-    glam::Vec3, parse_schema, parse_workflow, parse_workflow_layout,
+    Camera, CameraFlight, ConnectionBatch, GraphView, Projection, SchemaScene, SearchBox,
+    WorkflowScene, glam::Vec3, parse_schema, parse_workflow, parse_workflow_layout,
 };
 use forge_reality_renderer_wgpu::{CHARACTER_SIZE, GpuMeshRenderer, Overlay, TextLabel};
 use winit::{
@@ -27,7 +28,7 @@ use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, ModifiersState, NamedKey},
     window::{Window, WindowId},
 };
 
@@ -54,6 +55,8 @@ const KEY_STEP: f32 = 0.2;
 const IMAGE_PATH: &str = "target/graph.ppm";
 /// And of one node, selected and focused.
 const CLOSE_IMAGE_PATH: &str = "target/graph-focus.ppm";
+/// And with a search open.
+const SEARCH_IMAGE_PATH: &str = "target/graph-search.ppm";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Selection {
@@ -67,6 +70,9 @@ struct Session {
     view: GraphView,
     batch: ConnectionBatch,
     selection: Option<Selection>,
+    /// The last search; it is on screen while `searching`.
+    search: SearchBox,
+    searching: bool,
 }
 
 impl Session {
@@ -103,6 +109,8 @@ impl Session {
             view,
             batch,
             selection: None,
+            search: SearchBox::new(),
+            searching: false,
         })
     }
 
@@ -228,6 +236,9 @@ impl Session {
             })
             .collect();
         let panel = match self.selection {
+            _ if self.searching => self
+                .search
+                .lines(Overlay::panel_capacity(height as u32, scale)),
             Some(Selection::Node(node)) => self.view.describe_node(node),
             Some(Selection::Link(link)) => self.view.describe_link(link),
             None => Vec::new(),
@@ -265,6 +276,48 @@ impl Session {
         goal.target = point;
         goal.target = goal.target_for_screen_offset(point, [-covered / 2.0, 0.0], width, height);
         Some(goal)
+    }
+
+    /// Starts a new search.
+    fn open_search(&mut self) {
+        self.search = SearchBox::new();
+        self.searching = true;
+    }
+
+    /// Selects a search result and closes the search. Returns whether there
+    /// was one to select.
+    fn take_result(&mut self, renderer: &mut GpuMeshRenderer) -> anyhow::Result<bool> {
+        self.searching = false;
+        let Some(node) = self.search.chosen().map(|hit| hit.node) else {
+            return Ok(false);
+        };
+        self.select(renderer, Some(Selection::Node(node)))?;
+        Ok(true)
+    }
+
+    /// Handles a key while searching. Returns whether to fly to what is now
+    /// selected.
+    fn search_key(
+        &mut self,
+        renderer: &mut GpuMeshRenderer,
+        key: &Key,
+        text: Option<&str>,
+    ) -> anyhow::Result<bool> {
+        match key {
+            Key::Named(NamedKey::Escape) => self.searching = false,
+            Key::Named(NamedKey::Enter) => return self.take_result(renderer),
+            Key::Named(NamedKey::ArrowUp) => self.search.step(-1),
+            Key::Named(NamedKey::ArrowDown) => self.search.step(1),
+            Key::Named(NamedKey::PageUp) => self.search.step(-10),
+            Key::Named(NamedKey::PageDown) => self.search.step(10),
+            Key::Named(NamedKey::Backspace) => self.search.backspace(&self.view),
+            _ => {
+                if let Some(text) = text {
+                    self.search.type_text(&self.view, text);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// A camera that sees the whole graph from the `view` direction.
@@ -387,6 +440,30 @@ fn measure_offscreen(path: &Path) -> anyhow::Result<()> {
         write_image(Path::new(path), &image)?;
         println!("Wrote {path}");
     }
+    session.open_search();
+    let query = session
+        .view
+        .label(busiest_for_picture)
+        .map(|name| name.chars().take(4).collect::<String>())
+        .unwrap_or_default();
+    let mut samples = Vec::new();
+    for character in query.chars() {
+        let started = Instant::now();
+        session
+            .search
+            .type_text(&session.view, &character.to_string());
+        samples.push(started.elapsed());
+    }
+    println!(
+        "  search, per key typing {query:?}: median {:.2} ms | max {:.2} ms ({} matches)",
+        ms(median(samples.clone())),
+        ms(percentile(&mut samples, 1.0)),
+        session.search.hits().len()
+    );
+    let text = session.text(&fitted, width, height, 1);
+    let image = renderer.render_scene_rgba_with_overlay(&fitted, WIDTH, HEIGHT, &text.overlay())?;
+    write_image(Path::new(SEARCH_IMAGE_PATH), &image)?;
+    session.searching = false;
     session.select(&mut renderer, None)?;
 
     // Select and move things, then compare with a rebuild from scratch.
@@ -591,6 +668,7 @@ struct Viewer {
     /// The node being dragged, if the press began on the selected one.
     carrying: Option<usize>,
     panning: bool,
+    modifiers: ModifiersState,
     last_click: Option<Instant>,
     measurement: Option<Measurement>,
 }
@@ -647,6 +725,7 @@ impl Viewer {
             println!(
                 "Arrows: move the selected node | PageUp/PageDown: raise, lower | Esc: deselect"
             );
+            println!("/ or Ctrl+F: search | N / Shift+N: next or previous match");
         }
         Ok(Self {
             window,
@@ -663,6 +742,7 @@ impl Viewer {
             dragged: false,
             carrying: None,
             panning: false,
+            modifiers: ModifiersState::default(),
             last_click: None,
             measurement: measure.then(|| Measurement::new(Phase::Still)),
         })
@@ -704,6 +784,30 @@ impl Viewer {
             .is_some_and(|[left, top, right, bottom]| {
                 (left..right).contains(&x) && (top..bottom).contains(&y)
             })
+    }
+
+    /// Takes the search result under the pointer, if there is one.
+    fn click_result(&mut self) -> anyhow::Result<()> {
+        let (width, height) = self.size();
+        let scale = display_scale(&self.window);
+        let line = self
+            .session
+            .text(&self.camera, width, height, scale)
+            .overlay()
+            .panel_line_at(
+                self.configuration.width,
+                self.configuration.height,
+                self.pixel(),
+            );
+        let rows = Overlay::panel_capacity(self.configuration.height, scale);
+        if let Some(result) = line.and_then(|line| self.session.search.result_at(line, rows))
+            && self.session.search.choose(result)
+            && self.session.take_result(&mut self.renderer)?
+        {
+            self.fly_to_selection();
+        }
+        self.window.request_redraw();
+        Ok(())
     }
 
     fn nudge(&mut self, offset: [f32; 3]) -> anyhow::Result<()> {
@@ -756,8 +860,12 @@ impl Viewer {
         let (width, height) = self.size();
         if state == ElementState::Pressed {
             if self.over_panel() {
+                if self.session.searching {
+                    self.click_result()?;
+                }
                 return Ok(());
             }
+            self.session.searching = false;
             self.flight = None;
             self.pressed = Some(self.pointer);
             self.dragged = false;
@@ -790,9 +898,30 @@ impl Viewer {
         Ok(())
     }
 
-    fn key(&mut self, key: &Key) -> anyhow::Result<()> {
+    fn key(&mut self, key: &Key, text: Option<&str>) -> anyhow::Result<()> {
         let (width, height) = self.size();
+        if self.session.searching {
+            if self.session.search_key(&mut self.renderer, key, text)? {
+                self.fly_to_selection();
+            }
+            self.window.request_redraw();
+            return Ok(());
+        }
+        let find = self.modifiers.control_key()
+            && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("f"));
         match key {
+            _ if find => self.session.open_search(),
+            Key::Character(character) if character == "/" => self.session.open_search(),
+            Key::Character(character) if character.eq_ignore_ascii_case("n") => {
+                // Through the last search's results; Shift goes back.
+                let forward = !self.modifiers.shift_key();
+                let next = self.session.search.cycle(forward).map(|hit| hit.node);
+                if let Some(node) = next {
+                    self.session
+                        .select(&mut self.renderer, Some(Selection::Node(node)))?;
+                    self.fly_to_selection();
+                }
+            }
             Key::Named(NamedKey::Escape) => self.session.select(&mut self.renderer, None)?,
             Key::Named(NamedKey::ArrowLeft) => self.nudge([-KEY_STEP, 0.0, 0.0])?,
             Key::Named(NamedKey::ArrowRight) => self.nudge([KEY_STEP, 0.0, 0.0])?,
@@ -949,8 +1078,9 @@ impl Viewer {
             WindowEvent::KeyboardInput { event, .. }
                 if interactive && event.state == ElementState::Pressed =>
             {
-                self.key(&event.logical_key)?;
+                self.key(&event.logical_key, event.text.as_deref())?;
             }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } if interactive => {
                 self.pointer_moved(position)?;
             }
@@ -972,8 +1102,12 @@ impl Viewer {
                     MouseScrollDelta::LineDelta(_, vertical) => vertical,
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / 40.0,
                 };
-                self.flight = None;
-                self.camera.zoom_by(1.15_f32.powf(scroll));
+                if self.session.searching && self.over_panel() {
+                    self.session.search.step(-scroll.round() as isize);
+                } else {
+                    self.flight = None;
+                    self.camera.zoom_by(1.15_f32.powf(scroll));
+                }
                 self.window.request_redraw();
             }
             _ => {}
@@ -1113,6 +1247,24 @@ mod tests {
             (x - left / 2.0).abs() < 12.0 && (y - height / 2.0).abs() < 1.0,
             "{x} {y}"
         );
+    }
+
+    #[test]
+    fn the_search_panel_replaces_the_inspector_while_open() {
+        let mut session = session();
+        session.selection = Some(Selection::Node(0));
+        let camera = Camera::isometric();
+        assert_eq!(session.text(&camera, 1280.0, 800.0, 1).panel[0], "NODE");
+        session.open_search();
+        session.search.type_text(&session.view, "fetch");
+        let panel = session.text(&camera, 1280.0, 800.0, 1).panel;
+        assert_eq!(panel[0], "SEARCH");
+        assert!(
+            panel.iter().any(|line| line.starts_with("> Fetch")),
+            "{panel:?}"
+        );
+        session.searching = false;
+        assert_eq!(session.text(&camera, 1280.0, 800.0, 1).panel[0], "NODE");
     }
 
     #[test]

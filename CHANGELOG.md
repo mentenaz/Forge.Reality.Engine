@@ -16,6 +16,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- Search in the graph viewer: `/` or Ctrl+F, results as you type, Enter or a click to select and fly to
+  one, and `N` / Shift+`N` to go through the matches afterwards. `GraphView::search` and `SearchBox` in
+  the engine; `Overlay::panel_capacity` and `Overlay::panel_line_at` in the renderer.
 - Detail in the graph viewer: names on boxes, an inspector panel (columns or inputs, and connections),
   connections colored by outcome, colors by kind of node, double click or `F` to fly to the selection.
   In the engine `GraphView` gained `labels`, `describe_node`, `describe_link`, `link_color`,
