@@ -11,6 +11,8 @@ use crate::{
 
 /// How close, in world units, connection curves are followed.
 const TOLERANCE: f32 = 0.01;
+/// How far above a box's top its connections join it.
+const TOP_CLEARANCE: f32 = 0.005;
 
 pub(crate) enum Source {
     Schema(SchemaScene),
@@ -203,13 +205,20 @@ impl GraphView {
             .collect()
     }
 
-    /// Where a connection starts and ends.
+    /// Where a connection starts and ends: on the top edges of its boxes,
+    /// where an arrowhead is not buried in the side it arrives at.
     pub fn link_ends(&self, link: usize) -> Option<(Vec3, Vec3)> {
         let (from, to) = match &self.source {
             Source::Schema(scene) => scene.link_anchors(link)?,
             Source::Workflow(scene) => scene.edge_anchors(link)?,
         };
-        Some((from.into(), to.into()))
+        let (first, second) = self.link(link)?;
+        let top = |anchor: [f32; 3], node: usize| {
+            let transform = self.transform(node)?;
+            let height = transform.translation[1] + transform.scale[1].abs();
+            Some(Vec3::new(anchor[0], height + TOP_CLEARANCE, anchor[2]))
+        };
+        Some((top(from, first)?, top(to, second)?))
     }
 
     /// A connection as a straight arrow. Straight lines always take the same
@@ -353,6 +362,23 @@ mod tests {
                 }
                 view.refresh(&mut batch, &moved.links, blue);
                 assert_eq!(batch, view.batch(blue).expect("finite"), "node {node}");
+            }
+        }
+    }
+
+    #[test]
+    fn connections_join_boxes_on_their_top_edges() {
+        for view in [schema(), workflow()] {
+            for link in 0..view.link_count() {
+                let (from, to) = view.link(link).expect("link");
+                let (start, end) = view.link_ends(link).expect("ends");
+                for (point, node) in [(start, from), (end, to)] {
+                    let t = view.transform(node).expect("node");
+                    let above = point.y - (t.translation[1] + t.scale[1]);
+                    assert!((above - TOP_CLEARANCE).abs() < 1.0e-5, "{above}");
+                    assert!((point.x - t.translation[0]).abs() <= t.scale[0] + 1.0e-4);
+                    assert!((point.z - t.translation[2]).abs() <= t.scale[2] + 1.0e-4);
+                }
             }
         }
     }

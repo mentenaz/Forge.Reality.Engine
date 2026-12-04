@@ -135,6 +135,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- Arrowheads are solid triangles that face the camera and stay a readable size, instead of four thin
+  strokes. In a `ConnectionBatch` a head is now one segment, from its back to its tip, marked by the new
+  field `LineVertex::head`.
+- `GpuMeshRenderer::set_smoothing` draws the scene with four samples per pixel; the graph viewer uses it.
 - `Overlay` has a new field, `popup`.
 - `Overlay` has a new field, `shapes`.
 - `set_edges_visible` no longer outlines objects only a few pixels wide on screen, which made large

@@ -178,6 +178,7 @@ pub(crate) fn create_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
+    samples: u32,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("forge_reality_shader"),
@@ -229,7 +230,10 @@ pub(crate) fn create_pipeline(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })
@@ -239,6 +243,7 @@ pub(crate) fn create_outline_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
+    samples: u32,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("forge_reality_outline_shader"),
@@ -286,7 +291,10 @@ pub(crate) fn create_outline_pipeline(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })
@@ -296,6 +304,7 @@ pub(crate) fn create_edge_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
+    samples: u32,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("forge_reality_outline_shader"),
@@ -343,7 +352,10 @@ pub(crate) fn create_edge_pipeline(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })

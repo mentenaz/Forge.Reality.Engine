@@ -145,9 +145,9 @@ fn distance_to_segment(point: Vec3, a: Vec3, b: Vec3) -> f32 {
 /// An arrowhead at the end of a connection, in world units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Arrow {
-    /// How far the wings reach back from the tip.
+    /// How far the head reaches back from the tip.
     pub length: f32,
-    /// The distance between opposite wing ends.
+    /// How wide the head is at its back.
     pub width: f32,
 }
 
@@ -184,6 +184,10 @@ pub struct LineVertex {
     pub position: [f32; 3],
     /// 0xRRGGBB.
     pub color: u32,
+    /// Zero for a line. An arrowhead is one segment from the back of the head
+    /// to its tip, with the head's width (world units) on both ends; draw it
+    /// as a triangle.
+    pub head: f32,
 }
 
 /// Many connections as one list of line segments: vertices `2n` and `2n + 1`
@@ -216,11 +220,12 @@ impl ConnectionBatch {
         let points = connection.path.flatten(tolerance)?;
         let start = self.vertices.len();
         let color = connection.color;
-        let mut segment = |a: Vec3, b: Vec3| {
+        let mut segment = |a: Vec3, b: Vec3, head: f32| {
             for point in [a, b] {
                 self.vertices.push(LineVertex {
                     position: point.to_array(),
                     color,
+                    head,
                 });
             }
         };
@@ -228,19 +233,15 @@ impl ConnectionBatch {
         let mut arrival = None;
         for pair in points.windows(2) {
             if let Some(direction) = (pair[1] - pair[0]).try_normalize() {
-                segment(pair[0], pair[1]);
+                segment(pair[0], pair[1], 0.0);
                 arrival = Some((pair[1], direction));
             }
         }
-        if let (Some(arrow), Some((tip, direction))) = (connection.arrow, arrival) {
-            // Four wings, so the head reads from any viewing angle.
-            let side = direction.any_orthonormal_vector();
-            let other = direction.cross(side);
-            let base = tip - direction * arrow.length;
-            let half = arrow.width * 0.5;
-            for offset in [side * half, -side * half, other * half, -other * half] {
-                segment(tip, base + offset);
-            }
+        if let (Some(arrow), Some((tip, direction))) = (connection.arrow, arrival)
+            && arrow.length > 0.0
+            && arrow.width > 0.0
+        {
+            segment(tip - direction * arrow.length, tip, arrow.width);
         }
         self.ranges.push(start..self.vertices.len());
         Some(self.ranges.len() - 1)
@@ -520,12 +521,12 @@ mod tests {
     }
 
     #[test]
-    fn an_arrowhead_adds_four_wings_at_the_tip() {
+    fn an_arrowhead_is_one_segment_from_its_back_to_the_tip() {
         let arrow = Arrow {
             length: 0.5,
             width: 0.4,
         };
-        // Including straight up and down, where a fixed "up" axis would fail.
+        // Including straight up and down.
         for direction in [
             Vec3::X,
             Vec3::Y,
@@ -537,27 +538,25 @@ mod tests {
             batch
                 .push(&line(Vec3::ZERO, tip).with_arrow(arrow), 0.01)
                 .expect("valid");
-            assert_eq!(batch.segment_count(), 5);
-            let wings: Vec<Vec3> = batch.vertices()[2..]
-                .chunks(2)
-                .map(|segment| {
-                    assert_eq!(
-                        segment[0].position,
-                        tip.to_array(),
-                        "wings start at the tip"
-                    );
-                    Vec3::from(segment[1].position)
-                })
-                .collect();
-            for wing in &wings {
-                let back = (tip - *wing).dot(direction);
-                let out = (tip - *wing).reject_from_normalized(direction).length();
-                assert!((back - 0.5).abs() < 1.0e-5 && (out - 0.2).abs() < 1.0e-5);
-            }
-            // Opposite wings are a full width apart.
-            assert!((wings[0].distance(wings[1]) - 0.4).abs() < 1.0e-5);
-            assert!((wings[2].distance(wings[3]) - 0.4).abs() < 1.0e-5);
+            assert_eq!(batch.segment_count(), 2);
+            let [from, to, back, point] = batch.vertices() else {
+                panic!("a line and a head");
+            };
+            assert_eq!((from.head, to.head), (0.0, 0.0));
+            assert_eq!((back.head, point.head), (0.4, 0.4));
+            assert_eq!(point.position, tip.to_array());
+            assert!(Vec3::from(back.position).distance(tip - direction * 0.5) < 1.0e-5);
         }
+        // A head without size is left out.
+        let mut batch = ConnectionBatch::new();
+        let flat = Arrow {
+            length: 0.0,
+            width: 0.4,
+        };
+        batch
+            .push(&line(Vec3::ZERO, Vec3::X).with_arrow(flat), 0.01)
+            .expect("valid");
+        assert_eq!(batch.segment_count(), 1);
     }
 
     #[test]

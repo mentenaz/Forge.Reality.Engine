@@ -148,6 +148,7 @@ impl Session {
             .collect::<anyhow::Result<_>>()?;
         renderer.set_scene(&meshes)?;
         renderer.set_edges_visible(true);
+        renderer.set_smoothing(true);
         renderer.set_connections(&self.batch)?;
         self.show_selection(renderer)
     }

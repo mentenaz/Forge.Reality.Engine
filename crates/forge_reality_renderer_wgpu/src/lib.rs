@@ -46,9 +46,14 @@ const CLEAR_COLOR: wgpu::Color = wgpu::Color {
 struct DepthTarget {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// Where the scene is drawn before being averaged down, when smoothing.
+    smooth: Option<wgpu::TextureView>,
     width: u32,
     height: u32,
 }
+
+/// Samples per pixel when edges are smoothed; every adapter supports four.
+const SMOOTH_SAMPLES: u32 = 4;
 
 /// The window format to draw in. Colors are written as they are meant to
 /// appear, so a format that converts them to sRGB again (which washes them
@@ -99,6 +104,9 @@ pub struct GpuMeshRenderer {
     scene: Option<SceneBuffers>,
     selected_object: Option<usize>,
     depth_target: Option<DepthTarget>,
+    /// Samples per pixel of the scene passes: 1, or `SMOOTH_SAMPLES`.
+    samples: u32,
+    camera_layout: wgpu::BindGroupLayout,
 }
 
 impl GpuMeshRenderer {
@@ -199,11 +207,12 @@ impl GpuMeshRenderer {
         let camera_bind_group_layout = create_camera_bind_group_layout(&device);
         let camera_pipeline_layout =
             create_camera_pipeline_layout(&device, &camera_bind_group_layout);
-        let pipeline = create_pipeline(&device, surface_format, &camera_pipeline_layout);
+        let pipeline = create_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
         let outline_pipeline =
-            create_outline_pipeline(&device, surface_format, &camera_pipeline_layout);
-        let edge_pipeline = create_edge_pipeline(&device, surface_format, &camera_pipeline_layout);
-        let connections = ConnectionLayer::new(&device, surface_format, &camera_pipeline_layout);
+            create_outline_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
+        let edge_pipeline =
+            create_edge_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
+        let connections = ConnectionLayer::new(&device, surface_format, &camera_pipeline_layout, 1);
         let inspector = create_inspector_resources(&device, &queue, surface_format)?;
         let (camera_buffer, camera_bind_group) =
             create_camera_resources(&device, &camera_bind_group_layout);
@@ -230,6 +239,8 @@ impl GpuMeshRenderer {
             scene: None,
             selected_object: None,
             depth_target: None,
+            samples: 1,
+            camera_layout: camera_bind_group_layout,
         })
     }
 
@@ -294,6 +305,59 @@ impl GpuMeshRenderer {
         );
         self.selected_object = selected_object;
         Ok(())
+    }
+
+    /// Smooths the jagged edges of following frames, window or offscreen, by
+    /// drawing the scene with four samples per pixel. Off by default; it
+    /// costs GPU time and memory.
+    pub fn set_smoothing(&mut self, smooth: bool) {
+        let samples = if smooth { SMOOTH_SAMPLES } else { 1 };
+        if samples == self.samples {
+            return;
+        }
+        let (device, format) = (&self.device, self.surface_format);
+        let layout = create_camera_pipeline_layout(device, &self.camera_layout);
+        self.pipeline = create_pipeline(device, format, &layout, samples);
+        self.outline_pipeline = create_outline_pipeline(device, format, &layout, samples);
+        self.edge_pipeline = create_edge_pipeline(device, format, &layout, samples);
+        self.connections
+            .set_samples(device, format, &layout, samples);
+        self.samples = samples;
+        self.depth_target = None;
+    }
+
+    /// The depth buffer, and the multisampled color buffer when smoothing,
+    /// for a frame of this size.
+    fn create_targets(&self, width: u32, height: u32) -> DepthTarget {
+        let texture = |label, format| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: self.samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+        };
+        let depth = texture("forge_reality_depth_target", DEPTH_FORMAT);
+        let view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        let smooth = (self.samples > 1).then(|| {
+            texture("forge_reality_smooth_target", self.surface_format)
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        });
+        DepthTarget {
+            _texture: depth,
+            view,
+            smooth,
+            width,
+            height,
+        }
     }
 
     /// Outlines the objects of following frames, which keeps neighbouring
@@ -476,27 +540,7 @@ impl GpuMeshRenderer {
             .as_ref()
             .is_none_or(|target| target.width != width || target.height != height)
         {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("forge_reality_window_depth"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.depth_target = Some(DepthTarget {
-                _texture: texture,
-                view,
-                width,
-                height,
-            });
+            self.depth_target = Some(self.create_targets(width, height));
         }
         let depth_target = self
             .depth_target
@@ -517,7 +561,7 @@ impl GpuMeshRenderer {
             &mut encoder,
             Some(scene),
             &color_view,
-            &depth_target.view,
+            depth_target,
             self.timestamp_queries.as_ref().filter(|_| measure_gpu),
         );
         self.encode_overlay(&mut encoder, &color_view);
@@ -688,23 +732,27 @@ impl GpuMeshRenderer {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         scene: Option<&SceneBuffers>,
-        color: &wgpu::TextureView,
-        depth: &wgpu::TextureView,
+        output: &wgpu::TextureView,
+        targets: &DepthTarget,
         timestamps: Option<&TimestampQueries>,
     ) {
+        let (color, resolve) = match &targets.smooth {
+            Some(smooth) => (smooth, Some(output)),
+            None => (output, None),
+        };
         let attachments = |load_color, load_depth| {
             (
                 [Some(wgpu::RenderPassColorAttachment {
                     view: color,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: resolve,
                     ops: wgpu::Operations {
                         load: load_color,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 wgpu::RenderPassDepthStencilAttachment {
-                    view: depth,
+                    view: &targets.view,
                     depth_ops: Some(wgpu::Operations {
                         load: load_depth,
                         store: wgpu::StoreOp::Store,
@@ -846,21 +894,8 @@ impl GpuMeshRenderer {
             view_formats: &[],
         });
         let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let depth_texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("forge_reality_depth_target"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let targets = self.create_targets(width, height);
+
         let bytes_per_row = width
             .checked_mul(BYTES_PER_PIXEL)
             .context("Render target row size overflowed")?;
@@ -899,7 +934,7 @@ impl GpuMeshRenderer {
             &mut encoder,
             Some(scene),
             &color_view,
-            &depth_view,
+            &targets,
             timestamp_queries,
         );
         self.encode_overlay(&mut encoder, &color_view);

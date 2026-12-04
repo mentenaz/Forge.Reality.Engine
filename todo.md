@@ -119,7 +119,8 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] Minimap. (4 Dec 2026) Boxes only; it does not draw connections.
 - [x] Right-click menu. (4 Dec 2026) Unlike the workflow viewer, zooming into a container does not dim
   the rest.
-- [ ] Smoother edges and text.
+- [x] Smoother edges, and solid arrowheads. (4 Dec 2026)
+- [ ] Smoother text (still the 8 pixel font).
 
 ### M3: A richer engine (18 to 30 days)
 

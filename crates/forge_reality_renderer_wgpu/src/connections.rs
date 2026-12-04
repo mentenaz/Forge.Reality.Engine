@@ -37,8 +37,10 @@ var<uniform> camera: Camera;
 struct Segment {
     @location(0) start: vec3<f32>,
     @location(1) start_color: u32,
-    @location(2) finish: vec3<f32>,
-    @location(3) finish_color: u32,
+    @location(2) head: f32,
+    @location(3) finish: vec3<f32>,
+    @location(4) finish_color: u32,
+    @location(5) finish_head: f32,
 };
 
 struct VertexOutput {
@@ -93,14 +95,34 @@ fn vertex_main(segment: Segment, @builtin(vertex_index) corner: u32) -> VertexOu
     if dot(across, across) > 0.000001 {
         along = normalize(across);
     }
-    let end = ends[corner];
-    let half_width = camera.focus.w * 0.5;
+    var end = ends[corner];
+    var half_width = camera.focus.w * 0.5;
     // Half a width past each end closes the gaps where segments meet.
     let offset = vec2<f32>(-along.y, along.x) * sides[corner] * half_width
         + along * (end * 2.0 - 1.0) * half_width * 0.5;
+    var shift = offset;
+    if segment.head > 0.0 {
+        end = 1.0;
+        // A triangle facing the camera: its point at the tip, its back
+        // behind it on screen. Its size follows the world's but stays
+        // legible without ever growing large.
+        let pixels = segment.head * camera.viewport.z * camera.zoom_distance.x
+            * camera.zoom_distance.y / second.w;
+        let wide = min(pixels, camera.focus.w * 4.0 + 5.0);
+        // Too small to read, or pointing straight at the camera: no head.
+        // Only one of the two triangles is needed.
+        if pixels < 3.0 || dot(across, across) <= 0.000001 || corner >= 3u {
+            shift = vec2<f32>(0.0);
+        } else {
+            var back = array<f32, 3>(0.0, 1.0, 1.0);
+            var side = array<f32, 3>(0.0, 0.5, -0.5);
+            shift = -along * back[corner] * wide * 1.2
+                + vec2<f32>(-along.y, along.x) * side[corner] * wide;
+        }
+    }
     var position = select(first, second, end > 0.5);
     position = vec4<f32>(
-        position.xy + offset / half_screen * position.w,
+        position.xy + shift / half_screen * position.w,
         position.z,
         position.w,
     );
@@ -139,6 +161,8 @@ fn fragment_selected(input: VertexOutput) -> @location(0) vec4<f32> {
 struct GpuLineVertex {
     position: [f32; 3],
     color: u32,
+    /// Zero for a line, else the arrowhead's width.
+    head: f32,
 }
 
 impl From<&LineVertex> for GpuLineVertex {
@@ -146,6 +170,7 @@ impl From<&LineVertex> for GpuLineVertex {
         Self {
             position: vertex.position,
             color: vertex.color,
+            head: vertex.head,
         }
     }
 }
@@ -171,6 +196,7 @@ impl ConnectionLayer {
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
         layout: &wgpu::PipelineLayout,
+        samples: u32,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("forge_reality_connection_shader"),
@@ -190,8 +216,10 @@ impl ConnectionLayer {
                         attributes: &wgpu::vertex_attr_array![
                             0 => Float32x3,
                             1 => Uint32,
-                            2 => Float32x3,
-                            3 => Uint32
+                            2 => Float32,
+                            3 => Float32x3,
+                            4 => Uint32,
+                            5 => Float32
                         ],
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -222,7 +250,10 @@ impl ConnectionLayer {
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
                 multiview_mask: None,
                 cache: None,
             })
@@ -244,6 +275,20 @@ impl ConnectionLayer {
             count: 0,
             selected: None,
         }
+    }
+
+    /// Rebuilds the pipelines for a different number of samples per pixel,
+    /// keeping the batch and selection.
+    pub(crate) fn set_samples(
+        &mut self,
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        layout: &wgpu::PipelineLayout,
+        samples: u32,
+    ) {
+        let fresh = Self::new(device, color_format, layout, samples);
+        self.lines = fresh.lines;
+        self.highlight = fresh.highlight;
     }
 
     /// Replaces the batch on the GPU. A selection beyond the new batch is
@@ -384,10 +429,11 @@ mod tests {
             GpuLineVertex {
                 position: [1.0, 0.0, 0.0],
                 color: 0x102030,
+                head: 0.0,
             }
         );
         assert_eq!(vertices.len(), 4);
-        assert_eq!(std::mem::size_of::<GpuLineVertex>(), 16);
+        assert_eq!(std::mem::size_of::<GpuLineVertex>(), 20);
         assert!(same_layout(&ranges, &batch));
         // Moved but the same size: in place. Longer: not.
         batch.replace(0, &line(Vec3::ONE, Vec3::X, 1), 0.01);
