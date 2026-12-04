@@ -132,9 +132,12 @@ Connection picking is still measured in screen pixels.
 
 ### M2: A graph-capable engine (about 12 to 19 days, medium risk)
 
-- [ ] **Connection primitives**: lines, curves and arrows as batched geometry (4 to 6 days).
-  Started 3 Dec 2026: the geometry is in the engine (`Connection`, `ConnectionPath`, `ConnectionBatch`);
-  no renderer draws it yet. Lines are one pixel wide in this form; wider ones need triangles.
+- [x] **Connection primitives**: lines, curves and arrows as batched geometry (4 to 6 days).
+  Done 4 Dec 2026: geometry in the engine (`ConnectionBatch`), drawn by the WGPU renderer in one call
+  with depth testing and a highlight. On a GTX 680 at 1280x800, 20,000 connections (200,000 segments)
+  add about 1.2 ms to the GPU pass; building them takes about 22 ms and uploading 5 ms, so they should
+  not be rebuilt every frame. Lines are one pixel wide, cannot yet be picked in 3D, and the GPUI viewers
+  do not use them.
 - [ ] **Instanced node rendering and incremental scene updates**, and split the 1,900-line renderer
   `lib.rs` into modules (5 to 8 days). Moving one node must not rebuild the scene.
 - [ ] **Camera upgrades**: projection settings, near and far control, smooth fly-to, saved views; the

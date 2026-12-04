@@ -35,3 +35,7 @@ path = "examples/window_viewer.rs"
 [[example]]
 name = "benchmark"
 path = "examples/benchmark.rs"
+
+[[example]]
+name = "connections"
+path = "examples/connections.rs"

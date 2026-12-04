@@ -16,9 +16,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
-- Connection geometry (roadmap M2): `Connection`, `ConnectionPath` (lines, cubic and arched curves
+- Connections (roadmap M2): `Connection`, `ConnectionPath` (lines, cubic and arched curves
   flattened to a given tolerance), `Arrow` and `ConnectionBatch`, which collects many connections into
-  one list of line segments with a vertex range for each. Nothing draws it yet.
+  one list of line segments with a vertex range for each. The WGPU renderer draws a batch in one call
+  (`set_connections`, `set_selected_connection`); the window viewer shows them with `C`, and a new
+  `connections` example checks and times them offscreen.
 - Foundations (roadmap M0): GitHub Actions CI (formatting; clippy with
   warnings denied, tests and docs on Windows; tests of the GPU-free crates on
   Linux; `cargo deny`), `rust-toolchain.toml` pinning Rust 1.100.0, `rustfmt.toml`,

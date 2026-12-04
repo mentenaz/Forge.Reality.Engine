@@ -9,8 +9,9 @@ use std::{
 
 use anyhow::Context as _;
 use forge_reality_engine::{
-    Camera, Mesh, ObjectId, SceneGraph, StressSceneObject, Transform, build_stress_scene,
-    parse_obj, pick_stress_scene, stress_scene_graph,
+    Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, Mesh, ObjectId, SceneGraph,
+    StressSceneObject, Transform, build_stress_scene, glam::Vec3, parse_obj, pick_stress_scene,
+    stress_scene_graph,
 };
 use forge_reality_renderer_wgpu::{
     GpuMeshRenderer, INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH, SurfaceFrameMeasurement,
@@ -255,6 +256,8 @@ struct WindowState {
     graph: SceneGraph<usize>,
     /// The selected object, by its stable graph id.
     selection: Option<ObjectId>,
+    /// Whether each object is joined to the next one (the `C` key).
+    show_connections: bool,
     metrics: FrameMetrics,
     benchmark: Option<SurfaceBenchmark>,
     benchmark_finished: bool,
@@ -318,6 +321,7 @@ impl WindowState {
             "CPU frame time includes queue submission; cached world-space scene geometry is uploaded only on workload changes."
         );
         println!("Left/Right: select previous/next object | Backspace: clear selection");
+        println!("C: show connections from each object to the next; the selected one's is gold");
         if let Some(mode) = benchmark_mode {
             let (warmup_frames, measured_frames) = mode.frame_counts();
             println!(
@@ -345,6 +349,7 @@ impl WindowState {
             last_cursor_position: None,
             graph,
             selection,
+            show_connections: false,
             metrics: FrameMetrics::new(),
             benchmark: benchmark_mode
                 .map(|mode| SurfaceBenchmark::new(mode, scene_build_upload_ms)),
@@ -360,6 +365,7 @@ impl WindowState {
         self.graph = stress_scene_graph(&scene);
         self.scene = scene;
         self.selection = None;
+        self.refresh_connections()?;
         self.scene_build_upload_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.window.request_redraw();
         Ok(())
@@ -424,6 +430,27 @@ impl WindowState {
         ]
     }
 
+    /// Uploads the current scene's connections, or none when they are off.
+    fn refresh_connections(&mut self) -> anyhow::Result<()> {
+        let batch = if self.show_connections {
+            scene_connections(&self.scene)?
+        } else {
+            ConnectionBatch::new()
+        };
+        self.renderer.set_connections(&batch)?;
+        self.highlight_connection()
+    }
+
+    /// Highlights the connection leaving the selected object, if it is shown.
+    /// Connection `n` leaves object `n`; the last object has none.
+    fn highlight_connection(&mut self) -> anyhow::Result<()> {
+        let count = self.scene.len().saturating_sub(1);
+        let selected = self
+            .selected_object()
+            .filter(|&index| self.show_connections && index < count);
+        self.renderer.set_selected_connection(selected)
+    }
+
     /// The selected object's index in the current scene.
     fn selected_object(&self) -> Option<usize> {
         self.selection.and_then(|id| self.graph.get(id).copied())
@@ -451,6 +478,7 @@ impl WindowState {
     fn set_selected_object(&mut self, selected_object: Option<usize>) -> anyhow::Result<()> {
         self.renderer.set_selected_object(selected_object)?;
         self.selection = selected_object.and_then(|index| object_id(&self.graph, index));
+        self.highlight_connection()?;
         self.window.request_redraw();
         self.update_title();
         Ok(())
@@ -570,6 +598,10 @@ impl WindowState {
             Key::Named(NamedKey::Backspace) => self.set_selected_object(None)?,
             Key::Named(NamedKey::Space) => self.paused = !self.paused,
             Key::Character(character) if character.eq_ignore_ascii_case("r") => self.reset(),
+            Key::Character(character) if character.eq_ignore_ascii_case("c") => {
+                self.show_connections = !self.show_connections;
+                self.refresh_connections()?;
+            }
             Key::Character(character) if character == "1" => self.select_scene(5)?,
             Key::Character(character) if character == "2" => self.select_scene(10)?,
             Key::Character(character) if character == "3" => self.select_scene(20)?,
@@ -786,6 +818,36 @@ fn scene_meshes(
         .collect()
 }
 
+/// An arched arrow from the top of each object to the top of the next.
+fn scene_connections(scene: &[StressSceneObject]) -> anyhow::Result<ConnectionBatch> {
+    let tops: Vec<Vec3> = scene
+        .iter()
+        .map(|object| {
+            let height = object
+                .mesh
+                .vertices()
+                .iter()
+                .map(|&vertex| object.transform.transform_point(vertex)[1])
+                .fold(object.transform.translation[1], f32::max);
+            let [x, _, z] = object.transform.translation;
+            Vec3::new(x, height, z)
+        })
+        .collect();
+    let mut batch = ConnectionBatch::new();
+    for pair in tops.windows(2) {
+        let length = pair[0].distance(pair[1]);
+        let path = ConnectionPath::arched(pair[0], pair[1], length * 0.35);
+        let arrow = Arrow {
+            length: (length * 0.15).min(0.08),
+            width: (length * 0.1).min(0.055),
+        };
+        batch
+            .push(&Connection::new(path, 0x4ab8d8).with_arrow(arrow), 0.002)
+            .context("An object has a non-finite position")?;
+    }
+    Ok(batch)
+}
+
 fn load_obj_scene(path: &Path) -> anyhow::Result<Vec<StressSceneObject>> {
     let source = fs::read_to_string(path)
         .with_context(|| format!("Could not read OBJ file {}", path.display()))?;
@@ -907,6 +969,14 @@ fn pick_scene_object(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn connections_join_each_object_to_the_next() {
+        let scene = super::build_stress_scene(5).expect("valid workload");
+        let batch = super::scene_connections(&scene).expect("finite scene");
+        assert_eq!(batch.len(), scene.len() - 1);
+        assert!(batch.segment_count() > batch.len() * 5, "curves and arrows");
+    }
+
     use std::path::PathBuf;
 
     use super::{

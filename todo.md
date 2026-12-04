@@ -92,10 +92,12 @@ Effort is in focused working days for one developer. Tick an item here when it i
 
 ### M2: A graph-capable engine (12 to 19 days)
 
-- [ ] Connection primitives: lines, curves, arrows as batched geometry.
-  Started 3 Dec: `ConnectionBatch` in the engine turns lines, arched and cubic curves and arrowheads into
-  one list of line segments with a vertex range per connection. Left: draw it in the WGPU renderer, then
-  use it from a viewer and measure it.
+- [x] Connection primitives: lines, curves, arrows as batched geometry. (4 Dec 2026)
+  `ConnectionBatch` in the engine; the WGPU renderer draws it in one call (`set_connections`), hidden by
+  nearer objects, with the selected one in gold on top. `C` in the window viewer shows it; the
+  `connections` example checks the pixels and times it (GTX 680, 1280x800: 20,000 connections add about
+  1.2 ms of GPU time; building them takes 22 ms on the CPU). Left for later: lines wider than one pixel,
+  picking them in 3D, and the GPUI viewers still paint their own.
 - [ ] Instanced node rendering and incremental scene updates; split the renderer `lib.rs`.
 - [ ] Camera upgrades: projection settings, fly-to, saved views; honour the focus target.
 

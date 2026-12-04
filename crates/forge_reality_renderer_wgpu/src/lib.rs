@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod connections;
+
 use std::{collections::BTreeSet, sync::mpsc};
 
 use anyhow::{Context as _, ensure};
 use bytemuck::{Pod, Zeroable};
 use font8x8::{BASIC_FONTS, UnicodeFonts as _};
-use forge_reality_engine::{Camera, Mesh, Transform};
+use forge_reality_engine::{Camera, ConnectionBatch, Mesh, Transform};
 use wgpu::util::DeviceExt as _;
+
+use crate::connections::ConnectionLayer;
 
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -253,6 +257,7 @@ pub struct GpuMeshRenderer {
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
+    connections: ConnectionLayer,
     inspector: InspectorResources,
     adapter_name: String,
     surface_format: wgpu::TextureFormat,
@@ -309,6 +314,7 @@ impl GpuMeshRenderer {
         let pipeline = create_pipeline(&device, surface_format, &camera_pipeline_layout);
         let outline_pipeline =
             create_outline_pipeline(&device, surface_format, &camera_pipeline_layout);
+        let connections = ConnectionLayer::new(&device, surface_format, &camera_pipeline_layout);
         let inspector = create_inspector_resources(&device, &queue, surface_format)?;
         let (camera_buffer, camera_bind_group) =
             create_camera_resources(&device, &camera_bind_group_layout);
@@ -320,6 +326,7 @@ impl GpuMeshRenderer {
             queue,
             pipeline,
             outline_pipeline,
+            connections,
             inspector,
             adapter_name,
             surface_format,
@@ -382,6 +389,7 @@ impl GpuMeshRenderer {
         let pipeline = create_pipeline(&device, surface_format, &camera_pipeline_layout);
         let outline_pipeline =
             create_outline_pipeline(&device, surface_format, &camera_pipeline_layout);
+        let connections = ConnectionLayer::new(&device, surface_format, &camera_pipeline_layout);
         let inspector = create_inspector_resources(&device, &queue, surface_format)?;
         let (camera_buffer, camera_bind_group) =
             create_camera_resources(&device, &camera_bind_group_layout);
@@ -393,6 +401,7 @@ impl GpuMeshRenderer {
             queue,
             pipeline,
             outline_pipeline,
+            connections,
             inspector,
             adapter_name,
             surface_format,
@@ -486,6 +495,20 @@ impl GpuMeshRenderer {
         );
         self.selected_object = selected_object;
         Ok(())
+    }
+
+    /// Replaces the connections drawn with every following frame, window or
+    /// offscreen; an empty batch removes them. They are one pixel wide, hidden
+    /// by nearer objects, and drawn in a single call. A connection selection
+    /// beyond the new batch is dropped.
+    pub fn set_connections(&mut self, batch: &ConnectionBatch) -> anyhow::Result<()> {
+        self.connections.set(&self.device, batch)
+    }
+
+    /// Highlights one connection of the current batch (its index from
+    /// [`ConnectionBatch::push`]), visible even behind objects.
+    pub fn set_selected_connection(&mut self, selected: Option<usize>) -> anyhow::Result<()> {
+        self.connections.select(selected)
     }
 
     pub fn render_surface_texture(
@@ -662,6 +685,7 @@ impl GpuMeshRenderer {
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_vertex_buffer(0, scene_vertex_buffer.slice(..));
             pass.draw(0..self.scene_vertex_count, 0..1);
+            self.connections.draw(&mut pass);
         }
         if self.selected_object.is_some()
             && self.outline_vertex_count > 0
@@ -950,6 +974,7 @@ impl GpuMeshRenderer {
                     u32::try_from(vertices.len()).context("Vertex count exceeds GPU limits")?;
                 pass.draw(0..vertex_count, 0..1);
             }
+            self.connections.draw(&mut pass);
         }
 
         if self.selected_object.is_some()
