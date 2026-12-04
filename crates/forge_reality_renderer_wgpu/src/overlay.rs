@@ -18,10 +18,94 @@ pub struct TextLabel {
     pub position: [f32; 2],
 }
 
+/// A flat shape in window pixels, colored 0xRRGGBB with an opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScreenShape {
+    /// Left, top, right, bottom.
+    Rect {
+        bounds: [f32; 4],
+        color: u32,
+        alpha: f32,
+    },
+    Line {
+        from: [f32; 2],
+        to: [f32; 2],
+        width: f32,
+        color: u32,
+        alpha: f32,
+    },
+}
+
+impl ScreenShape {
+    /// The four corners in order, and the color; `None` for a shape with no
+    /// area or a position that is not finite.
+    fn quad(&self) -> Option<([[f32; 2]; 4], [f32; 4])> {
+        let (corners, color, alpha) = match *self {
+            Self::Rect {
+                bounds: [left, top, right, bottom],
+                color,
+                alpha,
+            } => {
+                if !(right > left && bottom > top) {
+                    return None;
+                }
+                let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+                (corners, color, alpha)
+            }
+            Self::Line {
+                from,
+                to,
+                width,
+                color,
+                alpha,
+            } => {
+                let along = [to[0] - from[0], to[1] - from[1]];
+                let length = along[0].hypot(along[1]);
+                if !(length > 0.0 && width > 0.0) {
+                    return None;
+                }
+                let half = width / (2.0 * length);
+                let [ox, oy] = [-along[1] * half, along[0] * half];
+                let corners = [
+                    [from[0] + ox, from[1] + oy],
+                    [to[0] + ox, to[1] + oy],
+                    [to[0] - ox, to[1] - oy],
+                    [from[0] - ox, from[1] - oy],
+                ];
+                (corners, color, alpha)
+            }
+        };
+        let finite = corners.iter().flatten().all(|value| value.is_finite());
+        let channel = |shift: u32| ((color >> shift) & 0xff) as f32 / 255.0;
+        finite.then(|| (corners, [channel(16), channel(8), channel(0), alpha]))
+    }
+}
+
+fn push_shape(vertices: &mut Vec<InspectorVertex>, shape: &ScreenShape, [width, height]: [u32; 2]) {
+    let Some((corners, color)) = shape.quad() else {
+        return;
+    };
+    // Texel 0 of the atlas is solid.
+    let uv = [
+        0.5 / FONT_ATLAS_WIDTH as f32,
+        0.5 / FONT_ATLAS_HEIGHT as f32,
+    ];
+    for index in [0, 1, 2, 0, 2, 3] {
+        let [x, y] = corners[index];
+        vertices.push(InspectorVertex {
+            position: [x / width as f32 * 2.0 - 1.0, 1.0 - y / height as f32 * 2.0],
+            uv,
+            color,
+        });
+    }
+}
+
 /// What to draw over a frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Overlay<'a> {
     pub labels: &'a [TextLabel],
+    /// Drawn over the labels and under the panel, in order.
+    pub shapes: &'a [ScreenShape],
     /// Lines of the panel on the right; the first is its title. No panel when
     /// empty.
     pub panel: &'a [String],
@@ -158,6 +242,9 @@ pub(crate) fn overlay_vertices(
             [width, height],
         );
     }
+    for shape in overlay.shapes {
+        push_shape(&mut vertices, shape, [width, height]);
+    }
     if let Some([left, top, right, bottom]) = panel {
         // Texel 0 of the atlas is solid.
         let solid = [
@@ -209,7 +296,7 @@ pub(crate) fn overlay_vertices(
 
 #[cfg(test)]
 mod tests {
-    use super::{Overlay, TextLabel, overlay_vertices};
+    use super::{Overlay, ScreenShape, TextLabel, overlay_vertices};
 
     fn label(text: &str, position: [f32; 2]) -> TextLabel {
         TextLabel {
@@ -223,6 +310,7 @@ mod tests {
         let labels = [label("ab c", [10.0, 10.0])];
         let overlay = Overlay {
             labels: &labels,
+            shapes: &[],
             panel: &[],
             scale: 1,
         };
@@ -237,6 +325,7 @@ mod tests {
         for scale in [1, 2] {
             let overlay = Overlay {
                 labels: &[],
+                shapes: &[],
                 panel: &panel,
                 scale,
             };
@@ -274,6 +363,7 @@ mod tests {
             let panel = vec!["x".repeat(columns), "y".repeat(columns + 1)];
             let overlay = Overlay {
                 labels: &[],
+                shapes: &[],
                 panel: &panel,
                 scale,
             };
@@ -290,6 +380,7 @@ mod tests {
         let labels = [label("under", [700.0, 20.0]), label("clear", [10.0, 300.0])];
         let overlay = Overlay {
             labels: &labels,
+            shapes: &[],
             panel: &panel,
             scale: 1,
         };
@@ -301,5 +392,46 @@ mod tests {
             overlay_vertices(&overlay, 1000, 600).len(),
             (2 + 5 + 47 + 5 * 2) * 6
         );
+    }
+
+    #[test]
+    fn shapes_become_quads_and_empty_ones_nothing() {
+        let rect = |bounds| ScreenShape::Rect {
+            bounds,
+            color: 0xff8000,
+            alpha: 0.5,
+        };
+        let line = |to| ScreenShape::Line {
+            from: [100.0, 100.0],
+            to,
+            width: 2.0,
+            color: 0xffffff,
+            alpha: 1.0,
+        };
+        let shapes = [
+            rect([0.0, 0.0, 400.0, 300.0]),
+            line([200.0, 100.0]),
+            rect([5.0, 5.0, 5.0, 9.0]),
+            line([100.0, 100.0]),
+            line([f32::NAN, 0.0]),
+        ];
+        let overlay = Overlay {
+            labels: &[],
+            shapes: &shapes,
+            panel: &[],
+            scale: 1,
+        };
+        let vertices = overlay_vertices(&overlay, 800, 600);
+        assert_eq!(vertices.len(), 2 * 6);
+        // The rectangle covers the upper left quarter of the window.
+        assert_eq!(vertices[0].position, [-1.0, 1.0]);
+        assert_eq!(vertices[2].position, [0.0, 0.0]);
+        assert_eq!(vertices[0].color, [1.0, 128.0 / 255.0, 0.0, 0.5]);
+        // A level line two pixels wide: one pixel either side.
+        let heights: Vec<f32> = vertices[6..].iter().map(|v| v.position[1]).collect();
+        let (low, high) = heights
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!((high - low - 4.0 / 600.0).abs() < 1.0e-5);
     }
 }

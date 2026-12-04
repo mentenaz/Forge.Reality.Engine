@@ -16,6 +16,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- A map in the graph viewer: the whole graph from above in the lower left corner, with what the camera
+  sees outlined and the selection marked. Click or drag it to look there; `M` hides it. `GraphMap` and
+  `GraphView::map` in the engine; `ScreenShape` and `Overlay::shapes` in the renderer.
 - The graph viewer's inspector scrolls (wheel or PageUp/PageDown over it) and wraps long lines; scripts
   and nested inputs are laid out line by line. `ScrollPanel` in the engine and `Overlay::panel_columns`
   in the renderer.
@@ -127,6 +130,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- `Overlay` has a new field, `shapes`.
 - `set_edges_visible` no longer outlines objects only a few pixels wide on screen, which made large
   scenes look pale seen whole.
 - `Camera` has a new public field, `projection`; code that lists every field must add it. The default

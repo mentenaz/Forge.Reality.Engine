@@ -19,10 +19,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, ensure};
 use forge_reality_engine::{
-    Camera, CameraFlight, ConnectionBatch, GraphView, Projection, SchemaScene, ScrollPanel,
-    SearchBox, WorkflowScene, glam::Vec3, parse_schema, parse_workflow, parse_workflow_layout,
+    Camera, CameraFlight, ConnectionBatch, GraphMap, GraphView, Projection, SchemaScene,
+    ScrollPanel, SearchBox, WorkflowScene, glam::Vec3, parse_schema, parse_workflow,
+    parse_workflow_layout,
 };
-use forge_reality_renderer_wgpu::{CHARACTER_SIZE, GpuMeshRenderer, Overlay, TextLabel};
+use forge_reality_renderer_wgpu::{
+    CHARACTER_SIZE, GpuMeshRenderer, Overlay, ScreenShape, TextLabel,
+};
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
@@ -51,6 +54,10 @@ const DENSE: usize = 3000;
 /// Panel lines per notch of the scroll wheel.
 const SCROLL_LINES: f32 = 3.0;
 const PAGE_LINES: f32 = 20.0;
+/// The map's size and inner margin in pixels at a display scale of 1.
+const MAP_SIZE: [f32; 2] = [240.0, 190.0];
+const MAP_PADDING: f32 = 8.0;
+const MAP_MARGIN: f32 = 12.0;
 /// Two clicks closer together than this fly to what was clicked.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const KEY_STEP: f32 = 0.2;
@@ -78,6 +85,7 @@ struct Session {
     /// The last search; it is on screen while `searching`.
     search: SearchBox,
     searching: bool,
+    show_map: bool,
 }
 
 impl Session {
@@ -117,6 +125,7 @@ impl Session {
             inspector: ScrollPanel::default(),
             search: SearchBox::new(),
             searching: false,
+            show_map: true,
         })
     }
 
@@ -257,13 +266,99 @@ impl Session {
         self.refresh(renderer, &moved.links)
     }
 
+    /// The map in the lower left corner, when it is on and there is room.
+    fn map(&self, width: f32, height: f32, scale: u32) -> Option<GraphMap> {
+        let factor = scale.max(1) as f32;
+        let wide = (MAP_SIZE[0] * factor).min(width * 0.35);
+        let tall = (MAP_SIZE[1] * factor).min(height * 0.35);
+        let margin = MAP_MARGIN * factor;
+        if !(self.show_map && wide >= 80.0 && tall >= 60.0) {
+            return None;
+        }
+        let area = [
+            margin,
+            height - margin - tall,
+            margin + wide,
+            height - margin,
+        ];
+        self.view.map(area, MAP_PADDING * factor)
+    }
+
+    /// The map's background, boxes, selection and view outline.
+    fn map_shapes(&self, camera: &Camera, width: f32, height: f32, scale: u32) -> Vec<ScreenShape> {
+        let Some(map) = self.map(width, height, scale) else {
+            return Vec::new();
+        };
+        let factor = scale.max(1) as f32;
+        let rect = |bounds, color, alpha| ScreenShape::Rect {
+            bounds,
+            color,
+            alpha,
+        };
+        let line = |from, to, color| ScreenShape::Line {
+            from,
+            to,
+            width: 1.5 * factor,
+            color,
+            alpha: 1.0,
+        };
+        let [left, top, right, bottom] = map.area();
+        let mut shapes = vec![rect(map.area(), 0x090e17, 0.94)];
+        for node in 0..self.view.node_count() {
+            let color = self
+                .view
+                .mesh(node)
+                .and_then(|mesh| mesh.faces().first())
+                .map(|face| face.color);
+            if let (Some(color), Some(bounds)) = (color, map.footprint(&self.view, node, 0.0)) {
+                shapes.push(rect(bounds, color, 1.0));
+            }
+        }
+        // The selection last, large enough to find.
+        let selected = match self.selection {
+            Some(Selection::Node(node)) => Some(node),
+            _ => None,
+        };
+        if let Some(bounds) =
+            selected.and_then(|node| map.footprint(&self.view, node, 6.0 * factor))
+        {
+            shapes.push(rect(bounds, MARKED_COLOR, 1.0));
+        }
+        let outline = map.view_outline(camera, width, height);
+        for (number, &from) in outline.iter().enumerate() {
+            shapes.push(line(from, outline[(number + 1) % outline.len()], 0xe8eefc));
+        }
+        // Always show what is being looked at, however small the outline.
+        let [x, y] = map.to_window([camera.target[0], camera.target[2]]);
+        if map.contains([x, y]) {
+            let arm = 4.0 * factor;
+            shapes.push(line([x - arm, y], [x + arm, y], MARKED_COLOR));
+            shapes.push(line([x, y - arm], [x, y + arm], MARKED_COLOR));
+        }
+        let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        for (number, &from) in corners.iter().enumerate() {
+            shapes.push(line(from, corners[(number + 1) % 4], 0x2f6f8f));
+        }
+        shapes
+    }
+
     /// The names that fit on screen, and the inspector panel's lines.
     fn text(&self, camera: &Camera, width: f32, height: f32, scale: u32) -> Text {
         let size = CHARACTER_SIZE * scale as f32;
+        let map = self.map(width, height, scale);
         let labels = self
             .view
             .labels(camera, width, height, [size, size + 2.0], MAX_LABELS)
             .into_iter()
+            // Names would run over the map.
+            .filter(|label| {
+                let wide = label.text.chars().count() as f32 * size;
+                map.is_none_or(|map| {
+                    let [left, top, right, bottom] = map.area();
+                    let [x, y] = label.position;
+                    x + wide <= left || x >= right || y + size <= top || y >= bottom
+                })
+            })
             .map(|label| TextLabel {
                 text: label.text,
                 position: label.position,
@@ -278,6 +373,7 @@ impl Session {
         };
         Text {
             labels,
+            shapes: self.map_shapes(camera, width, height, scale),
             panel,
             scale,
         }
@@ -384,6 +480,7 @@ impl Session {
 /// The text of one frame.
 struct Text {
     labels: Vec<TextLabel>,
+    shapes: Vec<ScreenShape>,
     panel: Vec<String>,
     scale: u32,
 }
@@ -392,6 +489,7 @@ impl Text {
     fn overlay(&self) -> Overlay<'_> {
         Overlay {
             labels: &self.labels,
+            shapes: &self.shapes,
             panel: &self.panel,
             scale: self.scale,
         }
@@ -567,6 +665,20 @@ fn measure_offscreen(path: &Path) -> anyhow::Result<()> {
         );
     }
 
+    for (name, camera) in [("whole graph", fitted), ("close up", close)] {
+        let mut samples = Vec::with_capacity(30);
+        let mut count = 0;
+        for _ in 0..30 {
+            let started = Instant::now();
+            count = session.map_shapes(&camera, width, height, 1).len();
+            samples.push(started.elapsed());
+        }
+        println!(
+            "  draw the map, {name}: median {:.3} ms ({count} shapes)",
+            ms(median(samples))
+        );
+    }
+
     let timed = |action: &mut dyn FnMut(usize) -> anyhow::Result<()>| {
         let mut samples = Vec::with_capacity(60);
         for sample in 0..60 {
@@ -701,6 +813,8 @@ struct Viewer {
     /// The node being dragged, if the press began on the selected one.
     carrying: Option<usize>,
     panning: bool,
+    /// Whether the press under way began on the map.
+    on_map: bool,
     modifiers: ModifiersState,
     last_click: Option<Instant>,
     measurement: Option<Measurement>,
@@ -760,6 +874,7 @@ impl Viewer {
             );
             println!("/ or Ctrl+F: search | N / Shift+N: next or previous match");
             println!("Over the inspector: scroll or PageUp/PageDown to read on");
+            println!("Map: click or drag to look there | M: hide or show it");
         }
         Ok(Self {
             window,
@@ -776,6 +891,7 @@ impl Viewer {
             dragged: false,
             carrying: None,
             panning: false,
+            on_map: false,
             modifiers: ModifiersState::default(),
             last_click: None,
             measurement: measure.then(|| Measurement::new(Phase::Still)),
@@ -827,6 +943,11 @@ impl Viewer {
             .scroll_panel(lines.round() as isize, width, height, scale);
     }
 
+    fn map(&self) -> Option<GraphMap> {
+        let (width, height) = self.size();
+        self.session.map(width, height, display_scale(&self.window))
+    }
+
     /// Takes the search result under the pointer, if there is one.
     fn click_result(&mut self) -> anyhow::Result<()> {
         let (width, height) = self.size();
@@ -866,7 +987,14 @@ impl Viewer {
             (position.x - previous[0]) as f32,
             (position.y - previous[1]) as f32,
         ];
-        if self.panning {
+        if self.on_map {
+            // Drag the view about; no easing, it follows the pointer.
+            if let Some(map) = self.map() {
+                let [x, z] = map.nearest_ground(self.pixel());
+                self.flight = None;
+                self.camera.target = [x, self.camera.target[1], z];
+            }
+        } else if self.panning {
             self.camera.pan_pixels(delta[0], delta[1], width, height);
         } else if let Some(origin) = self.pressed {
             self.dragged |= (position.x - origin[0]).hypot(position.y - origin[1]) > CLICK_SLOP;
@@ -906,6 +1034,14 @@ impl Viewer {
                 }
                 return Ok(());
             }
+            if let Some([x, z]) = self.map().and_then(|map| map.ground_at(self.pixel())) {
+                self.on_map = true;
+                let mut goal = self.camera;
+                goal.target = [x, goal.target[1], z];
+                self.fly_to(goal);
+                self.window.request_redraw();
+                return Ok(());
+            }
             self.session.searching = false;
             self.flight = None;
             self.pressed = Some(self.pointer);
@@ -922,6 +1058,8 @@ impl Viewer {
                 }
                 _ => None,
             };
+        } else if self.on_map {
+            self.on_map = false;
         } else if self.pressed.take().is_some() && !self.dragged {
             let picked = self.session.pick(&self.camera, self.pixel(), width, height);
             let again = picked.is_some()
@@ -953,6 +1091,9 @@ impl Viewer {
         match key {
             _ if find => self.session.open_search(),
             Key::Character(character) if character == "/" => self.session.open_search(),
+            Key::Character(character) if character.eq_ignore_ascii_case("m") => {
+                self.session.show_map = !self.session.show_map;
+            }
             Key::Character(character) if character.eq_ignore_ascii_case("n") => {
                 // Through the last search's results; Shift goes back.
                 let forward = !self.modifiers.shift_key();
@@ -1335,6 +1476,28 @@ mod tests {
         session.set_selection(None);
         session.set_selection(Some(Selection::Node(node)));
         assert_eq!(panel(&session), top);
+    }
+
+    #[test]
+    fn the_map_sits_in_the_corner_marks_the_selection_and_can_be_hidden() {
+        let mut session = session();
+        let camera = session.fitted(Camera::isometric(), 1280.0, 800.0);
+        let map = session.map(1280.0, 800.0, 1).expect("a map");
+        assert_eq!(map.area(), [12.0, 598.0, 252.0, 788.0]);
+        let plain = session.map_shapes(&camera, 1280.0, 800.0, 1).len();
+        session.set_selection(Some(Selection::Node(0)));
+        assert_eq!(
+            session.map_shapes(&camera, 1280.0, 800.0, 1).len(),
+            plain + 1
+        );
+        let text = session.text(&camera, 1280.0, 800.0, 1);
+        for label in &text.labels {
+            assert!(!map.contains(label.position), "{label:?}");
+        }
+        session.show_map = false;
+        assert!(session.map_shapes(&camera, 1280.0, 800.0, 1).is_empty());
+        session.show_map = true;
+        assert!(session.map(100.0, 100.0, 1).is_none(), "too small a window");
     }
 
     #[test]

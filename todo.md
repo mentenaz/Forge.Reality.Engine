@@ -116,7 +116,7 @@ Effort is in focused working days for one developer. Tick an item here when it i
 
 - [x] Search. (4 Dec 2026)
 - [x] Scrolling inspector. (4 Dec 2026) With it: no box edges on boxes only a few pixels wide.
-- [ ] Minimap.
+- [x] Minimap. (4 Dec 2026) Boxes only; it does not draw connections.
 - [ ] Right-click menu.
 - [ ] Smoother edges and text.
 

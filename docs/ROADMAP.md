@@ -171,9 +171,11 @@ inside 16.7 ms. Moving a node took 0.007 to 0.07 ms (median), and loading the 5,
 **With vsync:** in the closing run by the user (3,007-node workflow, GTX 680, 1280x800 window, with
 names, box edges and wide lines) every frame was on time both standing still and orbiting while moving
 a node: 0 of 240 over 17.5 ms, mean 16.67 ms, p99 17.0 ms. Some earlier runs had about 40% of frames
-late, including a 31-node file with nothing changing and the previous day's build; the cause was not
-established (the machine also lists a Microsoft Remote Display Adapter). Treat it as something about
-the session rather than the drawing load, and recheck if it returns.
+late, including a 31-node file with nothing changing and the previous day's build; it recurred while the
+minimap was added, equally with and without it. The uneven runs were all launched by the automated
+session, whose processes Windows lists under Remote Desktop (`RDP-Tcp#0`), which is the likely but
+unproven cause. Treat it as something about the session rather than the drawing load, and recheck if it
+returns for a person at the screen.
 
 Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 
