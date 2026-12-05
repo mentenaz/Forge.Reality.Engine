@@ -342,6 +342,11 @@ impl ConnectionLayer {
             self.set(device, batch)?;
             return Ok(false);
         };
+        // Past a point one upload is cheaper than many small ones.
+        if changed.len() > batch.len() / 4 {
+            self.set(device, batch)?;
+            return Ok(true);
+        }
         for &index in changed {
             let range = uploaded
                 .ranges

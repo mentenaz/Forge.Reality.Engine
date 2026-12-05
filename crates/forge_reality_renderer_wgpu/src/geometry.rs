@@ -39,7 +39,8 @@ pub(crate) struct Instance {
     /// Unit quaternion (x, y, z, w).
     pub(crate) rotation: [f32; 4],
     pub(crate) scale: [f32; 4],
-    /// What a mesh normal is multiplied by before it is rotated.
+    /// What a mesh normal is multiplied by before it is rotated; the fourth
+    /// number is 1 for a dimmed object, else 0.
     pub(crate) normal_scale: [f32; 4],
 }
 

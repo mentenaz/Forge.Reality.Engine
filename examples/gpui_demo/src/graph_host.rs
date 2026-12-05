@@ -10,7 +10,8 @@
 //!
 //! A `*.flow.json` file is a workflow (with the layout file beside it, if
 //! any), anything else a schema. Given a workflow or a folder, `[`, `]` and
-//! `O` switch between the workflows of that folder. `--measure` turns the view on every frame,
+//! `O` switch between the workflows of that folder. `FORGE_FLOW_DIRECTION=right`
+//! lays workflows out left to right. `--measure` turns the view on every frame,
 //! prints what each step costs and quits. `--no-map` and `--no-names` leave
 //! those out, for finding what a frame's time goes on.
 
@@ -28,7 +29,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, ensure};
-use flows::{FlowEntry, offer};
+use flows::{FlowEntry, layout_config, offer};
 use forge_reality_engine::{
     Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphView, MARKED_LINK_COLOR,
     Menu, MenuAction, Mesh, SchemaScene, SearchBox, Selection, Transform, WorkflowScene,
@@ -59,14 +60,20 @@ const LABEL_FONT: [f32; 2] = [7.0, 16.0];
 const MAX_LABELS: usize = 150;
 const CLICK_SLOP: f32 = 4.0;
 const FLIGHT_SECONDS: f32 = 0.6;
-/// How far an arrow key moves the selected node.
+/// How far PageUp and PageDown raise and lower the selected node.
 const KEY_STEP: f32 = 0.2;
+/// How far on screen, in logical pixels, Shift with an arrow moves it, and no
+/// further than this in the world.
+const MOVE_STEP: f32 = 20.0;
+const MOVE_LIMIT: f32 = 0.4;
+/// How far an arrow key turns the view, in radians.
+const ORBIT_STEP: f32 = 0.2;
 /// Lines and characters of a companion file the inspector shows; it scrolls
 /// and wraps, so this only guards against huge files.
 const PREVIEW_SIZE: [usize; 2] = [400, 200];
 const WARMUP_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 240;
-const HELP: &str = "/ search   F focus   H whole graph   T top   M map   Shift+Backspace undo moves   right click menu";
+const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   M map   right click menu";
 
 fn load(path: &Path) -> anyhow::Result<GraphState> {
     let read = |path: &Path| {
@@ -80,7 +87,11 @@ fn load(path: &Path) -> anyhow::Result<GraphState> {
                 .exists()
                 .then(|| anyhow::Ok(parse_workflow_layout(&read(&layout_path)?)?))
                 .transpose()?;
-            GraphView::from_workflow(WorkflowScene::new(parse_workflow(&text)?, layout.as_ref()))
+            GraphView::from_workflow(WorkflowScene::with_config(
+                parse_workflow(&text)?,
+                layout.as_ref(),
+                &layout_config(),
+            ))
         }
         None => GraphView::from_schema(SchemaScene::new(parse_schema(&text)?)),
     };
@@ -159,6 +170,8 @@ impl Upload {
 struct Changes {
     nodes: Vec<(usize, Transform)>,
     links: Vec<usize>,
+    /// Whether which nodes are dimmed may have changed.
+    dimming: bool,
 }
 
 /// How the selection is to be drawn.
@@ -189,6 +202,8 @@ struct Job {
     changes: Changes,
     /// The connections as they are now, when any changed.
     batch: Option<ConnectionBatch>,
+    /// Which nodes are dimmed now, when that may have changed.
+    dimmed: Option<Vec<bool>>,
 }
 
 /// The renderer and what it holds between frames. It moves to a background
@@ -234,6 +249,9 @@ impl Gpu {
         if let Some(batch) = &job.batch {
             self.renderer
                 .update_connections(batch, &job.changes.links)?;
+        }
+        if let Some(dimmed) = &job.dimmed {
+            self.renderer.set_dimmed_objects(dimmed)?;
         }
         self.renderer.set_selected_object(job.marks.node)?;
         self.renderer.set_selected_connection(job.marks.link)?;
@@ -338,6 +356,8 @@ struct Host {
     press: Option<Press>,
     search: SearchBox,
     searching: bool,
+    /// The query and chosen result the dimming shows, while searching.
+    matched: Option<(String, usize)>,
     menu: Option<(Menu, [f32; 2])>,
     show_map: bool,
     /// The map's boxes as an image, and the revision and size it was made
@@ -404,6 +424,7 @@ impl Host {
             press: None,
             search: SearchBox::new(),
             searching: false,
+            matched: None,
             menu: None,
             show_map: true,
             map_images: Frames::default(),
@@ -475,7 +496,16 @@ impl Host {
         let view = self.state.view();
         let color = |node| view.mesh(node)?.faces().first().map(|face| face.color);
         let mut blocks: Vec<([f32; 4], u32)> = (0..view.node_count())
-            .filter_map(|node| Some((map.footprint(view, node, 0.0)?, color(node)?)))
+            .filter_map(|node| {
+                let color = color(node)?;
+                let color = if self.state.is_dimmed(node) {
+                    // A third as bright in every channel.
+                    (color >> 2) & 0x003f_3f3f
+                } else {
+                    color
+                };
+                Some((map.footprint(view, node, 0.0)?, color))
+            })
             .collect();
         if let Some(bounds) = self
             .state
@@ -517,6 +547,7 @@ impl Host {
         if width < 1.0 || height < 1.0 {
             return;
         }
+        self.follow_search();
         let camera = *self
             .camera
             .get_or_insert_with(|| self.state.fitted(Camera::isometric(), width, height));
@@ -542,6 +573,7 @@ impl Host {
                 strength: self.state.link_strength(),
             },
             batch: (!changes.links.is_empty()).then(|| self.state.batch().clone()),
+            dimmed: changes.dimming.then(|| self.state.dimmed().to_vec()),
             changes,
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -696,6 +728,13 @@ impl Host {
 
     // ----- selection and moving -----
 
+    /// Takes note of recolored connections and of what is dimmed now.
+    fn restyled(&mut self, links: Vec<usize>) {
+        self.pending.links.extend(links);
+        self.pending.dimming = true;
+        self.revision += 1;
+    }
+
     fn select(
         &mut self,
         selection: Option<Selection>,
@@ -706,11 +745,108 @@ impl Host {
             return;
         }
         let links = self.state.select(selection);
-        self.pending.links.extend(links);
         self.details = inspector_lines(&self.path, &self.state);
         self.selections += 1;
-        self.revision += 1;
+        self.restyled(links);
         self.changed(window, cx);
+    }
+
+    fn set_scope(&mut self, scope: Option<usize>) {
+        if scope != self.state.scope() {
+            let links = self.state.set_scope(scope);
+            self.restyled(links);
+        }
+    }
+
+    /// Dims around the results of the open search, or stops doing so.
+    fn follow_search(&mut self) {
+        let wanted = self
+            .searching
+            .then(|| self.search.chosen())
+            .flatten()
+            .map(|hit| (self.search.query().to_owned(), hit.node));
+        if wanted == self.matched {
+            return;
+        }
+        let results: Vec<usize> = self.search.hits().iter().map(|hit| hit.node).collect();
+        let matches = wanted.as_ref().map(|(_, node)| (*node, results.as_slice()));
+        let links = self.state.set_matches(matches);
+        self.matched = wanted;
+        self.restyled(links);
+    }
+
+    /// Escape: leaves the container zoomed into, if any, and deselects.
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let left_container = self.state.scope().is_some();
+        self.set_scope(None);
+        self.select(None, window, cx);
+        if left_container && let Some(camera) = self.camera {
+            self.fly_to_whole(camera, window, cx);
+        }
+        self.changed(window, cx);
+    }
+
+    /// Back to how the graph opened, moved boxes excepted.
+    fn reset_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_scope(None);
+        self.select(None, window, cx);
+        self.fly_to_whole(Camera::isometric(), window, cx);
+    }
+
+    /// Turns to look from the direction `view` does, staying where we are.
+    fn look_from(&mut self, view: Camera, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(camera) = self.camera {
+            let goal = Camera {
+                yaw: view.yaw,
+                pitch: view.pitch,
+                roll: view.roll,
+                ..camera
+            };
+            self.fly_to(goal, window, cx);
+        }
+    }
+
+    fn orbit(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.flight = None;
+        if let Some(camera) = self.camera.as_mut() {
+            camera.orbit(by, 0.0);
+            self.changed(window, cx);
+        }
+    }
+
+    /// Brings the selection to the middle without coming closer.
+    fn centre_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let [width, height] = self.physical();
+        let covered = self.covered();
+        if let Some(goal) = self
+            .camera
+            .and_then(|camera| self.state.centred(camera, width, height, covered))
+        {
+            self.fly_to(goal, window, cx);
+        }
+    }
+
+    fn step_node(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(node) = self.state.neighbouring_node(forward) {
+            self.select(Some(Selection::Node(node)), window, cx);
+            self.centre_selection(window, cx);
+        }
+    }
+
+    /// Moves the selected node about `delta` logical pixels on screen.
+    fn nudge(&mut self, delta: [f32; 2], window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(camera), Some(node)) = (self.camera, self.state.selected_node()) else {
+            self.notice = "Select a box first, then Shift+arrows move it".to_owned();
+            return;
+        };
+        let [width, height] = self.physical();
+        let delta = self.pixel(delta);
+        if let Some(offset) = self
+            .state
+            .screen_offset(&camera, node, delta, width, height, MOVE_LIMIT)
+        {
+            self.move_selected(offset, window, cx);
+        }
     }
 
     fn move_selected(&mut self, offset: [f32; 3], window: &mut Window, cx: &mut Context<Self>) {
@@ -774,6 +910,7 @@ impl Host {
                 self.press = None;
                 self.search = SearchBox::new();
                 self.searching = false;
+                self.matched = None;
                 self.menu = None;
                 self.notice.clear();
             }
@@ -845,16 +982,14 @@ impl Host {
         match action {
             MenuAction::Focus(node) => {
                 self.select(Some(Selection::Node(node)), window, cx);
-                let [width, height] = self.physical();
-                let covered = self.covered();
-                if let Some(goal) = self
-                    .camera
-                    .and_then(|camera| self.state.centred(camera, width, height, covered))
-                {
-                    self.fly_to(goal, window, cx);
-                }
+                self.centre_selection(window, cx);
             }
-            MenuAction::ZoomInto(node) | MenuAction::GoTo(node) => {
+            MenuAction::ZoomInto(node) => {
+                self.set_scope(Some(node));
+                self.select(Some(Selection::Node(node)), window, cx);
+                self.focus_selection(window, cx);
+            }
+            MenuAction::GoTo(node) => {
                 self.select(Some(Selection::Node(node)), window, cx);
                 self.focus_selection(window, cx);
             }
@@ -927,27 +1062,30 @@ impl Host {
         match key {
             "f" if modifiers.control => self.open_search(),
             "/" => self.open_search(),
-            "f" | "g" => self.focus_selection(window, cx),
-            "h" => self.fly_to_whole(Camera::isometric(), window, cx),
-            "t" => self.fly_to_whole(Camera::top(), window, cx),
-            "m" => self.show_map = !self.show_map,
-            "n" => {
-                // Through the last search's results; Shift goes back.
-                let next = self.search.cycle(!modifiers.shift).map(|hit| hit.node);
-                if let Some(node) = next {
-                    self.select(Some(Selection::Node(node)), window, cx);
-                    self.focus_selection(window, cx);
+            "f" => self.look_from(Camera::front(), window, cx),
+            "t" => self.look_from(Camera::top(), window, cx),
+            "i" => self.look_from(Camera::isometric(), window, cx),
+            "a" => {
+                if let Some(camera) = self.camera {
+                    self.fly_to_whole(camera, window, cx);
                 }
             }
-            "escape" => self.select(None, window, cx),
+            "r" => self.reset_view(window, cx),
+            "enter" => self.centre_selection(window, cx),
+            "g" => self.focus_selection(window, cx),
+            "n" => self.step_node(!modifiers.shift, window, cx),
+            "m" => self.show_map = !self.show_map,
+            "escape" => self.clear(window, cx),
             "[" => self.step_flow(false, window, cx),
             "]" => self.step_flow(true, window, cx),
             "o" => self.open_picker(),
             "backspace" if modifiers.shift => self.restore_layout(window, cx),
-            "left" => self.move_selected([-KEY_STEP, 0.0, 0.0], window, cx),
-            "right" => self.move_selected([KEY_STEP, 0.0, 0.0], window, cx),
-            "up" => self.move_selected([0.0, 0.0, -KEY_STEP], window, cx),
-            "down" => self.move_selected([0.0, 0.0, KEY_STEP], window, cx),
+            "left" if modifiers.shift => self.nudge([-MOVE_STEP, 0.0], window, cx),
+            "right" if modifiers.shift => self.nudge([MOVE_STEP, 0.0], window, cx),
+            "up" if modifiers.shift => self.nudge([0.0, -MOVE_STEP], window, cx),
+            "down" if modifiers.shift => self.nudge([0.0, MOVE_STEP], window, cx),
+            "left" => self.orbit(-ORBIT_STEP, window, cx),
+            "right" => self.orbit(ORBIT_STEP, window, cx),
             "pageup" => self.move_selected([0.0, KEY_STEP, 0.0], window, cx),
             "pagedown" => self.move_selected([0.0, -KEY_STEP, 0.0], window, cx),
             _ => return,
@@ -1129,7 +1267,7 @@ impl Host {
 
     /// Names for the boxes on screen, in logical pixels, clear of the map and
     /// the panel.
-    fn labels(&self, shown: &Request) -> Vec<(String, [f32; 2])> {
+    fn labels(&self, shown: &Request) -> Vec<(String, [f32; 2], bool)> {
         let font = LABEL_FONT.map(|value| value * shown.scale);
         let [width, height] = shown.size.map(|value| value as f32);
         let map = self.map().map(|map| map.area());
@@ -1141,9 +1279,9 @@ impl Host {
             .into_iter()
             .map(|label| {
                 let position = label.position.map(|value| value / shown.scale);
-                (label.text, position)
+                (label.text, position, self.state.is_dimmed(label.node))
             })
-            .filter(|(text, [x, y])| {
+            .filter(|(text, [x, y], _)| {
                 let right = x + text.chars().count() as f32 * LABEL_FONT[0];
                 let under_map = map.is_some_and(|[left, top, edge, bottom]| {
                     right > left && *x < edge && y + LABEL_FONT[1] > top && *y < bottom
@@ -1214,7 +1352,7 @@ impl Render for Host {
                 root = root.children(
                     self.labels(&shown)
                         .into_iter()
-                        .map(|(text, position)| label_element(text, position)),
+                        .map(|(text, position, dimmed)| label_element(text, position, dimmed)),
                 );
             }
             if let Some(node) = self.state.selected_node() {
@@ -1437,6 +1575,15 @@ mod tests {
         .expect("write");
         assert!(open(&dir.join("s.json")).expect("schema").flows.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn only_right_asks_for_a_sideways_flow() {
+        use forge_reality_engine::FlowDirection::{Down, Right};
+        assert_eq!(flows::direction(Some("RIGHT")), Right);
+        for other in [None, Some("down"), Some("left"), Some("")] {
+            assert_eq!(flows::direction(other), Down);
+        }
     }
 
     #[test]

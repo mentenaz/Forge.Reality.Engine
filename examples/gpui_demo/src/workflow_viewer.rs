@@ -8,7 +8,7 @@ mod flows;
 #[path = "preview.rs"]
 mod preview;
 
-use flows::{FlowEntry, offer};
+use flows::{FlowEntry, layout_config, offer};
 use preview::load_preview;
 use std::collections::HashMap;
 use std::f32::consts::PI;
@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use forge_reality_engine::{
-    Camera, ContainerKind, FlowDirection, LaneKind, MenuEntry, Minimap, NodeAction, NodeKind,
-    ObjectId, Outcome, ProjectedMesh, SearchMatch, ViewerEvent, WorkflowEdge, WorkflowLayoutConfig,
-    WorkflowScene, box_screen_bounds, node_menu, parse_workflow, parse_workflow_layout,
+    Camera, ContainerKind, LaneKind, MenuEntry, Minimap, NodeAction, NodeKind, ObjectId, Outcome,
+    ProjectedMesh, SearchMatch, ViewerEvent, WorkflowEdge, WorkflowScene, box_screen_bounds,
+    node_menu, parse_workflow, parse_workflow_layout,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, IntoElement,
@@ -2408,21 +2408,6 @@ fn load_scene(path: &Path) -> Result<WorkflowScene, String> {
         layout.as_ref(),
         &layout_config(),
     ))
-}
-
-/// Layout rules for the viewer. `FORGE_FLOW_DIRECTION=right` lays flows out
-/// left to right instead of top to bottom.
-fn layout_config() -> WorkflowLayoutConfig {
-    let right = std::env::var("FORGE_FLOW_DIRECTION")
-        .is_ok_and(|value| value.eq_ignore_ascii_case("right"));
-    WorkflowLayoutConfig {
-        direction: if right {
-            FlowDirection::Right
-        } else {
-            FlowDirection::Down
-        },
-        ..WorkflowLayoutConfig::default()
-    }
 }
 
 fn main() {

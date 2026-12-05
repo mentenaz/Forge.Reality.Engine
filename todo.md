@@ -143,9 +143,12 @@ Effort is in focused working days for one developer. Tick an item here when it i
   Processing, 2,364 in the 3,000-node test flow). (5 Dec 2026)
 - [ ] A layout file that places only some nodes: the others are still placed automatically and may land
   on the placed ones.
-- [ ] Left-to-right layout (`FORGE_FLOW_DIRECTION=right`).
-- [ ] Dimming around a container zoomed into, and unrelated tables around a selected one.
-- [ ] Keys agreed: F and the arrows differ from the originals.
+- [x] Left-to-right layout (`FORGE_FLOW_DIRECTION=right`). (5 Dec 2026)
+- [x] Dimming around a container zoomed into, around a selection and around search results.
+  (5 Dec 2026)
+- [x] Keys as in the originals; `G`, PageUp and PageDown are extra. (5 Dec 2026)
+- [ ] A hands-on comparison with the original viewers before retiring them.
+- [ ] Relations between the same two tables draw on top of each other.
 
 ### M3: A richer engine (18 to 30 days)
 

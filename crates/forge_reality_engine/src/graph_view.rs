@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// How close, in world units, connection curves are followed.
-const TOLERANCE: f32 = 0.01;
+pub(crate) const TOLERANCE: f32 = 0.01;
 /// How far above a box's top its connections join it.
 const TOP_CLEARANCE: f32 = 0.005;
 
@@ -266,6 +266,26 @@ impl GraphView {
             Source::Schema(scene) => scene.pick(camera, x, y, width, height),
             Source::Workflow(scene) => scene.pick(camera, x, y, width, height),
         }
+    }
+
+    /// Whether `node` is `ancestor` or nested anywhere inside it.
+    pub fn is_within(&self, node: usize, ancestor: usize) -> bool {
+        match &self.source {
+            Source::Schema(_) => node == ancestor,
+            Source::Workflow(scene) => scene.is_within(node, ancestor),
+        }
+    }
+
+    /// The container a node sits in.
+    pub fn parent(&self, node: usize) -> Option<usize> {
+        self.workflow()?.nodes.get(node)?.parent
+    }
+
+    /// Whether `node` is a branch of a condition, which is not a step.
+    pub fn is_lane(&self, node: usize) -> bool {
+        self.workflow()
+            .and_then(|workflow| workflow.nodes.get(node))
+            .is_some_and(|node| matches!(node.kind, NodeKind::Lane(_)))
     }
 
     /// The workflow shown, if it is one.

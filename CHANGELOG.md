@@ -16,6 +16,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Added
 
+- `forge-reality-graph-gpui` now dims what is unrelated to the selection, outside a container zoomed
+  into, or not found by an open search; and lays workflows out left to right with
+  `FORGE_FLOW_DIRECTION=right`. In the engine, `GraphState::set_scope`, `set_matches`, `dimmed`,
+  `neighbouring_node` and `screen_offset`, and `GraphView::parent`, `is_within` and `is_lane`; in the
+  renderer, `GpuMeshRenderer::set_dimmed_objects`.
 - `forge-reality-graph-gpui` switches between the workflows of a folder: `[` and `]` step through them
   and `O` lists them; it can also be started on a folder. The listing is shared with the workflow viewer.
 - In `forge-reality-graph-gpui`: the tables and columns each column links to, cardinality labels on the
@@ -152,6 +157,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- The keys of `forge-reality-graph-gpui` follow the original viewers: `F`, `T`, `I` views, `A` fit all,
+  `R` reset, Enter focus, `N` / Shift+`N` next or previous node (no longer search matches), left and
+  right arrows orbit, Shift+arrows move the selected box. `G` still flies close; `H` is gone.
 - Arrowheads are solid triangles that face the camera and stay a readable size, instead of four thin
   strokes. In a `ConnectionBatch` a head is now one segment, from its back to its tip, marked by the new
   field `LineVertex::head`.

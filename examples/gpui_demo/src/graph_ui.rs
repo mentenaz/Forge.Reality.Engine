@@ -117,7 +117,7 @@ pub(crate) fn map_overlay(view: MapView) -> impl IntoElement {
 }
 
 /// A name over its box, with a shadow so it reads on any face.
-pub(crate) fn label_element(text: String, [x, y]: [f32; 2]) -> impl IntoElement {
+pub(crate) fn label_element(text: String, [x, y]: [f32; 2], dimmed: bool) -> impl IntoElement {
     let copy = |offset: f32, color: u32| {
         div()
             .absolute()
@@ -127,9 +127,12 @@ pub(crate) fn label_element(text: String, [x, y]: [f32; 2]) -> impl IntoElement 
             .text_color(rgba(color))
             .child(text.clone())
     };
-    div()
-        .child(copy(1.0, 0x000000e0))
-        .child(copy(0.0, 0xf2f6ffff))
+    let [shadow, face] = if dimmed {
+        [0x00000070, 0xf2f6ff55]
+    } else {
+        [0x000000e0, 0xf2f6ffff]
+    };
+    div().child(copy(1.0, shadow)).child(copy(0.0, face))
 }
 
 /// A relation's cardinality, centred on a point of its line.

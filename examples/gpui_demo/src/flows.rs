@@ -1,7 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The workflow files a path offers, shared by the GPUI programs.
+//! The workflow files a path offers and how they are laid out, shared by the
+//! GPUI programs.
 
 use std::path::{Path, PathBuf};
+
+use forge_reality_engine::{FlowDirection, WorkflowLayoutConfig};
+
+/// The direction a `FORGE_FLOW_DIRECTION` value asks for: `right` runs flows
+/// left to right, anything else from the top down.
+pub(crate) fn direction(value: Option<&str>) -> FlowDirection {
+    if value.is_some_and(|value| value.eq_ignore_ascii_case("right")) {
+        FlowDirection::Right
+    } else {
+        FlowDirection::Down
+    }
+}
+
+/// Layout rules, with the direction taken from `FORGE_FLOW_DIRECTION`.
+pub(crate) fn layout_config() -> WorkflowLayoutConfig {
+    WorkflowLayoutConfig {
+        direction: direction(std::env::var("FORGE_FLOW_DIRECTION").ok().as_deref()),
+        ..WorkflowLayoutConfig::default()
+    }
+}
 
 /// A workflow file the viewer can open.
 pub(crate) struct FlowEntry {

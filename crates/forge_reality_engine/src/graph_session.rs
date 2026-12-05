@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A [`GraphView`] being looked at: what is selected, how its connections are
-//! colored, moves, and where the camera should go. A host draws it and is
-//! told what changed.
+//! A [`GraphView`] being looked at: what is selected, what is dimmed around
+//! it, how its connections are colored, moves, and where the camera should
+//! go. A host draws it and is told what changed.
 
 use glam::Vec3;
 
+use crate::graph_view::TOLERANCE;
 use crate::{Camera, ConnectionBatch, GraphView, Moved, Projection};
 
 /// The color of connections that belong to the selected node.
 pub const MARKED_LINK_COLOR: u32 = 0xffc71f;
-/// How strongly other connections show while something is selected, and all of
-/// them in a graph with more than `DENSE_LINKS`.
-const UNRELATED_STRENGTH: f32 = 0.25;
+/// How much of its color a connection keeps when it leads to something dimmed.
+const DIMMED_LINK: f32 = 0.3;
+/// The background dimmed things fade into.
+const BACKGROUND: u32 = 0x07111f;
+/// How strongly connections show in a graph with more than `DENSE_LINKS`.
 const DENSE_STRENGTH: f32 = 0.5;
 const DENSE_LINKS: usize = 3000;
 
@@ -26,6 +29,22 @@ pub struct GraphState {
     view: GraphView,
     batch: ConnectionBatch,
     selection: Option<Selection>,
+    /// The container zoomed into.
+    scope: Option<usize>,
+    /// The chosen search result and, for each node, whether it or something
+    /// inside it was found.
+    matches: Option<(usize, Vec<bool>)>,
+    /// For each node, whether it is drawn dimmed.
+    dimmed: Vec<bool>,
+}
+
+/// `color` faded toward the background, keeping `share` of it.
+fn faded(color: u32, share: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |mixed, shift| {
+        let from = ((BACKGROUND >> shift) & 0xff) as f32;
+        let to = ((color >> shift) & 0xff) as f32;
+        mixed | ((from + (to - from) * share).round() as u32) << shift
+    })
 }
 
 impl GraphState {
@@ -36,10 +55,14 @@ impl GraphState {
             return None;
         }
         let batch = view.batch(|link| view.link_color(link))?;
+        let dimmed = vec![false; view.node_count()];
         Some(Self {
             view,
             batch,
             selection: None,
+            scope: None,
+            matches: None,
+            dimmed,
         })
     }
 
@@ -71,44 +94,171 @@ impl GraphState {
         }
     }
 
-    fn color(view: &GraphView, selection: Option<Selection>, link: usize) -> u32 {
-        match selection {
-            Some(Selection::Node(node))
-                if view
-                    .link(link)
-                    .is_some_and(|(from, to)| from == node || to == node) =>
-            {
-                MARKED_LINK_COLOR
+    /// The container zoomed into.
+    pub fn scope(&self) -> Option<usize> {
+        self.scope
+    }
+
+    /// For each node, whether it should be drawn dimmed.
+    pub fn dimmed(&self) -> &[bool] {
+        &self.dimmed
+    }
+
+    pub fn is_dimmed(&self, node: usize) -> bool {
+        self.dimmed.get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether a node stands back: it is outside the container zoomed into,
+    /// or, in this order of precedence, a search did not find it or it has
+    /// nothing to do with the selection.
+    fn stands_back(&self, node: usize) -> bool {
+        let view = &self.view;
+        let nested = |a, b| view.is_within(a, b) || view.is_within(b, a);
+        if self.scope.is_some_and(|scope| !nested(node, scope)) {
+            return true;
+        }
+        if let Some((current, found)) = &self.matches {
+            return node != *current && !found.get(node).copied().unwrap_or(false);
+        }
+        match self.selection {
+            None => false,
+            Some(Selection::Link(link)) => view
+                .link(link)
+                .is_some_and(|(from, to)| node != from && node != to),
+            Some(Selection::Node(selected)) => {
+                // The selection, what holds it, what it holds and what its
+                // connections lead to stay.
+                !nested(node, selected)
+                    && !view.links_of(selected).iter().any(|&link| {
+                        view.link(link)
+                            .is_some_and(|(from, to)| from == node || to == node)
+                    })
             }
-            _ => view.link_color(link),
+        }
+    }
+
+    fn color(&self, link: usize) -> u32 {
+        let plain = self.view.link_color(link);
+        let Some((from, to)) = self.view.link(link) else {
+            return plain;
+        };
+        match self.selection {
+            Some(Selection::Node(node)) if from == node || to == node => MARKED_LINK_COLOR,
+            _ if self.is_dimmed(from) || self.is_dimmed(to) => faded(plain, DIMMED_LINK),
+            _ => plain,
         }
     }
 
     fn refresh(&mut self, links: &[usize]) {
-        let (view, selection) = (&self.view, self.selection);
-        view.refresh(&mut self.batch, links, |link| {
-            Self::color(view, selection, link)
-        });
+        let colors: Vec<(usize, u32)> =
+            links.iter().map(|&link| (link, self.color(link))).collect();
+        for (link, color) in colors {
+            if let Some(connection) = self.view.connection(link, color) {
+                self.batch.replace(link, &connection, TOLERANCE);
+            }
+        }
+    }
+
+    /// Works out what is dimmed now and returns the connections whose color
+    /// that changed, already recolored.
+    fn restyle(&mut self) -> Vec<usize> {
+        self.dimmed = (0..self.view.node_count())
+            .map(|node| self.stands_back(node))
+            .collect();
+        let changed: Vec<usize> = (0..self.view.link_count())
+            .filter(|&link| {
+                self.batch
+                    .vertices_of(link)
+                    .first()
+                    .is_some_and(|vertex| vertex.color != self.color(link))
+            })
+            .collect();
+        self.refresh(&changed);
+        changed
     }
 
     /// Changes the selection and returns the connections recolored by it. A
     /// node or connection that does not exist selects nothing.
     pub fn select(&mut self, selection: Option<Selection>) -> Vec<usize> {
-        let selection = selection.filter(|&choice| match choice {
+        self.selection = selection.filter(|&choice| match choice {
             Selection::Node(node) => node < self.view.node_count(),
             Selection::Link(link) => link < self.view.link_count(),
         });
-        let mut links = Vec::new();
-        for choice in [self.selection, selection] {
-            if let Some(Selection::Node(node)) = choice {
-                links.extend_from_slice(self.view.links_of(node));
+        self.restyle()
+    }
+
+    /// Zooms into a container, dimming all that is outside it, or leaves it.
+    /// Returns the connections recolored.
+    pub fn set_scope(&mut self, scope: Option<usize>) -> Vec<usize> {
+        self.scope = scope.filter(|&node| node < self.view.node_count());
+        self.restyle()
+    }
+
+    /// While a search is open, `Some` with the chosen result and every result:
+    /// all else is dimmed, though not the containers around a result. Returns
+    /// the connections recolored.
+    pub fn set_matches(&mut self, matches: Option<(usize, &[usize])>) -> Vec<usize> {
+        self.matches = matches.map(|(current, results)| {
+            let mut found = vec![false; self.view.node_count()];
+            // Up from each result, stopping where an earlier one has been:
+            // there can be thousands of results.
+            for &result in results {
+                let mut node = Some(result);
+                while let Some(index) = node {
+                    match found.get_mut(index) {
+                        Some(flag) if !*flag => *flag = true,
+                        _ => break,
+                    }
+                    node = self.view.parent(index);
+                }
             }
-        }
-        links.sort_unstable();
-        links.dedup();
-        self.selection = selection;
-        self.refresh(&links);
-        links
+            (current, found)
+        });
+        self.restyle()
+    }
+
+    /// The node after the selected one, or before it, in order and going
+    /// round, passing over the branches of conditions. The first when nothing
+    /// is selected.
+    pub fn neighbouring_node(&self, forward: bool) -> Option<usize> {
+        let count = self.view.node_count();
+        let steps: Vec<usize> = (0..count)
+            .filter(|&node| !self.view.is_lane(node))
+            .collect();
+        let here = self
+            .selected_node()
+            .and_then(|node| steps.iter().position(|&step| step == node));
+        let next = match here {
+            Some(at) => (at + if forward { 1 } else { steps.len() - 1 }) % steps.len(),
+            None if forward => 0,
+            None => steps.len().checked_sub(1)?,
+        };
+        steps.get(next).copied()
+    }
+
+    /// The move along the ground that shifts `node` by `delta` pixels on
+    /// screen, no further than `limit` world units. Views level with the
+    /// ground, where the screen cannot be mapped onto it, move along the axes.
+    pub fn screen_offset(
+        &self,
+        camera: &Camera,
+        node: usize,
+        delta: [f32; 2],
+        width: f32,
+        height: f32,
+        limit: f32,
+    ) -> Option<[f32; 3]> {
+        let centre = self.view.transform(node)?.translation;
+        let from = camera.project_point(centre, width, height);
+        let ground = |at| camera.unproject_to_plane(at, width, height, centre[1]);
+        let along_ground = ground(from)
+            .zip(ground([from[0] + delta[0], from[1] + delta[1]]))
+            .map(|(a, b)| [b[0] - a[0], 0.0, b[2] - a[2]])
+            .filter(|offset| offset[0].hypot(offset[2]) <= limit);
+        Some(along_ground.unwrap_or_else(|| {
+            let step = limit / 4.0 / delta[0].hypot(delta[1]).max(1.0);
+            [delta[0] * step, 0.0, delta[1] * step]
+        }))
     }
 
     /// Moves a node with all it contains, keeping the connections attached.
@@ -129,9 +279,7 @@ impl GraphState {
     /// How strongly connections should be drawn, those in
     /// [`MARKED_LINK_COLOR`] excepted.
     pub fn link_strength(&self) -> f32 {
-        if self.selection.is_some() {
-            UNRELATED_STRENGTH
-        } else if self.view.link_count() > DENSE_LINKS {
+        if self.view.link_count() > DENSE_LINKS {
             DENSE_STRENGTH
         } else {
             1.0
@@ -243,22 +391,152 @@ mod tests {
             .any(|vertex| vertex.color == MARKED_LINK_COLOR)
     }
 
+    fn named(state: &GraphState, name: &str) -> usize {
+        (0..state.view().node_count())
+            .find(|&node| state.view().label(node) == Some(name))
+            .unwrap_or_else(|| panic!("no node {name}"))
+    }
+
     #[test]
-    fn selecting_recolors_that_node_s_connections_and_restores_the_last() {
+    fn selecting_marks_that_node_s_connections_and_dims_the_unrelated() {
         let mut state = state();
         let plain = state.batch().clone();
-        let (from, _) = state.view().link(0).expect("a connection");
-        let changed = state.select(Some(Selection::Node(from)));
-        assert_eq!(changed, state.view().links_of(from));
+        let validate = named(&state, "Validate Order");
+        let changed = state.select(Some(Selection::Node(validate)));
         for link in 0..state.view().link_count() {
-            assert_eq!(marked(&state, link), changed.contains(&link), "{link}");
+            let own = state.view().links_of(validate).contains(&link);
+            assert_eq!(marked(&state, link), own, "{link}");
+            if own {
+                assert!(changed.contains(&link));
+            }
         }
-        assert!(state.link_strength() < 1.0);
-        assert_eq!(state.select(None), changed);
+        assert!(!state.is_dimmed(validate));
+        assert!(
+            !state.is_dimmed(named(&state, "Fetch Order")),
+            "a neighbour"
+        );
+        assert!(
+            state.is_dimmed(named(&state, "Log Completion")),
+            "unrelated"
+        );
+        // A connection between two dimmed nodes fades with them.
+        let faded_link = (0..state.view().link_count())
+            .find(|&link| {
+                let (from, to) = state.view().link(link).expect("link");
+                state.is_dimmed(from) && state.is_dimmed(to)
+            })
+            .expect("one somewhere");
+        assert_ne!(
+            state.batch().vertices_of(faded_link)[0].color,
+            state.view().link_color(faded_link)
+        );
+        state.select(None);
         assert_eq!(*state.batch(), plain);
-        assert_eq!(state.link_strength(), 1.0);
+        assert!(state.dimmed().iter().all(|&dim| !dim));
         state.select(Some(Selection::Node(10_000)));
         assert_eq!(state.selection(), None);
+    }
+
+    #[test]
+    fn a_selected_step_keeps_its_containers_and_a_container_its_contents() {
+        let mut state = state();
+        let normalize = named(&state, "Normalize");
+        let foreach = named(&state, "Foreach Line Item");
+        state.select(Some(Selection::Node(normalize)));
+        assert!(!state.is_dimmed(foreach));
+        state.select(Some(Selection::Node(foreach)));
+        assert!(!state.is_dimmed(normalize));
+    }
+
+    #[test]
+    fn zooming_into_a_container_dims_what_is_outside_even_when_selected_inside() {
+        let mut state = state();
+        let plain = state.batch().clone();
+        let foreach = named(&state, "Foreach Line Item");
+        let outside = named(&state, "Validate Order");
+        state.set_scope(Some(foreach));
+        assert_eq!(state.scope(), Some(foreach));
+        for node in 0..state.view().node_count() {
+            let inside =
+                state.view().is_within(node, foreach) || state.view().is_within(foreach, node);
+            assert_eq!(state.is_dimmed(node), !inside, "{node}");
+        }
+        state.select(Some(Selection::Node(named(&state, "Normalize"))));
+        assert!(state.is_dimmed(outside));
+        state.select(None);
+        state.set_scope(None);
+        assert_eq!(*state.batch(), plain);
+    }
+
+    #[test]
+    fn a_search_dims_all_but_its_results_and_what_holds_them() {
+        let mut state = state();
+        let normalize = named(&state, "Normalize");
+        let results = [normalize];
+        state.set_matches(Some((normalize, &results)));
+        assert!(!state.is_dimmed(normalize));
+        assert!(!state.is_dimmed(named(&state, "Foreach Line Item")));
+        assert!(state.is_dimmed(named(&state, "Validate Order")));
+        state.set_matches(None);
+        assert!(state.dimmed().iter().all(|&dim| !dim));
+    }
+
+    #[test]
+    fn selecting_a_connection_keeps_only_its_ends() {
+        let mut state = state();
+        state.select(Some(Selection::Link(0)));
+        let (from, to) = state.view().link(0).expect("link");
+        for node in 0..state.view().node_count() {
+            assert_eq!(state.is_dimmed(node), node != from && node != to);
+        }
+    }
+
+    #[test]
+    fn stepping_through_nodes_passes_over_branches_and_goes_round() {
+        let mut state = state();
+        let mut seen = Vec::new();
+        while let Some(node) = state.neighbouring_node(true) {
+            if seen.contains(&node) {
+                break;
+            }
+            seen.push(node);
+            state.select(Some(Selection::Node(node)));
+        }
+        let steps = (0..state.view().node_count())
+            .filter(|&node| !state.view().is_lane(node))
+            .count();
+        assert_eq!(seen.len(), steps);
+        assert!(
+            steps < state.view().node_count(),
+            "the example has branches"
+        );
+        state.select(Some(Selection::Node(seen[0])));
+        assert_eq!(state.neighbouring_node(false), seen.last().copied());
+        state.select(None);
+        assert_eq!(state.neighbouring_node(false), seen.last().copied());
+    }
+
+    #[test]
+    fn nudging_moves_a_node_about_that_far_on_screen() {
+        let state = state();
+        let (width, height) = (1280.0, 800.0);
+        let camera = state.fitted(Camera::top(), width, height);
+        let offset = state
+            .screen_offset(&camera, 0, [20.0, 0.0], width, height, 10.0)
+            .expect("node");
+        let at = state.view().transform(0).expect("node").translation;
+        let before = camera.project_point(at, width, height);
+        let after =
+            camera.project_point([at[0] + offset[0], at[1], at[2] + offset[2]], width, height);
+        assert!(
+            (after[0] - before[0] - 20.0).abs() < 0.5,
+            "{before:?} {after:?}"
+        );
+        // Level with the ground it moves along the axes instead.
+        let level = state
+            .screen_offset(&Camera::front(), 0, [20.0, 0.0], width, height, 0.4)
+            .expect("node");
+        assert!(level[0] > 0.0 && level[2] == 0.0, "{level:?}");
     }
 
     #[test]

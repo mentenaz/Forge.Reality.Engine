@@ -320,9 +320,22 @@ impl GpuMeshRenderer {
         transform: &Transform,
     ) -> anyhow::Result<()> {
         self.scene
-            .as_ref()
+            .as_mut()
             .context("No scene has been uploaded")?
             .set_transform(&self.queue, object, transform)
+    }
+
+    /// Draws the objects marked `true` faded into the background and without
+    /// edges, and all others as usual. Objects past the end of `dimmed` are
+    /// not dimmed. A new scene starts with none dimmed.
+    pub fn set_dimmed_objects(&mut self, dimmed: &[bool]) -> anyhow::Result<()> {
+        self.scene
+            .as_mut()
+            .context("No scene has been uploaded")?
+            .set_dimmed(&self.queue, |object| {
+                dimmed.get(object).copied().unwrap_or(false)
+            });
+        Ok(())
     }
 
     /// Distinct meshes in the uploaded scene.

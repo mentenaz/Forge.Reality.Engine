@@ -11,6 +11,8 @@ pub(crate) struct SceneBuffers {
     vertices: Option<wgpu::Buffer>,
     edges: Option<wgpu::Buffer>,
     instances: Option<wgpu::Buffer>,
+    /// The records in the instance buffer, kept to change parts of them.
+    records: Vec<Instance>,
     layout: Layout,
 }
 
@@ -49,6 +51,7 @@ impl SceneBuffers {
                 bytemuck::cast_slice(&prepared.instances),
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             )?,
+            records: prepared.instances,
             layout: prepared.layout,
         })
     }
@@ -68,12 +71,17 @@ impl SceneBuffers {
 
     /// Rewrites one object's record. Takes effect with the next submission.
     pub(crate) fn set_transform(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         object: usize,
         transform: &Transform,
     ) -> anyhow::Result<()> {
-        let (slot, instance) = self.layout.place(object, transform)?;
+        let (slot, mut instance) = self.layout.place(object, transform)?;
+        // Moving an object does not undim it.
+        if let Some(record) = self.records.get_mut(slot as usize) {
+            instance.normal_scale[3] = record.normal_scale[3];
+            *record = instance;
+        }
         let buffer = self
             .instances
             .as_ref()
@@ -81,6 +89,25 @@ impl SceneBuffers {
         let offset = u64::from(slot) * std::mem::size_of::<Instance>() as u64;
         queue.write_buffer(buffer, offset, bytemuck::bytes_of(&instance));
         Ok(())
+    }
+
+    /// Dims exactly the objects `dimmed` names, uploading only if that
+    /// changes anything.
+    pub(crate) fn set_dimmed(&mut self, queue: &wgpu::Queue, dimmed: impl Fn(usize) -> bool) {
+        let mut changed = false;
+        for object in 0..self.layout.object_count() {
+            let Some((_, slot)) = self.layout.object(object) else {
+                continue;
+            };
+            if let Some(record) = self.records.get_mut(slot as usize) {
+                let value = if dimmed(object) { 1.0 } else { 0.0 };
+                changed |= record.normal_scale[3] != value;
+                record.normal_scale[3] = value;
+            }
+        }
+        if changed && let Some(buffer) = &self.instances {
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.records));
+        }
     }
 
     /// Draws every face. The pipeline and camera must already be bound.
