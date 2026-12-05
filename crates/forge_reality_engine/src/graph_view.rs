@@ -13,8 +13,10 @@ use crate::{
 
 /// How close, in world units, connection curves are followed.
 pub(crate) const TOLERANCE: f32 = 0.01;
-/// How far above a box's top its connections join it.
-const TOP_CLEARANCE: f32 = 0.005;
+/// How far above a box's top its connections join it, as a share of the box's
+/// half height. A share, because a large graph is scaled down until any fixed
+/// distance would leave the connections hanging in the air.
+const TOP_CLEARANCE: f32 = 0.02;
 /// How far apart, in arrowhead widths, connections joining the same two boxes
 /// run, where the boxes are wide enough.
 const STRAND_GAP: f32 = 1.25;
@@ -276,8 +278,9 @@ impl GraphView {
             .unwrap_or((Vec3::from(from), Vec3::from(to)));
         let top = |anchor: Vec3, node: usize| {
             let transform = self.transform(node)?;
-            let height = transform.translation[1] + transform.scale[1].abs();
-            Some(Vec3::new(anchor.x, height + TOP_CLEARANCE, anchor.z))
+            let half_height = transform.scale[1].abs();
+            let height = transform.translation[1] + half_height * (1.0 + TOP_CLEARANCE);
+            Some(Vec3::new(anchor.x, height, anchor.z))
         };
         Some((top(from, first)?, top(to, second)?))
     }
@@ -619,6 +622,39 @@ mod tests {
     }
 
     #[test]
+    fn connections_stay_on_the_boxes_of_a_large_schema() {
+        let table = |index: usize| {
+            format!(r#"{{"name":"t{index}","columns":[{{"name":"id","type":"uuid"}}]}}"#)
+        };
+        let tables: Vec<String> = (0..1500).map(table).collect();
+        let relations: Vec<String> = (1..1500)
+            .map(|index| {
+                format!(
+                    r#"{{"from_table":"t{}","from_column":"id","to_table":"t{index}","to_column":"id"}}"#,
+                    index / 3
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{"tables":[{}],"relations":[{}]}}"#,
+            tables.join(","),
+            relations.join(",")
+        );
+        let view = GraphView::from_schema(SchemaScene::new(
+            crate::parse_schema(&json).expect("valid schema"),
+        ));
+        let (from, _) = view.link_ends(0).expect("ends");
+        let t = view.transform(view.link(0).expect("link").0).expect("node");
+        // The boxes are tiny here; the gap above them is tinier still.
+        let above = from.y - (t.translation[1] + t.scale[1]);
+        assert!(
+            above > 0.0 && above < t.scale[0] * 0.05,
+            "{above} {:?}",
+            t.scale
+        );
+    }
+
+    #[test]
     fn connections_join_boxes_on_their_top_edges() {
         for view in [schema(), workflow()] {
             for link in 0..view.link_count() {
@@ -627,7 +663,10 @@ mod tests {
                 for (point, node) in [(start, from), (end, to)] {
                     let t = view.transform(node).expect("node");
                     let above = point.y - (t.translation[1] + t.scale[1]);
-                    assert!((above - TOP_CLEARANCE).abs() < 1.0e-5, "{above}");
+                    assert!(
+                        (above - t.scale[1] * TOP_CLEARANCE).abs() < 1.0e-6,
+                        "{above}"
+                    );
                     assert!((point.x - t.translation[0]).abs() <= t.scale[0] + 1.0e-4);
                     assert!((point.z - t.translation[2]).abs() <= t.scale[2] + 1.0e-4);
                 }
