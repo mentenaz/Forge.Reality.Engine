@@ -91,7 +91,31 @@ fn verify(renderer: &mut GpuMeshRenderer) -> anyhow::Result<()> {
         "The selected connection did not show through the cube"
     );
     renderer.set_selected_connection(None)?;
-    println!("Verified: position under three cameras, occlusion, selection highlight.");
+    // The emphasized color is hidden by the cube like any other...
+    renderer.set_connection_fade(0.3, Some(LINE_COLOR));
+    let emphasized = renderer.render_rgba(&[(&cube, &toward_camera)], &camera, WIDTH, HEIGHT)?;
+    ensure!(
+        !near_pixel(&emphasized, at, 2, rgb(LINE_COLOR)),
+        "A nearer cube did not hide an emphasized connection"
+    );
+    // ...but is drawn over a faded one, even one nearer the camera and later
+    // in the batch.
+    let nearer = Vec3::Z * 0.5;
+    let crossing = ConnectionPath::Line {
+        from: middle + nearer - Vec3::Y,
+        to: middle + nearer + Vec3::Y,
+    };
+    batch
+        .push(&Connection::new(crossing, 0x3060ff), 0.002)
+        .context("The crossing connection was rejected")?;
+    renderer.set_connections(&batch)?;
+    let crossed = renderer.render_rgba(&[], &camera, WIDTH, HEIGHT)?;
+    ensure!(
+        near_pixel(&crossed, at, 0, rgb(LINE_COLOR)),
+        "A faded connection covers an emphasized one"
+    );
+    renderer.set_connection_fade(1.0, None);
+    println!("Verified: position under three cameras, occlusion, selection highlight, emphasis.");
     Ok(())
 }
 
@@ -131,7 +155,9 @@ fn verify_graph(renderer: &mut GpuMeshRenderer) -> anyhow::Result<()> {
     let view = GraphView::from_workflow(WorkflowScene::new(workflow, None));
     let mut state = GraphState::new(view).context("The example workflow cannot be drawn")?;
     let camera = state.fitted(Camera::isometric(), WIDTH as f32, HEIGHT as f32);
+    // As the GPUI viewer draws: outlined, with smoothed edges.
     renderer.set_edges_visible(true);
+    renderer.set_smoothing(true);
     upload_graph(renderer, &state)?;
     let before = renderer.render_scene_rgba(&camera, WIDTH, HEIGHT)?;
 

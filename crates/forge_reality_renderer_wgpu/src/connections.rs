@@ -69,6 +69,21 @@ fn clip_of(view: vec3<f32>) -> vec4<f32> {
 // Each segment is a rectangle on screen, `camera.focus.w` pixels wide.
 @vertex
 fn vertex_main(segment: Segment, @builtin(vertex_index) corner: u32) -> VertexOutput {
+    return place(segment, corner);
+}
+
+// The emphasized connections only, to draw them over the faded ones.
+@vertex
+fn vertex_marked(segment: Segment, @builtin(vertex_index) corner: u32) -> VertexOutput {
+    if f32(segment.start_color) != camera.style.y {
+        var nothing: VertexOutput;
+        nothing.position = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+        return nothing;
+    }
+    return place(segment, corner);
+}
+
+fn place(segment: Segment, corner: u32) -> VertexOutput {
     var ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
     var sides = array<f32, 6>(-1.0, -1.0, 1.0, -1.0, 1.0, 1.0);
     var output: VertexOutput;
@@ -138,8 +153,6 @@ fn vertex_main(segment: Segment, @builtin(vertex_index) corner: u32) -> VertexOu
     var strength = camera.style.x;
     if f32(color) == camera.style.y {
         strength = 1.0;
-        // And on top: faded ones in front would break it into dashes.
-        output.position.z = 0.0;
     }
     output.color = mix(vec3<f32>(0.027, 0.067, 0.122), full, strength);
     return output;
@@ -184,6 +197,7 @@ struct Uploaded {
 /// The connection pipelines and the batch currently on the GPU.
 pub(crate) struct ConnectionLayer {
     lines: wgpu::RenderPipeline,
+    marked: wgpu::RenderPipeline,
     highlight: wgpu::RenderPipeline,
     uploaded: Option<Uploaded>,
     /// Connections in the current batch, including ones without segments.
@@ -202,13 +216,13 @@ impl ConnectionLayer {
             label: Some("forge_reality_connection_shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let pipeline = |label, fragment, depth_write, depth_compare| {
+        let pipeline = |label, vertex, fragment, depth_compare| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vertex_main"),
+                    entry_point: Some(vertex),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         // A segment is two consecutive vertices.
                         array_stride: 2 * std::mem::size_of::<GpuLineVertex>() as u64,
@@ -245,7 +259,9 @@ impl ConnectionLayer {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth_write),
+                    // Boxes hide lines; lines do not hide one another, so
+                    // that the order they are drawn in decides.
+                    depth_write_enabled: Some(false),
                     depth_compare: Some(depth_compare),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
@@ -261,14 +277,20 @@ impl ConnectionLayer {
         Self {
             lines: pipeline(
                 "forge_reality_connection_pipeline",
+                "vertex_main",
                 "fragment_main",
-                true,
+                wgpu::CompareFunction::Less,
+            ),
+            marked: pipeline(
+                "forge_reality_marked_connection_pipeline",
+                "vertex_marked",
+                "fragment_main",
                 wgpu::CompareFunction::Less,
             ),
             highlight: pipeline(
                 "forge_reality_selected_connection_pipeline",
+                "vertex_main",
                 "fragment_selected",
-                false,
                 wgpu::CompareFunction::Always,
             ),
             uploaded: None,
@@ -286,9 +308,13 @@ impl ConnectionLayer {
         layout: &wgpu::PipelineLayout,
         samples: u32,
     ) {
-        let fresh = Self::new(device, color_format, layout, samples);
-        self.lines = fresh.lines;
-        self.highlight = fresh.highlight;
+        // Everything but what is uploaded, so that no pipeline is left behind.
+        *self = Self {
+            uploaded: self.uploaded.take(),
+            count: self.count,
+            selected: self.selected,
+            ..Self::new(device, color_format, layout, samples)
+        };
     }
 
     /// Replaces the batch on the GPU. A selection beyond the new batch is
@@ -382,6 +408,8 @@ impl ConnectionLayer {
         };
         pass.set_vertex_buffer(0, uploaded.buffer.slice(..));
         pass.set_pipeline(&self.lines);
+        pass.draw(0..6, 0..uploaded.vertex_count / 2);
+        pass.set_pipeline(&self.marked);
         pass.draw(0..6, 0..uploaded.vertex_count / 2);
         if let Some(range) = self.selected.and_then(|index| uploaded.ranges.get(index))
             && !range.is_empty()

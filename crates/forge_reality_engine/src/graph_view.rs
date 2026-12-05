@@ -13,9 +13,11 @@ use crate::{
 
 /// How close, in world units, connection curves are followed.
 pub(crate) const TOLERANCE: f32 = 0.01;
-/// How far above a box's top its connections join it, as a share of the box's
-/// half height. A share, because a large graph is scaled down until any fixed
-/// distance would leave the connections hanging in the air.
+/// Where on a box's height its connections join it, as a share of the box's
+/// half height above the base (schemas) or the top (workflows). A share,
+/// because a large graph is scaled down until any fixed distance would leave
+/// the connections hanging in the air.
+const BASE_CLEARANCE: f32 = 0.08;
 const TOP_CLEARANCE: f32 = 0.02;
 /// How far apart, in arrowhead widths, connections joining the same two boxes
 /// run, where the boxes are wide enough.
@@ -264,9 +266,12 @@ impl GraphView {
             .collect()
     }
 
-    /// Where a connection starts and ends: on the top edges of its boxes,
-    /// where an arrowhead is not buried in the side it arrives at. Connections
-    /// joining the same two boxes run side by side.
+    /// Where a connection starts and ends: on the edges of its boxes. In a
+    /// schema, whose tables are tall, on the bottom edges, so that it runs
+    /// along the ground and the tables hide it where it passes behind them. In
+    /// a workflow, whose steps are flat and stand close, on the top edges,
+    /// where it stays in sight. Connections joining the same two boxes run
+    /// side by side.
     pub fn link_ends(&self, link: usize) -> Option<(Vec3, Vec3)> {
         let (from, to) = match &self.source {
             Source::Schema(scene) => scene.link_anchors(link)?,
@@ -276,13 +281,16 @@ impl GraphView {
         let (from, to) = self
             .side_by_side(link)
             .unwrap_or((Vec3::from(from), Vec3::from(to)));
-        let top = |anchor: Vec3, node: usize| {
+        let at_height = |anchor: Vec3, node: usize| {
             let transform = self.transform(node)?;
-            let half_height = transform.scale[1].abs();
-            let height = transform.translation[1] + half_height * (1.0 + TOP_CLEARANCE);
+            let share = match self.source {
+                Source::Schema(_) => BASE_CLEARANCE - 1.0,
+                Source::Workflow(_) => TOP_CLEARANCE + 1.0,
+            };
+            let height = transform.translation[1] + transform.scale[1].abs() * share;
             Some(Vec3::new(anchor.x, height, anchor.z))
         };
-        Some((top(from, first)?, top(to, second)?))
+        Some((at_height(from, first)?, at_height(to, second)?))
     }
 
     /// The ends of a connection that shares its two boxes with others, moved
@@ -645,28 +653,28 @@ mod tests {
         ));
         let (from, _) = view.link_ends(0).expect("ends");
         let t = view.transform(view.link(0).expect("link").0).expect("node");
-        // The boxes are tiny here; the gap above them is tinier still.
-        let above = from.y - (t.translation[1] + t.scale[1]);
+        // The boxes are tiny here; the gap above their base is tinier still.
+        let above = from.y - (t.translation[1] - t.scale[1]);
         assert!(
-            above > 0.0 && above < t.scale[0] * 0.05,
+            above > 0.0 && above < t.scale[0] * 0.1,
             "{above} {:?}",
             t.scale
         );
     }
 
     #[test]
-    fn connections_join_boxes_on_their_top_edges() {
-        for view in [schema(), workflow()] {
+    fn connections_join_tables_at_the_bottom_and_steps_at_the_top() {
+        for (view, side) in [
+            (schema(), BASE_CLEARANCE - 1.0),
+            (workflow(), TOP_CLEARANCE + 1.0),
+        ] {
             for link in 0..view.link_count() {
                 let (from, to) = view.link(link).expect("link");
                 let (start, end) = view.link_ends(link).expect("ends");
                 for (point, node) in [(start, from), (end, to)] {
                     let t = view.transform(node).expect("node");
-                    let above = point.y - (t.translation[1] + t.scale[1]);
-                    assert!(
-                        (above - t.scale[1] * TOP_CLEARANCE).abs() < 1.0e-6,
-                        "{above}"
-                    );
+                    let off = point.y - (t.translation[1] + t.scale[1] * side);
+                    assert!(off.abs() < 1.0e-6, "{off}");
                     assert!((point.x - t.translation[0]).abs() <= t.scale[0] + 1.0e-4);
                     assert!((point.z - t.translation[2]).abs() <= t.scale[2] + 1.0e-4);
                 }

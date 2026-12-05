@@ -198,7 +198,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 ### Fixed
 
 - In large graphs, whose boxes are scaled down, connections hung well above the boxes they join and
-  looked drawn over them. Their height above a box now follows the box's size.
+  looked drawn over them. Their height now follows the box's size.
+- Schema connections run along the bottom of the tables, and the connections of a selected box are
+  hidden by boxes in front of them instead of being drawn through them. A single connection selected by
+  clicking it still shows through.
 - Connections joining the same two boxes, in either direction, were drawn on top of each other. They now
   run side by side, and a schema's cardinality labels sit at different distances along them.
 - With a layout file that places only some nodes, the automatically placed ones could land on those.
