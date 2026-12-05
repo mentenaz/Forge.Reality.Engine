@@ -1,5 +1,8 @@
 # Schema viewer TODO
 
+> **Historical (5 December 2026).** The CPU-painted schema and workflow viewers this file describes
+> were removed; `forge-reality-graph-gpui` replaced them. Current work is tracked in `todo.md`.
+
 Goal: a standalone 3D database-schema navigator built on the Forge Reality
 Engine (viewer: `examples/gpui_demo/src/schema_viewer.rs`, model:
 `crates/forge_reality_engine/src/schema.rs`). Keep it standalone; nothing is

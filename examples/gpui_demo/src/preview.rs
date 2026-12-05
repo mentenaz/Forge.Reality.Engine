@@ -83,3 +83,54 @@ pub(crate) fn load_preview(
     }
     sections
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use forge_reality_engine::parse_workflow;
+
+    const SIZE: [usize; 2] = [24, 70];
+
+    fn order_processing() -> (PathBuf, Workflow) {
+        let path = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../workflows/Order_Processing.flow.json"
+        ));
+        let text = std::fs::read_to_string(&path).expect("fixture exists");
+        (path, parse_workflow(&text).expect("fixture is valid"))
+    }
+
+    fn node_index(workflow: &Workflow, path: &str) -> usize {
+        workflow
+            .nodes
+            .iter()
+            .position(|node| node.path == path)
+            .expect("node exists")
+    }
+
+    #[test]
+    fn script_and_http_steps_preview_their_companion_files() {
+        let (path, workflow) = order_processing();
+        for (step, title) in [("validate", "Script"), ("fetchOrder", "Request body")] {
+            let sections = load_preview(&path, &workflow, node_index(&workflow, step), SIZE);
+            assert_eq!(sections.len(), 1);
+            assert!(sections[0].0.starts_with(title), "{}", sections[0].0);
+            assert!(!sections[0].1.is_empty());
+        }
+    }
+
+    #[test]
+    fn other_steps_have_none_and_a_missing_file_falls_back_to_the_inputs() {
+        let (path, workflow) = order_processing();
+        let quiet = node_index(&workflow, "logFinal");
+        assert!(load_preview(&path, &workflow, quiet, SIZE).is_empty());
+        let elsewhere = std::env::temp_dir().join("nowhere.flow.json");
+        let script = node_index(&workflow, "validate");
+        let sections = load_preview(&elsewhere, &workflow, script, SIZE);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].0, "Script - inline");
+        assert!(load_preview(&path, &workflow, 9999, SIZE).is_empty());
+    }
+}

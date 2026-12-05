@@ -147,7 +147,7 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] Dimming around a container zoomed into, around a selection and around search results.
   (5 Dec 2026)
 - [x] Keys as in the originals; `G`, PageUp and PageDown are extra. (5 Dec 2026)
-- [ ] A hands-on comparison with the original viewers before retiring them.
+- [x] A hands-on comparison, then the original viewers retired. (5 Dec 2026)
 - [ ] Relations between the same two tables draw on top of each other.
 
 ### M3: A richer engine (18 to 30 days)

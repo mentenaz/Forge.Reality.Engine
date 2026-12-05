@@ -186,6 +186,13 @@ has been published to crates.io: `forge-reality-engine-demo` and
   by using the cheaper force formula and `rayon` for large groups. Layouts can
   differ slightly from before in floating-point rounding.
 
+### Removed
+
+- The CPU-painted `forge-reality-schema-viewer` and `forge-reality-workflow-viewer` programs, replaced by
+  `forge-reality-graph-gpui`, which now opens the example workflow when no file is named, shows which
+  container is zoomed into and logs selections with `FORGE_REALITY_LOG_EVENTS`. Not carried over: depth
+  fog, and the `FORGE_FRAME_STATS` timings (`--measure` takes their place).
+
 ### Fixed
 
 - The automatic workflow layout spaced neighbours as if each were the size of a single step, so

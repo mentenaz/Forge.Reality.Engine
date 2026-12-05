@@ -27,13 +27,5 @@ name = "forge-reality-wgpu-gpui"
 path = "src/wgpu_host.rs"
 
 [[bin]]
-name = "forge-reality-schema-viewer"
-path = "src/schema_viewer.rs"
-
-[[bin]]
-name = "forge-reality-workflow-viewer"
-path = "src/workflow_viewer.rs"
-
-[[bin]]
 name = "forge-reality-graph-gpui"
 path = "src/graph_host.rs"

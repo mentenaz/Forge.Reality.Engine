@@ -77,30 +77,29 @@ engine.
   path. Run it in release mode; readback is diagnostic.
 - `schema.rs` in the engine crate parses and validates a JSON database schema
   (`parse_schema`), lays tables out as scaled boxes in world space
-  (`SchemaScene`), and picks the nearest table under a screen point. The
-  `forge-reality-schema-viewer` binary in `examples/gpui_demo` paints it with
-  GPUI: orbit, zoom, click/N to select, and a column/relation inspector.
-  Labels are GPUI text overlays positioned from engine projection; the WGPU
-  renderer still has no text. Sample schema: `examples/schemas/memory.json`
+  (`SchemaScene`), and picks the nearest table under a screen point.
+  Sample schema: `examples/schemas/memory.json`
   (its relations are illustrative, not taken from a real database).
 - `workflow.rs` in the engine crate parses `*.flow.json` workflows (actions,
   nested Foreach/Until/If/Try containers, `runAfter` edges with outcomes) and
   optional `*.flow.layout.json` positions, then places nodes in world space
   (`WorkflowScene`): containers are flat slabs with children on top. Layout
   keys use paths such as `ifVip/then/applyDiscount`; child positions are
-  relative to their container, and branch lanes are placed side by side. The
-  `forge-reality-workflow-viewer` binary in `examples/gpui_demo` shows it
-  read-only (`-- path/to/X.flow.json` or a folder; `X.flow.layout.json` is read
-  when present; `[`/`]`/`O` switch between the flows in the folder). Fixtures live in `examples/workflows/`. The top and isometric
+  relative to their container, and branch lanes are placed side by side.
+  Fixtures live in `examples/workflows/`. The top and isometric
   camera presets look down on the scene; `Camera::fit_to_points` centres and
-  zooms the camera to frame a set of points (used by the workflow viewer's
-  startup, `R` and `A` keys). `Minimap` maps world X/Z to a small panel and
-  back; `Camera::unproject_to_plane` intersects a screen pixel with a ground
-  plane (used for the minimap's view marker). Press `/` in the workflow viewer
-  to search (`Workflow::search`). Right-click opens a node menu
-  (`node_menu`); host requests such as opening a script are `ViewerEvent`s
-  that a host like Forge would handle (`workflow_actions.rs`). Fixtures in
+  zooms the camera to frame a set of points. `Minimap` maps world X/Z to a
+  small panel and back; `Camera::unproject_to_plane` intersects a screen pixel
+  with a ground plane. `Workflow::search` and `Schema::search` find nodes;
+  host requests such as opening a script are `ViewerEvent`s that a host like
+  Forge would handle (`workflow_actions.rs`). Fixtures in
   `examples/workflows/` include the script and HTTP companion folders.
+- `graph_view.rs`, `graph_session.rs` and the other `graph_*.rs` modules show a
+  schema or a workflow as boxes and connections (`GraphView`) and hold what is
+  selected, dimmed and moved (`GraphState`). The `forge-reality-graph-gpui`
+  binary in `examples/gpui_demo` draws it with the WGPU renderer inside GPUI,
+  read-only. It replaced the earlier CPU-painted schema and workflow viewers on
+  5 December 2026; see `docs/GPUI_INTEGRATION.md`.
 - The demo starts focused and supports pointer orbit, wheel zoom, view
   presets (which pause auto-rotation), grid toggle, keyboard rotation,
   pause/resume, speed adjustment, and reset.
@@ -130,8 +129,7 @@ Run from the repository root:
 cargo run -p forge-reality-engine-demo
 cargo run -p forge-reality-engine-demo --bin forge-reality-wgpu-gpui
 cargo run -p forge-reality-engine-demo --bin forge-reality-wgpu-gpui -- --obj examples/models/cube.obj
-cargo run -p forge-reality-engine-demo --bin forge-reality-schema-viewer [-- path/to/schema.json]
-cargo run -p forge-reality-engine-demo --bin forge-reality-workflow-viewer [-- path/to/X.flow.json]
+cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- [schema.json | X.flow.json | folder]
 cargo run -p forge-reality-renderer-wgpu --example render_scene
 cargo run -p forge-reality-renderer-wgpu --example window_viewer
 cargo run --release -p forge-reality-renderer-wgpu --example window_viewer -- --benchmark smoke

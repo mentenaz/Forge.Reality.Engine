@@ -93,3 +93,68 @@ pub(crate) fn offer(path: PathBuf) -> Result<(Vec<FlowEntry>, usize, bool), Stri
     };
     Ok((flows, index, false))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "forge-reality-flows-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn touch(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, r#"{"id":"x","actions":{}}"#).expect("write file");
+        path
+    }
+
+    #[test]
+    fn lists_only_flow_files_sorted_case_insensitively() {
+        let dir = temp_dir("list");
+        touch(&dir, "b.flow.json");
+        touch(&dir, "A.flow.json");
+        touch(&dir, "A.flow.layout.json");
+        touch(&dir, "notes.json");
+        let names: Vec<String> = list_flows(&dir).into_iter().map(|f| f.name).collect();
+        assert_eq!(names, vec!["A", "b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_offers_its_siblings_and_starts_on_it() {
+        let dir = temp_dir("file");
+        touch(&dir, "a.flow.json");
+        let second = touch(&dir, "b.flow.json");
+        let (flows, start, may_skip) = offer(second).expect("offers");
+        assert_eq!(flows.len(), 2);
+        assert_eq!(flows[start].name, "b");
+        assert!(!may_skip);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_offers_all_flows_and_may_skip_bad_ones() {
+        let dir = temp_dir("dir");
+        touch(&dir, "a.flow.json");
+        let (flows, start, may_skip) = offer(dir.clone()).expect("offers");
+        assert_eq!((flows.len(), start, may_skip), (1, 0, true));
+        let empty = temp_dir("empty");
+        assert!(offer(empty.clone()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn a_missing_file_is_kept_so_loading_reports_the_error() {
+        let dir = temp_dir("missing");
+        let (flows, start, _) = offer(dir.join("gone.flow.json")).expect("offers");
+        assert_eq!(flows[start].name, "gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

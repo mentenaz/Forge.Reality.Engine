@@ -128,28 +128,39 @@ Forge Super Git revision. When integrating the library into that workspace,
 remove the demo's Git dependencies and use the host workspace's
 `gpui.workspace = true` dependency in the UI adapter.
 
-## Schema and workflow viewers
+## Schema and workflow viewer
 
-Two read-only GPUI viewers are built on the engine crate. They never write to
-the files they open.
+One GPUI program shows database schemas and Forge workflows, drawn by the WGPU
+renderer. It never writes to the files it opens.
 
 ```powershell
-# A database schema as 3D tables with relation links
-cargo run -p forge-reality-engine-demo --bin forge-reality-schema-viewer [-- path	o\schema.json]
+# A database schema
+cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- examples\schemas\memory.json
 
 # A Forge workflow (*.flow.json, plus its *.flow.layout.json when present),
 # or a folder of workflows
-cargo run -p forge-reality-engine-demo --bin forge-reality-workflow-viewer [-- path	o\X.flow.json]
+cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- examples\workflows
 ```
 
-Both viewers support orbit (drag), pan (right, Shift or Ctrl drag), zoom,
-click to select, double-click to focus, `/` to search, a minimap, `A` to fit
-everything and `R` to reset. The workflow viewer also has a right-click node
-menu, connection inspection, script and request-body previews, and `[` `]` `O`
-to switch between flows; double-click a container to zoom into it. Sample
-inputs are in `examples/schemas` and `examples/workflows`. Details and the
-integration notes are in `docs/ENGINE_CONTEXT.md`; planned work is in
-`todo-schema-viewer.md`.
+| Input | Action |
+|---|---|
+| Drag / right drag / scroll | Orbit / pan / zoom |
+| Click, double click | Select; fly to the selection |
+| Right click | Menu for a box or the background |
+| `/` or Ctrl+F | Search |
+| `F` `T` `I`, `A`, `R` | Front, top, isometric; fit all; reset |
+| Enter, `G` | Centre the selection; fly close to it |
+| `N` / Shift+`N` | Next / previous box |
+| Left / Right | Orbit |
+| Drag the selected box, Shift+arrows, PageUp / PageDown | Move it (the view only) |
+| Shift+Backspace | Undo moves |
+| `[` `]` `O` | Switch between the workflows of a folder |
+| `M`, Esc | Map on or off; deselect and leave a container |
+
+`FORGE_FLOW_DIRECTION=right` lays workflows out left to right. Sample inputs
+are in `examples/schemas` and `examples/workflows`. How the renderer gets into
+the GPUI window is described in `docs/GPUI_INTEGRATION.md`; planned work is in
+`todo.md`.
 
 ## Viewport controls
 

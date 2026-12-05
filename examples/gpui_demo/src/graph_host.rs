@@ -11,7 +11,9 @@
 //! A `*.flow.json` file is a workflow (with the layout file beside it, if
 //! any), anything else a schema. Given a workflow or a folder, `[`, `]` and
 //! `O` switch between the workflows of that folder. `FORGE_FLOW_DIRECTION=right`
-//! lays workflows out left to right. `--measure` turns the view on every frame,
+//! lays workflows out left to right. Without a file, the example workflow
+//! opens. Setting `FORGE_REALITY_LOG_EVENTS` prints each selection as the
+//! event a hosting application would be sent. `--measure` turns the view on every frame,
 //! prints what each step costs and quits. `--no-map` and `--no-names` leave
 //! those out, for finding what a frame's time goes on.
 
@@ -32,8 +34,8 @@ use anyhow::{Context as _, ensure};
 use flows::{FlowEntry, layout_config, offer};
 use forge_reality_engine::{
     Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphView, MARKED_LINK_COLOR,
-    Menu, MenuAction, Mesh, SchemaScene, SearchBox, Selection, Transform, WorkflowScene,
-    parse_schema, parse_workflow, parse_workflow_layout,
+    Menu, MenuAction, Mesh, SchemaScene, SearchBox, Selection, Transform, ViewerEvent,
+    WorkflowScene, parse_schema, parse_workflow, parse_workflow_layout,
 };
 use forge_reality_renderer_wgpu::{FrameTarget, GpuMeshRenderer};
 use gpu_frames::Frames;
@@ -71,6 +73,8 @@ const ORBIT_STEP: f32 = 0.2;
 /// Lines and characters of a companion file the inspector shows; it scrolls
 /// and wraps, so this only guards against huge files.
 const PREVIEW_SIZE: [usize; 2] = [400, 200];
+/// Opened when no file is named, from the repository root.
+const DEFAULT_FILE: &str = "examples/workflows/Order_Processing.flow.json";
 const WARMUP_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 240;
 const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   M map   right click menu";
@@ -746,6 +750,11 @@ impl Host {
         }
         let links = self.state.select(selection);
         self.details = inspector_lines(&self.path, &self.state);
+        if std::env::var_os("FORGE_REALITY_LOG_EVENTS").is_some()
+            && let Some(event) = selection_event(&self.state)
+        {
+            eprintln!("[viewer-event] {event:?}");
+        }
         self.selections += 1;
         self.restyled(links);
         self.changed(window, cx);
@@ -1292,6 +1301,24 @@ impl Host {
     }
 }
 
+/// The event telling a host what is now selected in a workflow; `None` for a
+/// schema.
+fn selection_event(state: &GraphState) -> Option<ViewerEvent> {
+    let workflow = state.view().workflow()?;
+    let path = |node: usize| Some(workflow.nodes.get(node)?.path.clone());
+    Some(match state.selection() {
+        None => ViewerEvent::SelectionCleared,
+        Some(Selection::Node(node)) => ViewerEvent::NodeSelected { path: path(node)? },
+        Some(Selection::Link(link)) => {
+            let (from, to) = state.view().link(link)?;
+            ViewerEvent::ConnectionSelected {
+                from: path(from)?,
+                to: path(to)?,
+            }
+        }
+    })
+}
+
 /// What the inspector says: the description, then the step's script or
 /// request body file if it has one. Inline sources are among the inputs.
 fn inspector_lines(path: &Path, state: &GraphState) -> Vec<String> {
@@ -1407,6 +1434,13 @@ impl Render for Host {
                 }
             ));
         }
+        if let Some(label) = self
+            .state
+            .scope()
+            .and_then(|node| self.state.view().label(node))
+        {
+            top_left = top_left.child(format!("Inside: {label}   Esc to leave"));
+        }
         if !message.is_empty() {
             top_left = top_left.child(message.clone());
         }
@@ -1464,9 +1498,12 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
             }
         }
     }
+    if paths == 0 {
+        parsed.path = DEFAULT_FILE.into();
+    }
     ensure!(
-        paths == 1,
-        "Usage: forge-reality-graph-gpui <schema.json | name.flow.json> [--measure] [--maximized] [--no-map] [--no-names]"
+        paths <= 1,
+        "Usage: forge-reality-graph-gpui [schema.json | name.flow.json | folder] [--measure] [--maximized] [--no-map] [--no-names]"
     );
     Ok(parsed)
 }
@@ -1530,7 +1567,8 @@ mod tests {
         assert!(!parse(&["a.json"]).expect("file").measure);
         let bare = parse(&["a.json", "--no-map", "--no-names"]).expect("switches");
         assert!(bare.no_map && bare.no_names && !both.no_map);
-        assert!(parse(&[]).is_err() && parse(&["a", "b"]).is_err());
+        assert_eq!(parse(&[]).expect("default").path, Path::new(DEFAULT_FILE));
+        assert!(parse(&["a", "b"]).is_err());
         assert!(parse(&["a", "--nonsense"]).is_err());
     }
 
@@ -1575,6 +1613,33 @@ mod tests {
         .expect("write");
         assert!(open(&dir.join("s.json")).expect("schema").flows.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn selections_in_a_workflow_become_host_events() {
+        let mut state = example();
+        let (from, to) = state.view().link(0).expect("link");
+        let path = |state: &GraphState, node: usize| {
+            state.view().workflow().expect("workflow").nodes[node]
+                .path
+                .clone()
+        };
+        assert_eq!(selection_event(&state), Some(ViewerEvent::SelectionCleared));
+        state.select(Some(Selection::Node(from)));
+        assert_eq!(
+            selection_event(&state),
+            Some(ViewerEvent::NodeSelected {
+                path: path(&state, from)
+            })
+        );
+        state.select(Some(Selection::Link(0)));
+        assert_eq!(
+            selection_event(&state),
+            Some(ViewerEvent::ConnectionSelected {
+                from: path(&state, from),
+                to: path(&state, to)
+            })
+        );
     }
 
     #[test]
