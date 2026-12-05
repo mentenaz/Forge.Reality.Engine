@@ -4,7 +4,6 @@ mod connections;
 mod geometry;
 mod inspector;
 mod mesh_pipeline;
-mod overlay;
 mod scene_buffers;
 mod timing;
 
@@ -20,14 +19,8 @@ use crate::camera::{
 };
 use crate::connections::ConnectionLayer;
 pub use crate::inspector::{INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH};
-use crate::inspector::{
-    InspectorResources, InspectorVertex, create_inspector_resources, make_inspector_vertices,
-};
+use crate::inspector::{InspectorResources, create_inspector_resources, make_inspector_vertices};
 use crate::mesh_pipeline::{create_edge_pipeline, create_outline_pipeline, create_pipeline};
-use crate::overlay::overlay_vertices;
-pub use crate::overlay::{
-    CHARACTER_SIZE, Overlay, PANEL_MARGIN, PANEL_WIDTH, Popup, ScreenShape, TextLabel,
-};
 use crate::scene_buffers::SceneBuffers;
 use crate::timing::{
     TIMESTAMP_QUERY_COUNT, TimestampQueries, create_timestamp_queries, read_gpu_duration,
@@ -115,7 +108,6 @@ pub struct GpuMeshRenderer {
     /// See `set_connection_fade`.
     fade: (f32, Option<u32>),
     /// Text to draw over the frame being rendered.
-    pending_overlay: Vec<InspectorVertex>,
     connections: ConnectionLayer,
     inspector: InspectorResources,
     adapter_name: String,
@@ -260,7 +252,6 @@ impl GpuMeshRenderer {
             edges_visible: false,
             line_width: 1.0,
             fade: (1.0, None),
-            pending_overlay: Vec::new(),
             connections,
             inspector,
             adapter_name,
@@ -517,21 +508,6 @@ impl GpuMeshRenderer {
         .map(|_| ())
     }
 
-    /// Draws the uploaded scene to a window with names and a panel over it.
-    pub fn render_surface_texture_with_overlay(
-        &mut self,
-        surface_texture: wgpu::SurfaceTexture,
-        camera: &Camera,
-        width: u32,
-        height: u32,
-        overlay: &Overlay<'_>,
-    ) -> anyhow::Result<()> {
-        self.pending_overlay = overlay_vertices(overlay, width, height);
-        let result = self.render_surface_texture(surface_texture, camera, width, height);
-        self.pending_overlay.clear();
-        result
-    }
-
     pub fn render_surface_texture_measured(
         &mut self,
         surface_texture: wgpu::SurfaceTexture,
@@ -610,7 +586,6 @@ impl GpuMeshRenderer {
             depth_target,
             self.timestamp_queries.as_ref().filter(|_| measure_gpu),
         );
-        self.encode_overlay(&mut encoder, &color_view);
         if let Some(inspector_lines) = inspector_lines {
             let vertices = make_inspector_vertices(inspector_lines, width, height, ui_scale);
             if !vertices.is_empty() {
@@ -739,21 +714,6 @@ impl GpuMeshRenderer {
             .pixels)
     }
 
-    /// [`GpuMeshRenderer::render_scene_rgba`] with names and a panel drawn
-    /// over it.
-    pub fn render_scene_rgba_with_overlay(
-        &mut self,
-        camera: &Camera,
-        width: u32,
-        height: u32,
-        overlay: &Overlay<'_>,
-    ) -> anyhow::Result<Vec<u8>> {
-        self.pending_overlay = overlay_vertices(overlay, width, height);
-        let result = self.render_scene_rgba(camera, width, height);
-        self.pending_overlay.clear();
-        result
-    }
-
     /// [`GpuMeshRenderer::render_scene_rgba`] with timings.
     pub fn render_scene_rgba_measured(
         &self,
@@ -849,40 +809,6 @@ impl GpuMeshRenderer {
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             scene.draw_outline(&mut pass, selected);
         }
-    }
-
-    /// The pending overlay text, over everything else.
-    fn encode_overlay(&self, encoder: &mut wgpu::CommandEncoder, color: &wgpu::TextureView) {
-        if self.pending_overlay.is_empty() {
-            return;
-        }
-        let buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("forge_reality_overlay_vertices"),
-                contents: bytemuck::cast_slice(&self.pending_overlay),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("forge_reality_overlay_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&self.inspector.pipeline);
-        pass.set_bind_group(0, &self.inspector.bind_group, &[]);
-        pass.set_vertex_buffer(0, buffer.slice(..));
-        pass.draw(0..self.pending_overlay.len() as u32, 0..1);
     }
 
     fn uploaded_scene(&self) -> anyhow::Result<&SceneBuffers> {
@@ -1025,7 +951,6 @@ impl GpuMeshRenderer {
             &target.targets,
             timestamp_queries,
         );
-        self.encode_overlay(&mut encoder, &target.color_view);
 
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {

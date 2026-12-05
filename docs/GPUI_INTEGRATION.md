@@ -72,6 +72,8 @@ host that streams frames into GPUI must do this.
 
 ## Recommendation for D4
 
+**Accepted 5 December 2026: readback stays.**
+
 **Keep the image route.** It meets 60 frames per second at the sizes measured, and GPUI's text and
 panels work over it unchanged, which removes the main weakness of the standalone viewer (its pixel
 font). Look again at sharing textures if windows of 2560x1440 or more, several 3D views at once, or

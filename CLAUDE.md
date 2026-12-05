@@ -37,10 +37,9 @@ cargo run -p forge-reality-engine-demo --example stress --release        # GPUI 
 cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- [schema.json | X.flow.json | folder] [--measure] [--maximized]   # the schema and workflow viewer
 cargo run -p forge-reality-engine-demo --bin forge-reality-wgpu-gpui [-- --obj examples/models/cube.obj]
 cargo run -p forge-reality-renderer-wgpu --example render_scene          # writes target\depth-buffered-scene.ppm
-cargo run --release -p forge-reality-renderer-wgpu --example graph_viewer -- <schema.json | X.flow.json> [--measure]
 cargo run --release -p forge-reality-renderer-wgpu --example camera      # checks a large scene: fitted view and flight
 cargo run --release -p forge-reality-renderer-wgpu --example instancing  # checks + times in-place object updates
-cargo run --release -p forge-reality-renderer-wgpu --example connections # checks + times batched connections; writes target\connections.ppm
+cargo run --release -p forge-reality-renderer-wgpu --example connections # checks connections and in-place graph changes, times connections; writes target\connections.ppm
 cargo run -p forge-reality-renderer-wgpu --example window_viewer [-- --obj <file.obj>]
 cargo run --release -p forge-reality-renderer-wgpu --example window_viewer -- --benchmark smoke|quick|standard
 ```

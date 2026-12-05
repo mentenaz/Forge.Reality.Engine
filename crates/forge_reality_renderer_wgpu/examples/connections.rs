@@ -3,7 +3,8 @@
 //!
 //! First verifies on rendered pixels that a connection appears where the
 //! engine's camera projects it, that a nearer object hides it, and that the
-//! selected one shows through. Then times a grid of cubes joined by arched
+//! selected one shows through, and that changing a shown graph in place draws
+//! the same picture as uploading it again. Then times a grid of cubes joined by arched
 //! connections and writes one image.
 //!
 //! ```text
@@ -16,9 +17,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, ensure};
 use forge_reality_engine::{
-    Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, Mesh, Transform, glam::Vec3,
+    Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, GraphState, GraphView, Mesh,
+    Selection, Transform, WorkflowScene, glam::Vec3, parse_workflow,
 };
 use forge_reality_renderer_wgpu::GpuMeshRenderer;
+
+const WORKFLOW: &str = include_str!("../../../examples/workflows/Order_Processing.flow.json");
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 800;
@@ -91,6 +95,78 @@ fn verify(renderer: &mut GpuMeshRenderer) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Uploads a graph from scratch, with the selection and dimming it has now.
+fn upload_graph(renderer: &mut GpuMeshRenderer, state: &GraphState) -> anyhow::Result<()> {
+    let view = state.view();
+    let boxes = (0..view.node_count())
+        .map(|node| {
+            let mesh = view.mesh(node).context("A node has no box")?;
+            let transform = view.transform(node).context("A node has no transform")?;
+            Ok((mesh, transform))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let meshes: Vec<_> = boxes.iter().map(|(mesh, t)| (*mesh, t)).collect();
+    let batch = view
+        .batch(|link| {
+            state
+                .batch()
+                .vertices_of(link)
+                .first()
+                .map_or(0, |vertex| vertex.color)
+        })
+        .context("A connection has a non-finite position")?;
+    renderer.set_selected_object(None)?;
+    renderer.set_selected_connection(None)?;
+    renderer.set_scene(&meshes)?;
+    renderer.set_connections(&batch)?;
+    renderer.set_dimmed_objects(state.dimmed())?;
+    renderer.set_selected_object(state.selected_node())?;
+    renderer.set_selected_connection(state.selected_link())
+}
+
+/// Selects, zooms into a container and moves boxes in a workflow, telling the
+/// renderer only what changed, as the GPUI viewer does.
+fn verify_graph(renderer: &mut GpuMeshRenderer) -> anyhow::Result<()> {
+    let workflow = parse_workflow(WORKFLOW)?;
+    let view = GraphView::from_workflow(WorkflowScene::new(workflow, None));
+    let mut state = GraphState::new(view).context("The example workflow cannot be drawn")?;
+    let camera = state.fitted(Camera::isometric(), WIDTH as f32, HEIGHT as f32);
+    renderer.set_edges_visible(true);
+    upload_graph(renderer, &state)?;
+    let before = renderer.render_scene_rgba(&camera, WIDTH, HEIGHT)?;
+
+    let count = state.view().node_count();
+    let container = (0..count)
+        .find(|&node| state.view().is_container(node))
+        .context("The example workflow has no container")?;
+    let mut changed = state.set_scope(Some(container));
+    changed.extend(state.select(Some(Selection::Node(container))));
+    for node in [0, container, count - 1] {
+        let moved = state
+            .move_node(node, [0.4, 0.3, -0.2])
+            .context("A node did not move")?;
+        for &node in &moved.nodes {
+            let transform = state.view().transform(node).context("A node vanished")?;
+            renderer.set_object_transform(node, &transform)?;
+        }
+        changed.extend(moved.links);
+    }
+    changed.sort_unstable();
+    changed.dedup();
+    renderer.update_connections(state.batch(), &changed)?;
+    renderer.set_dimmed_objects(state.dimmed())?;
+    renderer.set_selected_object(state.selected_node())?;
+    let in_place = renderer.render_scene_rgba(&camera, WIDTH, HEIGHT)?;
+    ensure!(in_place != before, "The changes are not visible");
+    upload_graph(renderer, &state)?;
+    ensure!(
+        renderer.render_scene_rgba(&camera, WIDTH, HEIGHT)? == in_place,
+        "A graph changed in place differs from the same graph uploaded again"
+    );
+    println!("Verified: a graph changed in place matches a fresh upload, pixel for pixel.");
+    Ok(())
+}
+
 /// `count` connections between cubes on a square grid that fits the view.
 fn grid(count: usize) -> anyhow::Result<(Vec<Transform>, ConnectionBatch, Duration)> {
     let nodes = (count / 2).max(4);
@@ -146,6 +222,7 @@ fn main() -> anyhow::Result<()> {
     let mut renderer = pollster::block_on(GpuMeshRenderer::new())?;
     println!("Adapter: {}", renderer.adapter_name());
     verify(&mut renderer)?;
+    verify_graph(&mut pollster::block_on(GpuMeshRenderer::new())?)?;
 
     let camera = Camera::isometric();
     let cube = Mesh::cube();

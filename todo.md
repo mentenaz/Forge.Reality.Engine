@@ -65,8 +65,7 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] `rust-toolchain.toml`, `rustfmt.toml`, `[workspace.lints]` inherited by every crate. (1 Dec 2026)
 - [x] `deny.toml` (GPL-compatible licences, advisories, allowed git sources for `wgpu` and GPUI). (1 Dec 2026)
 - [x] `CHANGELOG.md`, `SECURITY.md`, a versioning note. (1 Dec 2026)
-- [ ] `missing_docs = "warn"` on library crates. Moved to M4: about 210 public items have no
-  doc comment, and warnings are errors in CI. The lint is in `[workspace.lints]`, commented out.
+- `missing_docs = "warn"` on library crates moved to M4.
 - [x] Decide how CI runs the GPU tests: no test needs a GPU or a window, so every test runs on
   every runner; GPU and window examples are compiled but never run. (1 Dec 2026)
 
@@ -112,26 +111,22 @@ Effort is in focused working days for one developer. Tick an item here when it i
   `graph_viewer --measure` run on a GTX 680 had no late frames with vsync. Earlier runs sometimes did,
   cause not established.
 
-### Graph viewer: catching up with the GPUI viewers (before M3)
+### Graph viewer (the standalone WGPU example)
 
-- [x] Search. (4 Dec 2026)
-- [x] Scrolling inspector. (4 Dec 2026) With it: no box edges on boxes only a few pixels wide.
-- [x] Minimap. (4 Dec 2026) Boxes only; it does not draw connections.
-- [x] Right-click menu. (4 Dec 2026) Unlike the workflow viewer, zooming into a container does not dim
-  the rest.
-- [x] Smoother edges, and solid arrowheads. (4 Dec 2026)
-- [ ] Smoother text (still the 8 pixel font).
+- [x] Search, scrolling inspector, minimap, right-click menu, smoother edges and solid arrowheads.
+  (4 Dec 2026)
+- [x] Removed: `forge-reality-graph-gpui` replaced it. Smoother text for it is no longer needed.
+  (5 Dec 2026)
 
 ### M5 spike: the renderer inside GPUI
 
 - [x] Find out what GPUI allows and measure it. (4 Dec 2026) `docs/GPUI_INTEGRATION.md`;
   `forge-reality-graph-gpui` shows a schema or workflow in a GPUI window.
 - [x] Fix the frame leak in `forge-reality-wgpu-gpui` found on the way. (4 Dec 2026)
-- [ ] Decide D4 (recommended: keep readback).
 - [x] Search, minimap, right-click menu, inspector, panning, moving boxes and flights in the GPUI
-  program, with GPUI's own panels and text. (4 Dec 2026) Waiting for a hands-on check.
+  program, with GPUI's own panels and text. (4 Dec 2026)
 - [x] Late frames when maximized: the map is drawn as a cached image. (4 Dec 2026)
-- [ ] Share `GraphState` with the standalone `graph_viewer`, or retire that example.
+- [x] Decide D4: keep readback. (5 Dec 2026)
 
 ### GPUI graph program: gaps against the original viewers
 
@@ -161,12 +156,6 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [ ] Typed errors in library crates; input limits on every parser; a versioned scene format.
 - [ ] Document every public item, then switch on `missing_docs = "warn"` in `[workspace.lints]`.
 - [ ] Property tests, parser fuzzing, golden-image tests, benchmarks that fail CI on regressions.
-
-### M5: GPUI integration (spike 3 to 5 days, then unknown)
-
-- [x] Spike: how GPUI presents an external texture on Windows, macOS and Linux; document it.
-  (4 Dec 2026, from the sources; `docs/GPUI_INTEGRATION.md`)
-- [ ] Decide D4, then implement the chosen path.
 
 ### Last
 

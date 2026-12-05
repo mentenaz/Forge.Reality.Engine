@@ -151,8 +151,8 @@ Connection picking is still measured in screen pixels.
 Done when: a few thousand nodes and their connections render smoothly and can be selected and moved,
 measured and recorded against the performance budgets in section 6.
 
-**Status (4 Dec 2026): done.** `graph_viewer` (WGPU renderer
-example) shows schemas and workflows, selects nodes and connections and moves nodes in place; moving
+**Status (4 Dec 2026): done.** `graph_viewer` (a WGPU renderer
+example, removed 5 Dec 2026 once `forge-reality-graph-gpui` had replaced it) shows schemas and workflows, selects nodes and connections and moves nodes in place; moving
 in place was verified to draw the same pixels as a rebuild. With `--measure`, on a GTX 680 in a
 1280x800 window, each frame orbiting and moving one node:
 
@@ -200,13 +200,14 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 Start with a **spike of 3 to 5 days** after M1 to learn what is actually possible, then decide.
 
 **Spike done 4 December 2026: see `GPUI_INTEGRATION.md`.** It recommends keeping readback (D4), which
-holds 60 fps inside GPUI up to a maximized 1080p window on a GTX 680. The decision is the owner's.
+holds 60 fps inside GPUI up to a maximized 1080p window on a GTX 680.
+**D4 decided 5 Dec 2026: keep readback.**
 
 - [x] Find out how GPUI presents an external texture on each platform, and what `wgpu` backend and
   version each platform uses. Document the answer. (Read from the sources; only Windows was run.)
-- [ ] Decide: keep readback (acceptable for small scenes), draw through GPUI's own painting, or
-  interop with DirectX and Metal. Decision D4.
-- [ ] Implement the chosen path (5 to 15 days or more; this number is a guess until the spike).
+- [x] Decide: keep readback (acceptable for small scenes), draw through GPUI's own painting, or
+  interop with DirectX and Metal. Decision D4: keep readback (5 Dec 2026).
+- [x] Implement the chosen path: it is what `forge-reality-graph-gpui` already does.
 
 ### Last: domain adapters (not estimated here)
 
@@ -249,7 +250,7 @@ renderer's CPU timings are directional only (see `ENGINE_CONTEXT.md`).
 | D1 | Math: keep own `[f32; 3]` helpers, or adopt a library such as `glam` | Start of M1 | **Decided 1 Dec 2026: `glam` (0.34).** Re-exported as `forge_reality_engine::glam` so every user shares one version. Why: quaternions and matrices are easy to get subtly wrong, and `glam` is the common, well-tested choice (MIT OR Apache-2.0, passes `cargo deny`). Public data (`Transform` fields, `Mesh` vertices) keeps `[f32; 3]` arrays for now; conversion happens at the edge, so existing code and the Euler API keep working. |
 | D2 | Text in 3D: an existing text-rendering library, or an own glyph or signed-distance atlas | Before M3 text | A dependency needs a written reason. |
 | D3 | Licence of new crates. Today the workspace is GPL-3.0-or-later; Forge Super's vendored `gpui_flow` is MIT | Before moving any code between them | If the goal is a library other Rust developers can use, GPL limits adoption. Do not silently change an existing crate's licence. |
-| D4 | GPUI integration path | After the M5 spike | See the platform note in section 2. |
+| D4 | GPUI integration path | After the M5 spike | **Decided 5 Dec 2026: keep readback.** It holds 60 fps at the sizes measured and needs nothing unsafe or platform-specific. Revisit for windows of 2560x1440 or more, several 3D views at once, or if power use matters. |
 | D5 | Where a future graph core lives: this repository or Forge Super | Before the domain stage | Suggested: inside Forge Super first, with no GPUI or WGPU dependency. |
 | D6 | The `wgpu` pin | Ongoing | Keep it identical to Forge Super's. Move to a release when the one Forge Super uses allows it. |
 

@@ -164,8 +164,6 @@ has been published to crates.io: `forge-reality-engine-demo` and
   strokes. In a `ConnectionBatch` a head is now one segment, from its back to its tip, marked by the new
   field `LineVertex::head`.
 - `GpuMeshRenderer::set_smoothing` draws the scene with four samples per pixel; the graph viewer uses it.
-- `Overlay` has a new field, `popup`.
-- `Overlay` has a new field, `shapes`.
 - `set_edges_visible` no longer outlines objects only a few pixels wide on screen, which made large
   scenes look pale seen whole.
 - `Camera` has a new public field, `projection`; code that lists every field must add it. The default
@@ -188,6 +186,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Removed
 
+- The standalone `graph_viewer` example, replaced by `forge-reality-graph-gpui`, and what only it used:
+  the renderer's text overlays (`Overlay` and the `_with_overlay` methods) and the engine's
+  `ScrollPanel`. Entries above that mention them describe steps on the way. Its check that a graph
+  changed in place draws like a fresh upload is now part of the `connections` example.
 - The CPU-painted `forge-reality-schema-viewer` and `forge-reality-workflow-viewer` programs, replaced by
   `forge-reality-graph-gpui`, which now opens the example workflow when no file is named, shows which
   container is zoomed into and logs selections with `FORGE_REALITY_LOG_EVENTS`. Not carried over: depth
