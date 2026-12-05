@@ -180,6 +180,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Fixed
 
+- The automatic workflow layout spaced neighbours as if each were the size of a single step, so
+  containers overlapped what was beside them. Stages are now spaced by the members' sizes. Flows made of
+  steps only, and flows whose layout file places every node, are laid out as before.
 - `forge-reality-graph-gpui` dropped frames when maximized because it painted every box of the map again
   on each frame; the map's boxes are now an image redrawn only when they change. `--no-map` and
   `--no-names` help find such costs.

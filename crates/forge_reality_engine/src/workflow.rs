@@ -993,7 +993,7 @@ fn place_nodes(
             }
             size[index] = [x - config.branch_gap + padding, padding + tallest + padding];
         } else {
-            let positions = group_positions(members, workflow, layout, false, config);
+            let positions = group_positions(members, &size, workflow, layout, false, config);
             let (mut right, mut bottom) = (0.0_f32, 0.0_f32);
             for (&member, position) in members.iter().zip(&positions) {
                 relative[member] = *position;
@@ -1003,10 +1003,9 @@ fn place_nodes(
             size[index] = [right + padding, bottom + padding];
         }
     }
-    for (&root, position) in roots
-        .iter()
-        .zip(group_positions(&roots, workflow, layout, true, config))
-    {
+    for (&root, position) in roots.iter().zip(group_positions(
+        &roots, &size, workflow, layout, true, config,
+    )) {
         relative[root] = position;
     }
 
@@ -1127,9 +1126,12 @@ fn order_within_layers(layer: &[usize], edges: &[(usize, usize)]) -> (Vec<usize>
 }
 
 /// Positions for sibling nodes: the layout file when it has an entry, and
-/// otherwise a layered placement following `runAfter` order (flow runs down).
+/// otherwise a layered placement following `runAfter` order, spaced by each
+/// member's size (`sizes` is indexed by node) so that containers, which are
+/// far larger than steps, do not spill over their neighbours.
 fn group_positions(
     members: &[usize],
+    sizes: &[[f32; 2]],
     workflow: &Workflow,
     layout: Option<&WorkflowLayout>,
     is_root: bool,
@@ -1162,36 +1164,50 @@ fn group_positions(
     }
 
     let (column, per_layer) = order_within_layers(&layer, &group_edges);
-    let widest = per_layer.iter().copied().max().unwrap_or(1);
+    // Which of a size's two numbers runs across the flow, and which along it.
     let (across, along) = match config.direction {
-        FlowDirection::Down => (
-            config.node_width + config.sibling_gap,
-            config.node_depth + config.stage_gap,
-        ),
-        FlowDirection::Right => (
-            config.node_depth + config.sibling_gap,
-            config.node_width + config.stage_gap,
-        ),
+        FlowDirection::Down => (0, 1),
+        FlowDirection::Right => (1, 0),
     };
+
+    // The members of each stage, in column order.
+    let mut stages: Vec<Vec<usize>> = per_layer.iter().map(|&count| vec![0; count]).collect();
+    for (position, &stage) in layer.iter().enumerate() {
+        stages[stage][column[position]] = position;
+    }
+    let size = |position: usize| sizes[members[position]];
+    let widths: Vec<f32> = stages
+        .iter()
+        .map(|stage| {
+            let boxes: f32 = stage.iter().map(|&position| size(position)[across]).sum();
+            boxes + config.sibling_gap * stage.len().saturating_sub(1) as f32
+        })
+        .collect();
+    let widest = widths.iter().copied().fold(0.0_f32, f32::max);
+
+    let mut automatic = vec![[0.0_f32; 2]; members.len()];
+    let mut along_at = padding;
+    for (stage, width) in stages.iter().zip(&widths) {
+        // Each stage is centred on the widest one, so forks and joins read as
+        // a diamond instead of hugging one edge.
+        let mut across_at = padding + (widest - width) / 2.0;
+        let mut depth = 0.0_f32;
+        for &position in stage {
+            automatic[position][across] = across_at;
+            automatic[position][along] = along_at;
+            across_at += size(position)[across] + config.sibling_gap;
+            depth = depth.max(size(position)[along]);
+        }
+        along_at += depth + config.stage_gap;
+    }
 
     let mut positions: Vec<[f32; 2]> = members
         .iter()
-        .enumerate()
-        .map(|(position, &index)| {
-            let saved = layout.and_then(|layout| layout.position(&workflow.nodes[index].path));
-            saved.unwrap_or_else(|| {
-                // Each stage is centred on the widest one, so forks and joins
-                // read as a diamond instead of hugging one edge.
-                let across_at = padding
-                    + (column[position] as f32
-                        + (widest - per_layer[layer[position]]) as f32 / 2.0)
-                        * across;
-                let along_at = padding + layer[position] as f32 * along;
-                match config.direction {
-                    FlowDirection::Down => [across_at, along_at],
-                    FlowDirection::Right => [along_at, across_at],
-                }
-            })
+        .zip(automatic)
+        .map(|(&index, automatic)| {
+            layout
+                .and_then(|layout| layout.position(&workflow.nodes[index].path))
+                .unwrap_or(automatic)
         })
         .collect();
 
@@ -1384,6 +1400,115 @@ mod tests {
                     (l.translation[2] - r.translation[2]).abs() >= l.scale[2] + r.scale[2];
                 assert!(apart_x || apart_z, "{} overlaps {}", left.node, right.node);
             }
+        }
+    }
+
+    /// Pairs of boxes with the same container whose footprints overlap.
+    fn overlapping_siblings(scene: &WorkflowScene) -> Vec<(String, String)> {
+        let nodes = &scene.workflow().nodes;
+        let mut found = Vec::new();
+        for (i, left) in scene.placements().iter().enumerate() {
+            for right in &scene.placements()[i + 1..] {
+                if nodes[left.node].parent != nodes[right.node].parent {
+                    continue;
+                }
+                let (l, r) = (left.transform, right.transform);
+                let apart = |axis: usize| {
+                    (l.translation[axis] - r.translation[axis]).abs()
+                        >= l.scale[axis] + r.scale[axis]
+                };
+                if !(apart(0) || apart(2)) {
+                    found.push((
+                        nodes[left.node].path.clone(),
+                        nodes[right.node].path.clone(),
+                    ));
+                }
+            }
+        }
+        found
+    }
+
+    /// A flow with containers of very different sizes side by side, nested.
+    fn nested() -> Workflow {
+        let step = |name: &str, after: &str| {
+            format!(r#""{name}":{{"type":"log","label":"{name}","inputs":{{}}{after}}}"#)
+        };
+        let run = |names: &[&str]| {
+            let list: Vec<String> = names
+                .iter()
+                .map(|name| format!(r#""{name}":["Succeeded"]"#))
+                .collect();
+            format!(r#","runAfter":{{{}}}"#, list.join(","))
+        };
+        let each = |name: &str, body: &[String], after: &str| {
+            format!(
+                r#""{name}":{{"type":"foreach","label":"{name}","foreach":"x","actions":{{{}}}{after}}}"#,
+                body.join(",")
+            )
+        };
+        let wide: Vec<String> = ["p", "q", "r", "s"].iter().map(|n| step(n, "")).collect();
+        let tall = vec![
+            step("t0", ""),
+            step("t1", &run(&["t0"])),
+            step("t2", &run(&["t1"])),
+        ];
+        let deep = vec![each("inner", &wide, ""), step("beside", "")];
+        let top = [
+            step("start", ""),
+            each("wide", &wide, &run(&["start"])),
+            each("tall", &tall, &run(&["start"])),
+            each("deep", &deep, &run(&["start"])),
+            step("small", &run(&["start"])),
+            each("next", &tall, &run(&["wide", "small"])),
+            step("end", &run(&["tall", "deep", "next"])),
+        ];
+        parse_workflow(&format!(
+            r#"{{"id":"n","name":"N","actions":{{{}}},"outputs":{{}}}}"#,
+            top.join(",")
+        ))
+        .expect("valid workflow")
+    }
+
+    #[test]
+    fn containers_do_not_spill_over_their_neighbours_either_way_up() {
+        let order = include_str!("../../../examples/workflows/Order_Processing.flow.json");
+        let flows = [
+            nested(),
+            parse_workflow(order).expect("example"),
+            fork_join(),
+        ];
+        for workflow in flows {
+            for direction in [FlowDirection::Down, FlowDirection::Right] {
+                let config = WorkflowLayoutConfig {
+                    direction,
+                    ..WorkflowLayoutConfig::default()
+                };
+                let scene = WorkflowScene::with_config(workflow.clone(), None, &config);
+                assert_eq!(overlapping_siblings(&scene), [], "{direction:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn stages_leave_the_configured_gap_after_the_deepest_member() {
+        let workflow = nested();
+        let config = WorkflowLayoutConfig::default();
+        let scene = WorkflowScene::with_config(workflow.clone(), None, &config);
+        let transform = |path: &str| {
+            let node = workflow.nodes.iter().position(|n| n.path == path);
+            scene.placements()[node.expect("node")].transform
+        };
+        // One step's footprint is `node_width` layout pixels.
+        let pixel = transform("start").scale[0] * 2.0 / config.node_width;
+        let far = |t: Transform| t.translation[2] + t.scale[2];
+        let near = |t: Transform| t.translation[2] - t.scale[2];
+        let second = ["wide", "tall", "deep", "small"].map(transform);
+        let deepest = second.map(far).into_iter().fold(f32::MIN, f32::max);
+        let gap = (near(transform("next")) - deepest) / pixel;
+        assert!((gap - config.stage_gap).abs() < 0.5, "{gap}");
+        // Neighbours in a stage start level, however deep each is.
+        for t in &second {
+            assert!((near(*t) - near(second[0])).abs() < 1.0e-5);
         }
     }
 
