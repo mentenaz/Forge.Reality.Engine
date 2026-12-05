@@ -197,6 +197,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Fixed
 
+- Connections joining the same two boxes, in either direction, were drawn on top of each other. They now
+  run side by side, and a schema's cardinality labels sit at different distances along them.
+- With a layout file that places only some nodes, the automatically placed ones could land on those.
+  They now move across the flow until clear. Files that place every node, or none, are laid out as before.
 - The automatic workflow layout spaced neighbours as if each were the size of a single step, so
   containers overlapped what was beside them. Stages are now spaced by the members' sizes. Flows made of
   steps only, and flows whose layout file places every node, are laid out as before.

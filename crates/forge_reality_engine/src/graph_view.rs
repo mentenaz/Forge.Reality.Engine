@@ -2,6 +2,8 @@
 //! A database schema or a workflow seen as what a renderer needs: boxes, the
 //! connections between them, and moves that say what changed.
 
+use std::collections::HashMap;
+
 use glam::Vec3;
 
 use crate::{
@@ -13,6 +15,11 @@ use crate::{
 pub(crate) const TOLERANCE: f32 = 0.01;
 /// How far above a box's top its connections join it.
 const TOP_CLEARANCE: f32 = 0.005;
+/// How far apart, in arrowhead widths, connections joining the same two boxes
+/// run, where the boxes are wide enough.
+const STRAND_GAP: f32 = 1.25;
+/// How much of a box's half width such connections may spread over, each side.
+const STRAND_SPREAD: f32 = 0.8;
 
 pub(crate) enum Source {
     Schema(SchemaScene),
@@ -34,6 +41,8 @@ pub struct Moved {
 pub struct GraphView {
     pub(crate) source: Source,
     links: Vec<(usize, usize)>,
+    /// For each connection, its place among those joining the same two boxes.
+    strands: Vec<Strand>,
     /// For each node, the connections that end on it.
     incident: Vec<Vec<usize>>,
     /// One box per color.
@@ -41,6 +50,53 @@ pub struct GraphView {
     /// For each node, which of `meshes` it is.
     mesh_of: Vec<usize>,
     arrow: Arrow,
+}
+
+/// One of `count` connections joining the same two boxes, in either direction.
+#[derive(Clone, Copy)]
+struct Strand {
+    index: usize,
+    count: usize,
+}
+
+fn strands(links: &[(usize, usize)]) -> Vec<Strand> {
+    let pair = |&(from, to): &(usize, usize)| (from.min(to), from.max(to));
+    let mut counts: HashMap<(usize, usize), usize> = HashMap::new();
+    let indices: Vec<usize> = links
+        .iter()
+        .map(|link| {
+            let count = counts.entry(pair(link)).or_default();
+            *count += 1;
+            *count - 1
+        })
+        .collect();
+    links
+        .iter()
+        .zip(indices)
+        .map(|(link, index)| Strand {
+            index,
+            count: counts.get(&pair(link)).copied().unwrap_or(1),
+        })
+        .collect()
+}
+
+/// Where a line leaves a box's footprint, starting `from` inside it and going
+/// `toward`, both horizontal and relative to the box's centre.
+fn leaving(transform: Transform, from: Vec3, toward: Vec3) -> Vec3 {
+    let reach = |from: f32, toward: f32, half: f32| {
+        if toward.abs() > 1.0e-6 {
+            (half.abs().copysign(toward) - from) / toward
+        } else {
+            f32::INFINITY
+        }
+    };
+    let along = reach(from.x, toward.x, transform.scale[0]).min(reach(
+        from.z,
+        toward.z,
+        transform.scale[2],
+    ));
+    let along = if along.is_finite() { along } else { 0.0 };
+    Vec3::from(transform.translation) + from + toward * along
 }
 
 const TABLE: u32 = 0x1f6f8b;
@@ -121,6 +177,7 @@ impl GraphView {
         }
         let mut view = Self {
             source,
+            strands: strands(&links),
             links,
             incident,
             meshes,
@@ -206,19 +263,68 @@ impl GraphView {
     }
 
     /// Where a connection starts and ends: on the top edges of its boxes,
-    /// where an arrowhead is not buried in the side it arrives at.
+    /// where an arrowhead is not buried in the side it arrives at. Connections
+    /// joining the same two boxes run side by side.
     pub fn link_ends(&self, link: usize) -> Option<(Vec3, Vec3)> {
         let (from, to) = match &self.source {
             Source::Schema(scene) => scene.link_anchors(link)?,
             Source::Workflow(scene) => scene.edge_anchors(link)?,
         };
         let (first, second) = self.link(link)?;
-        let top = |anchor: [f32; 3], node: usize| {
+        let (from, to) = self
+            .side_by_side(link)
+            .unwrap_or((Vec3::from(from), Vec3::from(to)));
+        let top = |anchor: Vec3, node: usize| {
             let transform = self.transform(node)?;
             let height = transform.translation[1] + transform.scale[1].abs();
-            Some(Vec3::new(anchor[0], height + TOP_CLEARANCE, anchor[2]))
+            Some(Vec3::new(anchor.x, height + TOP_CLEARANCE, anchor.z))
         };
         Some((top(from, first)?, top(to, second)?))
+    }
+
+    /// The ends of a connection that shares its two boxes with others, moved
+    /// sideways into its own place. `None` for a connection on its own, or
+    /// boxes stacked so that there is no sideways.
+    fn side_by_side(&self, link: usize) -> Option<(Vec3, Vec3)> {
+        let strand = self.strands.get(link).filter(|strand| strand.count > 1)?;
+        let (first, second) = self.link(link)?;
+        // Measured the same way for both directions, so that each connection
+        // keeps its own side.
+        let low = self.transform(first.min(second))?;
+        let high = self.transform(first.max(second))?;
+        let between = Vec3::from(high.translation) - Vec3::from(low.translation);
+        let along = Vec3::new(between.x, 0.0, between.z).try_normalize()?;
+        let room = [low, high]
+            .iter()
+            .map(|t| t.scale[0].abs().min(t.scale[2].abs()))
+            .fold(f32::INFINITY, f32::min);
+        let others = (strand.count - 1) as f32;
+        let gap = (self.arrow.width * STRAND_GAP).min(2.0 * STRAND_SPREAD * room / others);
+        let offset = Vec3::new(-along.z, 0.0, along.x) * (strand.index as f32 - others / 2.0) * gap;
+        let end = |node: usize| {
+            let toward = if node == first.min(second) {
+                along
+            } else {
+                -along
+            };
+            Some(leaving(self.transform(node)?, offset, toward))
+        };
+        Some((end(first)?, end(second)?))
+    }
+
+    /// Where along a connection its caption goes, from 0 at its lower numbered
+    /// box to 1: connections side by side take turns, so that captions do not
+    /// land on each other.
+    pub(crate) fn caption_point(&self, link: usize) -> Option<Vec3> {
+        let (from, to) = self.link_ends(link)?;
+        let (first, second) = self.link(link)?;
+        let strand = self.strands.get(link)?;
+        let at = (strand.index + 1) as f32 / (strand.count + 1) as f32;
+        Some(if first <= second {
+            from.lerp(to, at)
+        } else {
+            to.lerp(from, at)
+        })
     }
 
     /// A connection as a straight arrow. Straight lines always take the same
@@ -421,6 +527,94 @@ mod tests {
                 view.refresh(&mut batch, &moved.links, blue);
                 assert_eq!(batch, view.batch(blue).expect("finite"), "node {node}");
             }
+        }
+    }
+
+    /// Three relations between `a` and `b`, one of them the other way, and
+    /// one from `a` to `c`.
+    fn doubled() -> GraphView {
+        let table = |name: &str| {
+            format!(
+                r#"{{"name":"{name}","columns":[{{"name":"id","type":"uuid"}},{{"name":"x","type":"uuid"}},{{"name":"y","type":"uuid"}}]}}"#
+            )
+        };
+        let relation = |from: &str, column: &str, to: &str| {
+            format!(
+                r#"{{"from_table":"{from}","from_column":"{column}","to_table":"{to}","to_column":"id"}}"#
+            )
+        };
+        let json = format!(
+            r#"{{"tables":[{},{},{}],"relations":[{},{},{},{}]}}"#,
+            table("a"),
+            table("b"),
+            table("c"),
+            relation("a", "x", "b"),
+            relation("a", "y", "b"),
+            relation("b", "x", "a"),
+            relation("a", "id", "c"),
+        );
+        GraphView::from_schema(SchemaScene::new(
+            crate::parse_schema(&json).expect("valid schema"),
+        ))
+    }
+
+    #[test]
+    fn connections_between_the_same_boxes_run_side_by_side() {
+        let mut view = doubled();
+        for moved in [None, Some([2.5, 0.0, -1.5])] {
+            if let Some(offset) = moved {
+                view.move_node(1, offset).expect("moves");
+            }
+            let middles: Vec<Vec3> = (0..3)
+                .map(|link| {
+                    let (from, to) = view.link_ends(link).expect("ends");
+                    // Both ends stay on the edge of their box.
+                    for (point, node) in [
+                        (from, view.link(link).unwrap().0),
+                        (to, view.link(link).unwrap().1),
+                    ] {
+                        let t = view.transform(node).expect("node");
+                        let x = (point.x - t.translation[0]).abs() / t.scale[0];
+                        let z = (point.z - t.translation[2]).abs() / t.scale[2];
+                        assert!((x.max(z) - 1.0).abs() < 1.0e-4, "{x} {z}");
+                    }
+                    from.midpoint(to)
+                })
+                .collect();
+            let (a, b) = (view.transform(0).unwrap(), view.transform(1).unwrap());
+            let between = Vec3::from(b.translation) - Vec3::from(a.translation);
+            let along = Vec3::new(between.x, 0.0, between.z).normalize();
+            let sideways = Vec3::new(-along.z, 0.0, along.x);
+            let mut places: Vec<f32> = middles.iter().map(|m| m.dot(sideways)).collect();
+            places.sort_by(f32::total_cmp);
+            for pair in places.windows(2) {
+                assert!(pair[1] - pair[0] > view.arrow.width, "{places:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_connection_on_its_own_runs_between_the_box_centres() {
+        let view = doubled();
+        let (from, to) = view.link_ends(3).expect("ends");
+        let (a, c) = (view.transform(0).unwrap(), view.transform(2).unwrap());
+        let between = Vec3::from(c.translation) - Vec3::from(a.translation);
+        let line = to - from;
+        assert!((between.x * line.z - between.z * line.x).abs() < 1.0e-4);
+        assert_eq!(view.caption_point(3), Some(from.lerp(to, 0.5)));
+        // Those side by side put their captions at different distances.
+        let along = |link: usize| {
+            let (from, to) = view.link_ends(link).expect("ends");
+            let at = view.caption_point(link).expect("caption");
+            let part = (at - from).length() / (to - from).length();
+            if view.link(link).unwrap().0 == 0 {
+                part
+            } else {
+                1.0 - part
+            }
+        };
+        for (link, expected) in [(0, 0.25), (1, 0.5), (2, 0.75)] {
+            assert!((along(link) - expected).abs() < 1.0e-4, "{link}");
         }
     }
 

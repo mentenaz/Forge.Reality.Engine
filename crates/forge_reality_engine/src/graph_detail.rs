@@ -257,8 +257,8 @@ impl GraphView {
         lines
     }
 
-    /// The cardinality of each of a table's relations, placed at the middle
-    /// of its line on screen. Empty for workflows.
+    /// The cardinality of each of a table's relations, placed on its line on
+    /// screen: in the middle, or further along for lines side by side. Empty for workflows.
     pub fn cardinalities(
         &self,
         node: usize,
@@ -272,8 +272,7 @@ impl GraphView {
         self.links_of(node)
             .iter()
             .filter_map(|&link| {
-                let (from, to) = self.link_ends(link)?;
-                let middle = from.midpoint(to).to_array();
+                let middle = self.caption_point(link)?.to_array();
                 if camera.is_behind_near_plane(middle) {
                     return None;
                 }

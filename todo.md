@@ -136,14 +136,16 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] Switching between the workflows of a folder (`[`, `]`, `O`). (5 Dec 2026)
 - [x] Bug fixed: without a layout file, containers spilled over their neighbours (8 pairs in Order
   Processing, 2,364 in the 3,000-node test flow). (5 Dec 2026)
-- [ ] A layout file that places only some nodes: the others are still placed automatically and may land
-  on the placed ones.
+- [x] A layout file that places only some nodes: the others now move aside for those. (5 Dec 2026)
+  Saved positions that overlap each other are left as saved.
 - [x] Left-to-right layout (`FORGE_FLOW_DIRECTION=right`). (5 Dec 2026)
 - [x] Dimming around a container zoomed into, around a selection and around search results.
   (5 Dec 2026)
 - [x] Keys as in the originals; `G`, PageUp and PageDown are extra. (5 Dec 2026)
 - [x] A hands-on comparison, then the original viewers retired. (5 Dec 2026)
-- [ ] Relations between the same two tables draw on top of each other.
+- [x] Relations between the same two tables run side by side, with their cardinalities staggered.
+  (5 Dec 2026)
+- [ ] A relation from a table to itself is not drawn (its two ends are the same point).
 
 ### M3: A richer engine (18 to 30 days)
 

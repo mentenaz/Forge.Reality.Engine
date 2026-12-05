@@ -1128,7 +1128,8 @@ fn order_within_layers(layer: &[usize], edges: &[(usize, usize)]) -> (Vec<usize>
 /// Positions for sibling nodes: the layout file when it has an entry, and
 /// otherwise a layered placement following `runAfter` order, spaced by each
 /// member's size (`sizes` is indexed by node) so that containers, which are
-/// far larger than steps, do not spill over their neighbours.
+/// far larger than steps, do not spill over their neighbours. Where the layout
+/// file places only some members, the rest make way for those.
 fn group_positions(
     members: &[usize],
     sizes: &[[f32; 2]],
@@ -1201,15 +1202,18 @@ fn group_positions(
         along_at += depth + config.stage_gap;
     }
 
-    let mut positions: Vec<[f32; 2]> = members
+    let saved: Vec<Option<[f32; 2]>> = members
+        .iter()
+        .map(|&index| layout.and_then(|layout| layout.position(&workflow.nodes[index].path)))
+        .collect();
+    let mut positions: Vec<[f32; 2]> = saved
         .iter()
         .zip(automatic)
-        .map(|(&index, automatic)| {
-            layout
-                .and_then(|layout| layout.position(&workflow.nodes[index].path))
-                .unwrap_or(automatic)
-        })
+        .map(|(saved, automatic)| saved.unwrap_or(automatic))
         .collect();
+    if saved.iter().any(Option::is_some) {
+        make_way(&mut positions, &saved, &size, across, config.sibling_gap);
+    }
 
     // Keep children inside their container's padding.
     if !is_root && !positions.is_empty() {
@@ -1222,6 +1226,50 @@ fn group_positions(
         }
     }
     positions
+}
+
+/// Moves each member without a saved position across the flow until it is clear
+/// of the saved ones and of those moved before it, by at least half of `gap`.
+fn make_way(
+    positions: &mut [[f32; 2]],
+    saved: &[Option<[f32; 2]>],
+    size: &impl Fn(usize) -> [f32; 2],
+    across: usize,
+    gap: f32,
+) {
+    let along = 1 - across;
+    let clearance = gap / 2.0;
+    let (mut settled, mut waiting): (Vec<usize>, Vec<usize>) =
+        (0..positions.len()).partition(|&member| saved[member].is_some());
+    waiting.sort_by(|&a, &b| {
+        positions[a][along]
+            .total_cmp(&positions[b][along])
+            .then(positions[a][across].total_cmp(&positions[b][across]))
+    });
+    for member in waiting {
+        let extent = size(member);
+        let mut at = positions[member];
+        // Whether the member, put at `at`, would crowd `other` on `axis`.
+        let crowds = |at: [f32; 2], other: usize, positions: &[[f32; 2]], axis: usize| {
+            positions[other][axis] < at[axis] + extent[axis] + clearance
+                && at[axis] < positions[other][axis] + size(other)[axis] + clearance
+        };
+        // Those level with this one, in order across the flow: one pass
+        // through them finds the first gap wide enough.
+        let mut level: Vec<usize> = settled
+            .iter()
+            .copied()
+            .filter(|&other| crowds(at, other, positions, along))
+            .collect();
+        level.sort_by(|&a, &b| positions[a][across].total_cmp(&positions[b][across]));
+        for other in level {
+            if crowds(at, other, positions, across) {
+                at[across] = positions[other][across] + size(other)[across] + gap;
+            }
+        }
+        positions[member] = at;
+        settled.push(member);
+    }
 }
 
 #[cfg(test)]
@@ -1487,6 +1535,53 @@ mod tests {
                 assert_eq!(overlapping_siblings(&scene), [], "{direction:?}");
             }
         }
+    }
+
+    #[test]
+    fn steps_without_a_saved_position_make_way_for_those_with_one() {
+        let workflow = nested();
+        let paths: Vec<&str> = workflow.nodes.iter().map(|n| n.path.as_str()).collect();
+        let spots = [[24, 24], [200, 160], [420, 420], [24, 700]];
+        for direction in [FlowDirection::Down, FlowDirection::Right] {
+            let config = WorkflowLayoutConfig {
+                direction,
+                ..WorkflowLayoutConfig::default()
+            };
+            for path in &paths {
+                for [x, y] in spots {
+                    let layout = parse_workflow_layout(&format!(
+                        r#"{{"positions":{{"{path}":[{x},{y}]}}}}"#
+                    ))
+                    .expect("valid layout");
+                    let scene =
+                        WorkflowScene::with_config(workflow.clone(), Some(&layout), &config);
+                    assert_eq!(
+                        overlapping_siblings(&scene),
+                        [],
+                        "{path} at {x},{y} {direction:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn saved_positions_are_kept_while_the_others_make_way() {
+        let workflow = nested();
+        // Two saved far apart, one of them where the automatic layout starts.
+        let layout = parse_workflow_layout(r#"{"positions":{"end":[24,24],"small":[2000,24]}}"#)
+            .expect("valid layout");
+        let config = WorkflowLayoutConfig::default();
+        let scene = WorkflowScene::with_config(workflow.clone(), Some(&layout), &config);
+        assert_eq!(overlapping_siblings(&scene), []);
+        let transform = |path: &str| {
+            let node = workflow.nodes.iter().position(|n| n.path == path);
+            scene.placements()[node.expect("node")].transform
+        };
+        let (end, small) = (transform("end"), transform("small"));
+        let pixel = end.scale[0] * 2.0 / config.node_width;
+        assert!(((small.translation[0] - end.translation[0]) / pixel - 1976.0).abs() < 0.5);
+        assert!((small.translation[2] - end.translation[2]).abs() < 1.0e-5);
     }
 
     #[test]
