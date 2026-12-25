@@ -310,16 +310,17 @@ fn main() {
             KeyBinding::new("3", Large, context),
         ]);
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
-        if let Err(error) = cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| StressDemo::new(window, cx)),
-        ) {
-            eprintln!("Could not open the stress demo window: {error}");
-            return;
-        }
-        cx.activate(true);
+        );
+        cx.spawn(async move |cx| match window.await {
+            Ok(_) => cx.update(|cx| cx.activate(true)),
+            Err(error) => eprintln!("Could not open the stress demo window: {error}"),
+        })
+        .detach();
     });
 }

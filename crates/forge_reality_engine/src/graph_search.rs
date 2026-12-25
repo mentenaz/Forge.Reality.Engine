@@ -96,6 +96,21 @@ impl SearchBox {
         }
     }
 
+    /// Replaces the query, as a host with its own text field does, and
+    /// searches again if it changed. Control characters are dropped and a
+    /// query that is too long is cut.
+    pub fn set_query(&mut self, view: &GraphView, text: &str) {
+        let query: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_QUERY)
+            .collect();
+        if query != self.query {
+            self.query = query;
+            self.refresh(view);
+        }
+    }
+
     pub fn backspace(&mut self, view: &GraphView) {
         if self.query.pop().is_some() {
             self.refresh(view);
@@ -242,6 +257,23 @@ mod tests {
         search.type_text(&view, "\u{8}\r\t");
         assert_eq!(search.query(), "order_");
         search.type_text(&view, &"x".repeat(500));
+        assert_eq!(search.query().chars().count(), MAX_QUERY);
+    }
+
+    #[test]
+    fn a_whole_query_can_be_set_and_the_choice_stays_while_it_is_unchanged() {
+        let view = schema();
+        let mut search = SearchBox::new();
+        search.set_query(&view, "ord\ner");
+        assert_eq!(search.query(), "order");
+        assert_eq!(search.hits().len(), 60);
+        search.step(3);
+        search.set_query(&view, "order");
+        assert_eq!(search.cursor, 3);
+        search.set_query(&view, "custom");
+        assert_eq!(search.cursor, 0);
+        assert_eq!(search.chosen().expect("found").text, "customers");
+        search.set_query(&view, &"x".repeat(500));
         assert_eq!(search.query().chars().count(), MAX_QUERY);
     }
 

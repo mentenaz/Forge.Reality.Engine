@@ -4,6 +4,11 @@ A plan for showing Forge Super's workflows and database schemas in 3D with this 
 5 December 2026 from a reading of Forge Super at `6df1bd74a4` (4 December 2026) and this repository
 at `38cc655`. Nothing in Forge Super was changed.
 
+**Updated 25 December 2026:** Forge Super now takes GPUI from `mentenaz/gpui` and `gpui-component`
+from `mentenaz/gpui-kit`, and this repository pins the same two revisions, so stage 1 (moving the
+pins) is done. The compatibility check below and the references to the older layout of Forge Super
+have not been redone.
+
 ## 1. Summary
 
 - **Add a 3D view beside the existing editors. Do not replace `gpui_flow`.** The Designer is an

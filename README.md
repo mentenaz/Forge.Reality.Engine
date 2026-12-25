@@ -123,8 +123,8 @@ is timed separately. The GPUI stress example and WGPU viewer use the same scene
 generator. These are renderer-specific timing breakdowns, not a direct
 apples-to-apples comparison of complete GPUI and WGPU frame cost.
 
-The GPUI and GPUI platform dependencies are pinned to the same Mentenaz
-Forge Super Git revision. When integrating the library into that workspace,
+GPUI and the `gpui-component` library are pinned to the Git revisions that
+Mentenaz Forge Super uses. When integrating the library into that workspace,
 remove the demo's Git dependencies and use the host workspace's
 `gpui.workspace = true` dependency in the UI adapter.
 

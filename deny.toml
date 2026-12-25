@@ -12,14 +12,14 @@ version = 2
 # Known-vulnerable or unmaintained dependencies fail the check. Add an entry
 # to `ignore` only with a written reason and a date to revisit.
 # These five are "unmaintained" notices (not vulnerabilities) for crates that
-# GPUI pulls in (font parsing, Linux desktop integration, timestamps). There
+# GPUI and gpui-component pull in (font parsing, Linux desktop integration). There
 # is no upgrade to move to; revisit when the GPUI pin moves, or by 2027-03-01.
 ignore = [
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; via GPUI text shaping" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained; via GPUI's Linux desktop support" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained; via GPUI's Linux desktop support" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained; via GPUI's Linux desktop support" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; via GPUI" },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained; via gpui-component" },
 ]
 
 [licenses]
@@ -53,11 +53,14 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The two git pins the roadmap calls out: wgpu (the revision Forge Super uses)
-# and Forge Super itself (GPUI). Adding a git source needs a reason.
+# The git pins: wgpu for the renderer, and the GPUI and component library that
+# Forge Super uses. Adding a git source needs a reason.
 allow-git = [
     "https://github.com/gfx-rs/wgpu",
-    "https://github.com/mentenaz/mentenaz.Forge.Super",
+    "https://github.com/mentenaz/gpui",
+    "https://github.com/mentenaz/gpui-kit",
+    # Forge Super patches this in for GPUI's Linux process handling.
+    "https://github.com/zed-industries/async-process",
     # Pulled in by GPUI itself (Zed's forks, each pinned to a commit); not
     # direct dependencies of this workspace.
     "https://github.com/zed-industries/oo7",

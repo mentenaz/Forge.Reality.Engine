@@ -40,10 +40,14 @@ use forge_reality_engine::{
 use forge_reality_renderer_wgpu::{FrameTarget, GpuMeshRenderer};
 use gpu_frames::Frames;
 use gpui::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, FocusHandle, ImageSource, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, RenderImage,
-    ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb,
-    rgba, size,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
+    ImageSource, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Render, RenderImage, ScrollDelta, ScrollEvent, Subscription, Window,
+    WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, rgba, size,
+};
+use gpui_component::{
+    Root, Theme, ThemeMode,
+    input::{InputEvent, InputState},
 };
 use gpui_platform::application;
 use graph_ui::{
@@ -360,6 +364,9 @@ struct Host {
     press: Option<Press>,
     search: SearchBox,
     searching: bool,
+    /// The text field of the search panel.
+    query_input: Entity<InputState>,
+    _query_changes: Subscription,
     /// The query and chosen result the dimming shows, while searching.
     matched: Option<(String, usize)>,
     menu: Option<(Menu, [f32; 2])>,
@@ -384,6 +391,15 @@ impl Host {
         } = opened;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let query_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name, column or type"));
+        let query_changes = cx.subscribe(&query_input, |host, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = input.read(cx).value();
+                host.search.set_query(host.state.view(), &text);
+                cx.notify();
+            }
+        });
         match Upload::of(&state) {
             Ok(upload) => {
                 cx.spawn_in(window, async move |this, cx| {
@@ -428,6 +444,8 @@ impl Host {
             press: None,
             search: SearchBox::new(),
             searching: false,
+            query_input,
+            _query_changes: query_changes,
             matched: None,
             menu: None,
             show_map: true,
@@ -1046,31 +1064,13 @@ impl Host {
             self.picker_key(key, window, cx);
             return;
         }
+        // The search panel's text field has the keyboard.
         if self.searching {
-            match key {
-                "escape" => self.searching = false,
-                "enter" => self.take_result(window, cx),
-                "up" => self.search.step(-1),
-                "down" => self.search.step(1),
-                "pageup" => self.search.step(-10),
-                "pagedown" => self.search.step(10),
-                "backspace" => self.search.backspace(self.state.view()),
-                _ if modifiers.control || modifiers.platform || modifiers.alt => {}
-                _ => {
-                    let typed = match &event.keystroke.key_char {
-                        Some(text) => text.as_str(),
-                        None if key == "space" => " ",
-                        None => "",
-                    };
-                    self.search.type_text(self.state.view(), typed);
-                }
-            }
-            cx.notify();
             return;
         }
         match key {
-            "f" if modifiers.control => self.open_search(),
-            "/" => self.open_search(),
+            "f" if modifiers.control => self.open_search(window, cx),
+            "/" => self.open_search(window, cx),
             "f" => self.look_from(Camera::front(), window, cx),
             "t" => self.look_from(Camera::top(), window, cx),
             "i" => self.look_from(Camera::isometric(), window, cx),
@@ -1102,11 +1102,23 @@ impl Host {
         cx.notify();
     }
 
-    fn open_search(&mut self) {
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = SearchBox::new();
         self.searching = true;
         self.menu = None;
         self.picker = None;
+        self.query_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        // Or the key that opened the search is typed into it.
+        cx.stop_propagation();
+    }
+
+    fn step_search(&mut self, by: isize, cx: &mut Context<Self>) {
+        self.search.step(by);
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn left_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1349,6 +1361,10 @@ impl Render for Host {
         // The first frame, and a new one after the window is resized.
         self.request_frame(window, cx);
         let [width, height] = self.window.0;
+        // However the search was closed, the keys belong to the view again.
+        if !self.searching && self.query_input.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         let mut root = div()
             .size_full()
             .relative()
@@ -1518,9 +1534,12 @@ fn main() -> anyhow::Result<()> {
         no_names,
     } = parse_arguments(&arguments)?;
     let opened = open(&path)?;
-    application().run(move |cx: &mut App| {
+    let app = application().with_assets(gpui_component_assets::Assets);
+    app.run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        let opened = cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(if maximized {
                     WindowBounds::Maximized(bounds)
@@ -1529,20 +1548,24 @@ fn main() -> anyhow::Result<()> {
                 }),
                 ..Default::default()
             },
-            |window, cx| {
-                cx.new(|cx| {
+            move |window, cx| {
+                let host = cx.new(|cx| {
                     let mut host = Host::new(opened, measure, window, cx);
                     host.show_map = !no_map;
                     host.show_names = !no_names;
                     host
-                })
+                });
+                cx.new(|cx| Root::new(host, window, cx))
             },
         );
-        if let Err(error) = opened {
-            eprintln!("Could not open the window: {error:#}");
-            cx.quit();
-        }
-        cx.activate(true);
+        cx.spawn(async move |cx| match window.await {
+            Ok(_) => cx.update(|cx| cx.activate(true)),
+            Err(error) => {
+                eprintln!("Could not open the window: {error:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
     Ok(())
 }

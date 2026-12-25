@@ -58,6 +58,6 @@ Key invariants:
 - Mesh faces must be counterclockwise when viewed from outside. `Mesh::project` depth-sorts faces and emits deduplicated edges only for front-facing faces.
 - `build_stress_scene` is shared by the GPUI stress example, the WGPU viewer and the benchmarks; keep it shared so renderer inputs stay comparable.
 - Keep the engine crate independent of GPUI/UI frameworks. GPUI event handling and painting live in the demo or a UI adapter.
-- `gpui` and `gpui_platform` are pinned to the same Forge Super Git revision in the root `Cargo.toml`; keep both on that rev and never swap in crates.io versions. The WGPU crate pins the same `wgpu` Git revision as Forge Super. When integrating into Forge Super, use the host's `gpui.workspace` dependency rather than a second GPUI source.
+- `gpui`/`gpui_platform` (from `mentenaz/gpui`) and `gpui-component` (from `mentenaz/gpui-kit`) are pinned in the root `Cargo.toml` to the revisions Forge Super uses; move them together, keep the `[patch.crates-io]` entries on the same GPUI rev, and never swap in crates.io versions. The WGPU crate has its own `wgpu` Git pin, separate from the one GPUI uses. When integrating into Forge Super, use the host's `gpui.workspace` dependency rather than a second GPUI source.
 - Keep changes focused, avoid panic-based error handling in new code, and add tests for changed engine behavior.
 - Benchmark timings measure different work per renderer (e.g. GPUI includes face sorting/path painting; WGPU measures encode/submit), so they are directional, not apples-to-apples.

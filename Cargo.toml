@@ -25,5 +25,24 @@ unwrap_used = "warn"
 
 [workspace.dependencies]
 forge_reality_engine = { package = "forge-reality-engine", path = "crates/forge_reality_engine", version = "0.1.0" }
-gpui = { git = "https://github.com/mentenaz/mentenaz.Forge.Super.git", rev = "63894e4e6689bc008f360e47dbec96674ae850ab", default-features = false }
-gpui_platform = { git = "https://github.com/mentenaz/mentenaz.Forge.Super.git", rev = "63894e4e6689bc008f360e47dbec96674ae850ab" }
+gpui = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f", default-features = false }
+gpui-component = { git = "https://github.com/mentenaz/gpui-kit.git", rev = "65d198bf4edb864a9c1e6707c8f00b8b98878936" }
+gpui-component-assets = { package = "gpui-kit-assets", git = "https://github.com/mentenaz/gpui-kit.git", rev = "65d198bf4edb864a9c1e6707c8f00b8b98878936" }
+gpui_platform = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+
+# As in Forge Super: gpui-component asks for GPUI from crates.io, so point
+# that at the same GPUI as above, and take its fork of async-process.
+[patch.crates-io]
+gpui = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui-macros = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_platform = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_platform_apple = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_platform_web = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_sum_tree = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_shared_string = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_util = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_refineable = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_http_client = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_scheduler = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+gpui_renderer_wgpu = { git = "https://github.com/mentenaz/gpui", rev = "e3e510784b07f581ee29936e4de624d29289e06f" }
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "38a7dba2fd347920788adf3d7b69e87b393af757" }

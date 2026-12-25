@@ -7,6 +7,10 @@ use gpui::{
     AnyElement, Context, IntoElement, MouseButton, PathBuilder, canvas, div, point, prelude::*, px,
     rgb, rgba,
 };
+use gpui_component::{
+    Icon, IconName, Sizable as _,
+    input::{Enter, Escape, Input, MoveDown, MovePageDown, MovePageUp, MoveUp},
+};
 
 use crate::Host;
 
@@ -192,12 +196,39 @@ pub(crate) fn inspector_element(
 
 impl Host {
     pub(crate) fn search_element(&self, height: f32, cx: &mut Context<Self>) -> AnyElement {
-        let rows = Self::search_rows(height);
+        // One line less, as the text field is taller than a line.
+        let rows = Self::search_rows(height).saturating_sub(1);
         let lines = self.search.lines(rows);
         panel(("search", 0), height)
             .overflow_hidden()
             .on_scroll(cx.listener(Self::scroll_search))
+            // These keys work the list, so take them before the text field.
+            .capture_action(cx.listener(|host, _: &MoveUp, _, cx| host.step_search(-1, cx)))
+            .capture_action(cx.listener(|host, _: &MoveDown, _, cx| host.step_search(1, cx)))
+            .capture_action(cx.listener(|host, _: &MovePageUp, _, cx| host.step_search(-10, cx)))
+            .capture_action(cx.listener(|host, _: &MovePageDown, _, cx| host.step_search(10, cx)))
+            .capture_action(cx.listener(|host, _: &Enter, window, cx| {
+                cx.stop_propagation();
+                host.take_result(window, cx);
+            }))
+            .capture_action(cx.listener(|host, _: &Escape, _, cx| {
+                cx.stop_propagation();
+                host.searching = false;
+                cx.notify();
+            }))
             .children(lines.into_iter().enumerate().map(|(number, line)| {
+                // The second line is the query: a real text field.
+                if number == 1 {
+                    return div()
+                        .py_1()
+                        .child(
+                            Input::new(&self.query_input)
+                                .small()
+                                .prefix(Icon::new(IconName::Search))
+                                .cleanable(true),
+                        )
+                        .into_any_element();
+                }
                 let result = self.search.result_at(number, rows);
                 let chosen = line.starts_with("> ");
                 let mut row = div()
@@ -225,7 +256,7 @@ impl Host {
                         row = row.bg(rgb(HIGHLIGHT));
                     }
                 }
-                row
+                row.into_any_element()
             }))
             .into_any_element()
     }

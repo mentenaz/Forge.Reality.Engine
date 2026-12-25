@@ -14,6 +14,17 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Changed
+
+- GPUI now comes from `mentenaz/gpui` at `e3e5107840` (was Forge Super `63894e4`), as Forge Super
+  itself does.
+- The search panel of `forge-reality-graph-gpui` has a text field from `gpui-component`, with a
+  cursor, selection, paste and a clear button. In the engine, `SearchBox::set_query`.
+
+### Security
+
+- `serde_json` 1.0.157, for RUSTSEC-2026-0649, -0650 and -0659.
+
 ### Added
 
 - `forge-reality-graph-gpui` now dims what is unrelated to the selection, outside a container zoomed

@@ -106,12 +106,14 @@ engine.
 
 ## Dependency and integration decisions
 
-The root `Cargo.toml` pins `gpui` and `gpui_platform` to the same Forge Super
-Git revision. Keep both dependencies on the same revision. Do not substitute
-published crates.io versions: they are not the source/version this prototype
-has been checked against.
+The root `Cargo.toml` pins GPUI (`mentenaz/gpui`) and `gpui-component`
+(`mentenaz/gpui-kit`) to the revisions Forge Super uses, and patches the
+crates.io GPUI that the component library asks for to the same revision. Move
+them together. Do not substitute published crates.io versions: they are not the
+source/version this prototype has been checked against.
 
-The WGPU renderer pins the same `wgpu` Git revision used by Forge Super.
+The WGPU renderer has its own `wgpu` Git pin. GPUI brings its own `wgpu`
+release, and only pixels copied through CPU memory pass between the two.
 The GPUI preview reuses the demo's pinned GPUI dependencies and presents
 WGPU's offscreen readback through a GPUI image. This is a compatibility
 prototype, not a zero-copy integration.

@@ -8,8 +8,9 @@ Read `docs/ENGINE_CONTEXT.md` before changing the engine or demo.
 - Keep the GPUI desktop prototype in `examples/gpui_demo`.
 - Keep camera, mesh, transform, and projection math in the engine crate;
   presentation and GPUI event handling belong in the demo or a UI adapter.
-- GPUI dependencies are pinned to the Forge Super Git revision in the root
-  `Cargo.toml`. Do not replace them with crates.io versions.
+- GPUI and `gpui-component` are pinned in the root `Cargo.toml` to the revisions
+  Forge Super uses (`mentenaz/gpui` and `mentenaz/gpui-kit`). Do not replace
+  them with crates.io versions.
 - When integrating this library into Forge Super, use the host workspace's
   GPUI dependency rather than adding a second GPUI source.
 - The GPUI demo still projects and paints geometry on the CPU. The separate
