@@ -21,6 +21,8 @@ wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767
 
 [dev-dependencies]
 anyhow = "1"
+# Reads and writes the reference pictures of the golden-image tests.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 # Only to check the shaders in tests, which have no GPU; keep on wgpu's rev.
 naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }
 pollster = "0.4"

@@ -14,6 +14,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Testing
+
+- Golden-image tests for the WGPU renderer (`tests/golden.rs`), drawn with Windows' software
+  adapter so they need no graphics card and run in CI. The renderer gains `new_software`.
+
 ### Changed
 
 - The WGPU renderer returns its own `RenderError` instead of `anyhow::Error`, so a host can tell a

@@ -124,23 +124,34 @@ pub struct GpuMeshRenderer {
 
 impl GpuMeshRenderer {
     pub async fn new() -> Result<Self, RenderError> {
-        Self::new_offscreen(COLOR_FORMAT).await
+        Self::new_offscreen(COLOR_FORMAT, false).await
+    }
+
+    /// An offscreen renderer on the system's software adapter (WARP on
+    /// Windows), which needs no graphics card and draws the same on every
+    /// machine. Far slower; for tests and machines without a GPU. Fails where
+    /// there is no such adapter.
+    pub async fn new_software() -> Result<Self, RenderError> {
+        Self::new_offscreen(COLOR_FORMAT, true).await
     }
 
     /// An offscreen renderer that writes pixels in blue, green, red, alpha
     /// order, for hosts that want them that way. Use it with a
     /// [`FrameTarget`]; the `render_rgba` family refuses.
     pub async fn new_bgra() -> Result<Self, RenderError> {
-        Self::new_offscreen(wgpu::TextureFormat::Bgra8Unorm).await
+        Self::new_offscreen(wgpu::TextureFormat::Bgra8Unorm, false).await
     }
 
-    async fn new_offscreen(surface_format: wgpu::TextureFormat) -> Result<Self, RenderError> {
+    async fn new_offscreen(
+        surface_format: wgpu::TextureFormat,
+        software: bool,
+    ) -> Result<Self, RenderError> {
         let instance = wgpu::Instance::default();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: None,
-                force_fallback_adapter: false,
+                force_fallback_adapter: software,
                 apply_limit_buckets: false,
             })
             .await

@@ -20,8 +20,9 @@ env:
 # The toolchain comes from rust-toolchain.toml (compiler, rustfmt, clippy).
 # setup-rust-toolchain also caches dependencies and turns warnings into errors.
 #
-# GPU tests: no test creates a GPU device or a window, so every test runs on
-# every runner. Examples and binaries that need an adapter or a window
+# GPU tests: no test needs a graphics card or a window. The renderer's
+# golden-image tests draw with Windows' software adapter and so run in the
+# Windows job only. Examples and binaries that need an adapter or a window
 # (render_scene, window_viewer, benchmark, the GPUI viewers) are compiled by
 # `cargo clippy --all-targets` but never run.
 
@@ -46,6 +47,14 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --workspace
+      # What the golden-image tests drew, and where it differs.
+      - name: Keep the pictures that differ
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: golden-differences
+          path: target/tmp/golden
+          if-no-files-found: ignore
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
