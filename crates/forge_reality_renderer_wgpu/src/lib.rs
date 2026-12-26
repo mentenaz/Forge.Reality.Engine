@@ -29,12 +29,6 @@ use crate::timing::{
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const BYTES_PER_PIXEL: u32 = 4;
-const CLEAR_COLOR: wgpu::Color = wgpu::Color {
-    r: 0.027,
-    g: 0.067,
-    b: 0.122,
-    a: 1.0,
-};
 
 struct DepthTarget {
     _texture: wgpu::Texture,
@@ -107,6 +101,9 @@ pub struct GpuMeshRenderer {
     line_width: f32,
     /// See `set_connection_fade`.
     fade: (f32, Option<u32>),
+    /// See `set_theme_colors`.
+    background: [f32; 3],
+    highlight: [f32; 3],
     /// Text to draw over the frame being rendered.
     connections: ConnectionLayer,
     inspector: InspectorResources,
@@ -252,6 +249,8 @@ impl GpuMeshRenderer {
             edges_visible: false,
             line_width: 1.0,
             fade: (1.0, None),
+            background: camera::BACKGROUND,
+            highlight: camera::HIGHLIGHT,
             connections,
             inspector,
             adapter_name,
@@ -427,10 +426,25 @@ impl GpuMeshRenderer {
         self.fade = (strength, kept);
     }
 
+    /// Sets, as 0xRRGGBB, what following frames are cleared to and dimmed
+    /// things fade into, and the color of the selected object and connection.
+    /// The defaults suit a dark window.
+    pub fn set_theme_colors(&mut self, background: u32, highlight: u32) {
+        self.background = channels(background);
+        self.highlight = channels(highlight);
+    }
+
+    fn clear_color(&self) -> wgpu::Color {
+        let [r, g, b] = self.background.map(f64::from);
+        wgpu::Color { r, g, b, a: 1.0 }
+    }
+
     /// The camera uniform with this renderer's drawing settings.
     fn uniform(&self, camera: &Camera, width: u32, height: u32) -> CameraUniform {
         let mut uniform = camera_uniform(camera, width, height, self.selected_object);
         uniform.focus[3] = self.line_width;
+        uniform.background = camera::opaque(self.background);
+        uniform.highlight = camera::opaque(self.highlight);
         let (strength, kept) = self.fade;
         uniform.style = [
             strength,
@@ -768,8 +782,10 @@ impl GpuMeshRenderer {
             )
         };
         {
-            let (colors, depth_attachment) =
-                attachments(wgpu::LoadOp::Clear(CLEAR_COLOR), wgpu::LoadOp::Clear(1.0));
+            let (colors, depth_attachment) = attachments(
+                wgpu::LoadOp::Clear(self.clear_color()),
+                wgpu::LoadOp::Clear(1.0),
+            );
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("forge_reality_depth_pass"),
                 color_attachments: &colors,
@@ -1053,6 +1069,12 @@ impl GpuMeshRenderer {
     }
 }
 
+/// The red, green and blue of 0xRRGGBB, each from 0 to 1.
+fn channels(color: u32) -> [f32; 3] {
+    let [_, r, g, b] = color.to_be_bytes();
+    [r, g, b].map(|value| f32::from(value) / 255.0)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::camera::{camera_uniform, shader_project_point};
@@ -1087,6 +1109,12 @@ mod tests {
         assert_eq!(choose(&[Bgra8UnormSrgb, Bgra8Unorm]), Some(Bgra8Unorm));
         assert_eq!(choose(&[Bgra8UnormSrgb]), Some(Bgra8UnormSrgb));
         assert_eq!(choose(&[]), None);
+    }
+
+    #[test]
+    fn theme_colors_are_read_as_red_green_blue() {
+        assert_eq!(crate::channels(0x00ff_0000), [1.0, 0.0, 0.0]);
+        assert_eq!(crate::channels(0x0000_00ff), [0.0, 0.0, 1.0]);
     }
 
     #[test]

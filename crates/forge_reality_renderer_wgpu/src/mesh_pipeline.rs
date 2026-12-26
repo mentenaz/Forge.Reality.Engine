@@ -27,6 +27,9 @@ struct Camera {
     viewport: vec4<f32>,
     // The point the camera looks at.
     focus: vec4<f32>,
+    style: vec4<f32>,
+    background: vec4<f32>,
+    highlight: vec4<f32>,
 };
 
 // World to view space by a unit quaternion (xyz, w).
@@ -93,12 +96,12 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let diffuse = max(dot(normalize(input.normal), light_direction), 0.0);
     let lighting = 0.28 + 0.72 * diffuse;
     if input.object_id == camera.viewport.w {
-        return mix(input.color * lighting, vec4<f32>(1.0, 0.78, 0.12, 1.0), 0.72);
+        return mix(input.color * lighting, camera.highlight, 0.72);
     }
     let lit = input.color.rgb * lighting;
     if input.dimmed > 0.5 {
         // Mostly background.
-        return vec4<f32>(mix(vec3<f32>(0.027, 0.067, 0.122), lit, 0.3), input.color.a);
+        return vec4<f32>(mix(camera.background.rgb, lit, 0.3), input.color.a);
     }
     return vec4<f32>(lit, input.color.a);
 }
@@ -114,6 +117,9 @@ struct Camera {
     viewport: vec4<f32>,
     // The point the camera looks at.
     focus: vec4<f32>,
+    style: vec4<f32>,
+    background: vec4<f32>,
+    highlight: vec4<f32>,
 };
 
 // World to view space by a unit quaternion (xyz, w).
@@ -178,7 +184,7 @@ fn fragment_edge() -> @location(0) vec4<f32> {
 
 @fragment
 fn fragment_main() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 0.78, 0.12, 1.0);
+    return camera.highlight;
 }
 "#;
 

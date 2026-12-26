@@ -12,11 +12,34 @@ use crate::{Camera, ConnectionBatch, GraphView, Moved, Projection};
 pub const MARKED_LINK_COLOR: u32 = 0xffc71f;
 /// How much of its color a connection keeps when it leads to something dimmed.
 const DIMMED_LINK: f32 = 0.3;
-/// The background dimmed things fade into.
-const BACKGROUND: u32 = 0x07111f;
 /// How strongly connections show in a graph with more than `DENSE_LINKS`.
 const DENSE_STRENGTH: f32 = 0.5;
 const DENSE_LINKS: usize = 3000;
+
+/// The colors a graph is drawn in that depend on what is behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GraphTheme {
+    /// What the picture is drawn over and dimmed things fade into (0xRRGGBB).
+    pub background: u32,
+    /// The color of what belongs to the selection.
+    pub marked: u32,
+    /// How much of their brightness connections keep, so they stand out from a
+    /// pale background.
+    pub link_shade: f32,
+}
+
+impl GraphTheme {
+    pub const DARK: Self = Self {
+        background: 0x07111f,
+        marked: MARKED_LINK_COLOR,
+        link_shade: 1.0,
+    };
+    pub const LIGHT: Self = Self {
+        background: 0xe9eef5,
+        marked: 0xd9720a,
+        link_shade: 0.65,
+    };
+}
 
 /// What is selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,12 +59,13 @@ pub struct GraphState {
     matches: Option<(usize, Vec<bool>)>,
     /// For each node, whether it is drawn dimmed.
     dimmed: Vec<bool>,
+    theme: GraphTheme,
 }
 
 /// `color` faded toward the background, keeping `share` of it.
-fn faded(color: u32, share: f32) -> u32 {
+fn faded(color: u32, background: u32, share: f32) -> u32 {
     [16, 8, 0].into_iter().fold(0, |mixed, shift| {
-        let from = ((BACKGROUND >> shift) & 0xff) as f32;
+        let from = ((background >> shift) & 0xff) as f32;
         let to = ((color >> shift) & 0xff) as f32;
         mixed | ((from + (to - from) * share).round() as u32) << shift
     })
@@ -63,6 +87,7 @@ impl GraphState {
             scope: None,
             matches: None,
             dimmed,
+            theme: GraphTheme::DARK,
         })
     }
 
@@ -137,14 +162,27 @@ impl GraphState {
         }
     }
 
+    pub fn theme(&self) -> GraphTheme {
+        self.theme
+    }
+
+    /// Draws for another background and returns the connections recolored.
+    pub fn set_theme(&mut self, theme: GraphTheme) -> Vec<usize> {
+        self.theme = theme;
+        self.restyle()
+    }
+
     fn color(&self, link: usize) -> u32 {
-        let plain = self.view.link_color(link);
+        // Toward black by the theme's shade.
+        let plain = faded(self.view.link_color(link), 0, self.theme.link_shade);
         let Some((from, to)) = self.view.link(link) else {
             return plain;
         };
         match self.selection {
-            Some(Selection::Node(node)) if from == node || to == node => MARKED_LINK_COLOR,
-            _ if self.is_dimmed(from) || self.is_dimmed(to) => faded(plain, DIMMED_LINK),
+            Some(Selection::Node(node)) if from == node || to == node => self.theme.marked,
+            _ if self.is_dimmed(from) || self.is_dimmed(to) => {
+                faded(plain, self.theme.background, DIMMED_LINK)
+            }
             _ => plain,
         }
     }
@@ -381,6 +419,28 @@ mod tests {
             None,
         ));
         GraphState::new(view).expect("state")
+    }
+
+    #[test]
+    fn a_theme_recolors_every_connection_and_can_be_undone() {
+        let mut state = state();
+        let all = state.view().link_count();
+        let dark: Vec<u32> = (0..all)
+            .map(|link| state.batch().vertices_of(link)[0].color)
+            .collect();
+        assert!(state.set_theme(GraphTheme::DARK).is_empty());
+        assert_eq!(state.set_theme(GraphTheme::LIGHT).len(), all);
+        let (from, _) = state.view().link(0).expect("link");
+        state.select(Some(Selection::Node(from)));
+        assert_eq!(
+            state.batch().vertices_of(0)[0].color,
+            GraphTheme::LIGHT.marked
+        );
+        state.select(None);
+        state.set_theme(GraphTheme::DARK);
+        for (link, color) in dark.into_iter().enumerate() {
+            assert_eq!(state.batch().vertices_of(link)[0].color, color);
+        }
     }
 
     fn marked(state: &GraphState, link: usize) -> bool {

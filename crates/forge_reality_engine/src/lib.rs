@@ -35,7 +35,7 @@ pub use graph_detail::NodeLabel;
 pub use graph_map::GraphMap;
 pub use graph_menu::{Menu, MenuAction};
 pub use graph_search::{SearchBox, SearchHit};
-pub use graph_session::{GraphState, MARKED_LINK_COLOR, Selection};
+pub use graph_session::{GraphState, GraphTheme, MARKED_LINK_COLOR, Selection};
 pub use graph_view::{GraphView, Moved};
 pub use minimap::Minimap;
 pub use obj::{ObjParseError, parse_obj};

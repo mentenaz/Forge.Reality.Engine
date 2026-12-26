@@ -14,6 +14,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Added
+
+- Light and dark themes in `forge-reality-graph-gpui`: `L` switches, `--light` starts in light. The
+  renderer has `set_theme_colors` and the engine `GraphTheme`.
+
 ### Changed
 
 - GPUI now comes from `mentenaz/gpui` at `e3e5107840` (was Forge Super `63894e4`), as Forge Super

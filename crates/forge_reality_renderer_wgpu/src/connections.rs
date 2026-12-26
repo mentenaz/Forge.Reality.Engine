@@ -22,6 +22,8 @@ struct Camera {
     focus: vec4<f32>,
     // Strength, and the color always drawn in full.
     style: vec4<f32>,
+    background: vec4<f32>,
+    highlight: vec4<f32>,
 };
 
 // World to view space by a unit quaternion (xyz, w).
@@ -154,7 +156,7 @@ fn place(segment: Segment, corner: u32) -> VertexOutput {
     if f32(color) == camera.style.y {
         strength = 1.0;
     }
-    output.color = mix(vec3<f32>(0.027, 0.067, 0.122), full, strength);
+    output.color = mix(camera.background.rgb, full, strength);
     return output;
 }
 
@@ -165,7 +167,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
 @fragment
 fn fragment_selected(input: VertexOutput) -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 0.78, 0.12, 1.0);
+    return camera.highlight;
 }
 "#;
 

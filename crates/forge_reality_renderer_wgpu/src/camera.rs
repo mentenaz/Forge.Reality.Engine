@@ -17,7 +17,14 @@ pub(crate) struct CameraUniform {
     /// How strongly connections are drawn, and the one color (0xRRGGBB, or
     /// negative for none) always drawn in full. The rest is unused.
     pub(crate) style: [f32; 4],
+    /// What frames are cleared to and dimmed things fade into (RGB).
+    pub(crate) background: [f32; 4],
+    /// The color of what is selected (RGB).
+    pub(crate) highlight: [f32; 4],
 }
+
+pub(crate) const BACKGROUND: [f32; 3] = [0.027, 0.067, 0.122];
+pub(crate) const HIGHLIGHT: [f32; 3] = [1.0, 0.78, 0.12];
 
 pub(crate) fn create_camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -86,7 +93,13 @@ pub(crate) fn camera_uniform(
         ],
         focus: [x, y, z, 0.0],
         style: [1.0, -1.0, 0.0, 0.0],
+        background: opaque(BACKGROUND),
+        highlight: opaque(HIGHLIGHT),
     }
+}
+
+pub(crate) fn opaque([r, g, b]: [f32; 3]) -> [f32; 4] {
+    [r, g, b, 1.0]
 }
 
 #[cfg(test)]

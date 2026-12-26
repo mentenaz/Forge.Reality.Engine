@@ -5,7 +5,7 @@
 //! `docs/GPUI_INTEGRATION.md`.
 //!
 //! ```text
-//! cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- <file> [--measure] [--maximized] [--no-map] [--no-names]
+//! cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- <file> [--measure] [--maximized] [--no-map] [--no-names] [--light]
 //! ```
 //!
 //! A `*.flow.json` file is a workflow (with the layout file beside it, if
@@ -15,7 +15,8 @@
 //! opens. Setting `FORGE_REALITY_LOG_EVENTS` prints each selection as the
 //! event a hosting application would be sent. `--measure` turns the view on every frame,
 //! prints what each step costs and quits. `--no-map` and `--no-names` leave
-//! those out, for finding what a frame's time goes on.
+//! those out, for finding what a frame's time goes on. `--light` starts in the
+//! light theme; `L` switches.
 
 #[path = "flows.rs"]
 mod flows;
@@ -33,9 +34,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, ensure};
 use flows::{FlowEntry, layout_config, offer};
 use forge_reality_engine::{
-    Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphView, MARKED_LINK_COLOR,
-    MenuAction, Mesh, SchemaScene, SearchBox, Selection, Transform, ViewerEvent, WorkflowScene,
-    parse_schema, parse_workflow, parse_workflow_layout,
+    Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphTheme, GraphView, MenuAction,
+    Mesh, SchemaScene, SearchBox, Selection, Transform, ViewerEvent, WorkflowScene, parse_schema,
+    parse_workflow, parse_workflow_layout,
 };
 use forge_reality_renderer_wgpu::{FrameTarget, GpuMeshRenderer};
 use gpu_frames::Frames;
@@ -51,7 +52,7 @@ use gpui_component::{
 };
 use gpui_platform::application;
 use graph_ui::{
-    LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapView, OpenMenu, PANEL_MARGIN, PANEL_WIDTH,
+    LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapView, OpenMenu, PANEL_MARGIN, PANEL_WIDTH, Palette,
     caption_element, label_element, map_overlay, map_pixels, view_of,
 };
 use image::{Frame, RgbaImage};
@@ -81,7 +82,7 @@ const PREVIEW_SIZE: [usize; 2] = [400, 200];
 const DEFAULT_FILE: &str = "examples/workflows/Order_Processing.flow.json";
 const WARMUP_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 240;
-const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   M map   right click menu";
+const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   M map   L light/dark   right click menu";
 
 fn load(path: &Path) -> anyhow::Result<GraphState> {
     let read = |path: &Path| {
@@ -188,6 +189,7 @@ struct Marks {
     node: Option<usize>,
     link: Option<usize>,
     strength: f32,
+    theme: GraphTheme,
 }
 
 /// What a frame is asked to show.
@@ -212,6 +214,15 @@ struct Job {
     batch: Option<ConnectionBatch>,
     /// Which nodes are dimmed now, when that may have changed.
     dimmed: Option<Vec<bool>>,
+}
+
+/// `share` of `color` and the rest of `other`, channel by channel.
+fn mix(color: u32, other: u32, share: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |mixed, shift| {
+        let channel = |value: u32| ((value >> shift) & 0xff) as f32;
+        let value = channel(other) + (channel(color) - channel(other)) * share;
+        mixed | ((value.round() as u32) << shift)
+    })
 }
 
 /// The renderer and what it holds between frames. It moves to a background
@@ -264,7 +275,9 @@ impl Gpu {
         self.renderer.set_selected_object(job.marks.node)?;
         self.renderer.set_selected_connection(job.marks.link)?;
         self.renderer
-            .set_connection_fade(job.marks.strength, Some(MARKED_LINK_COLOR));
+            .set_connection_fade(job.marks.strength, Some(job.marks.theme.marked));
+        self.renderer
+            .set_theme_colors(job.marks.theme.background, job.marks.theme.marked);
         self.renderer
             .set_connection_width(LINE_WIDTH * job.request.scale);
         let [width, height] = job.request.size;
@@ -355,6 +368,8 @@ struct Host {
     window: ([f32; 2], f32),
     revision: usize,
     pending: Changes,
+    /// Drawn for a light window rather than a dark one.
+    light: bool,
     /// What the inspector says, kept while the selection stays.
     details: Vec<String>,
     /// How far the inspector is scrolled; each selection starts at the top.
@@ -437,6 +452,7 @@ impl Host {
             window: ([0.0; 2], 1.0),
             revision: 0,
             pending: Changes::default(),
+            light: false,
             details: Vec::new(),
             inspector_scroll: ScrollHandle::new(),
             flight: None,
@@ -521,8 +537,8 @@ impl Host {
             .filter_map(|node| {
                 let color = color(node)?;
                 let color = if self.state.is_dimmed(node) {
-                    // A third as bright in every channel.
-                    (color >> 2) & 0x003f_3f3f
+                    // Mostly the map's own background.
+                    mix(color, self.palette().map_background, 0.25)
                 } else {
                     color
                 };
@@ -534,9 +550,11 @@ impl Host {
             .selected_node()
             .and_then(|node| map.footprint(view, node, 6.0))
         {
-            blocks.push((bounds, MARKED_LINK_COLOR));
+            blocks.push((bounds, self.palette().graph.marked));
         }
-        match to_image(map_pixels([left, top], scale, size, &blocks), size) {
+        let background = self.palette().map_background;
+        let pixels = map_pixels([left, top], scale, size, &blocks, background);
+        match to_image(pixels, size) {
             Ok(image) => {
                 self.map_images.show(image, window);
                 self.map_drawn = Some(drawn);
@@ -593,6 +611,7 @@ impl Host {
                 node: self.state.selected_node(),
                 link: self.state.selected_link(),
                 strength: self.state.link_strength(),
+                theme: self.state.theme(),
             },
             batch: (!changes.links.is_empty()).then(|| self.state.batch().clone()),
             dimmed: changes.dimming.then(|| self.state.dimmed().to_vec()),
@@ -757,6 +776,28 @@ impl Host {
         self.revision += 1;
     }
 
+    pub(crate) fn palette(&self) -> Palette {
+        if self.light {
+            Palette::LIGHT
+        } else {
+            Palette::DARK
+        }
+    }
+
+    fn set_light(&mut self, light: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.light = light;
+        let mode = if light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        Theme::change(mode, Some(window), cx);
+        let links = self.state.set_theme(self.palette().graph);
+        self.restyled(links);
+        self.map_drawn = None;
+        self.changed(window, cx);
+    }
+
     fn select(
         &mut self,
         selection: Option<Selection>,
@@ -918,7 +959,12 @@ impl Host {
             return;
         };
         self.attempted = index;
-        let loaded = load(&path).and_then(|state| Ok((Upload::of(&state)?, state)));
+        // Colored for the theme before the renderer is given it.
+        let theme = self.palette().graph;
+        let loaded = load(&path).and_then(|mut state| {
+            state.set_theme(theme);
+            Ok((Upload::of(&state)?, state))
+        });
         match loaded {
             Ok((upload, state)) => {
                 self.state = state;
@@ -1070,6 +1116,7 @@ impl Host {
             "g" => self.focus_selection(window, cx),
             "n" => self.step_node(!modifiers.shift, window, cx),
             "m" => self.show_map = !self.show_map,
+            "l" => self.set_light(!self.light, window, cx),
             "escape" => self.clear(window, cx),
             "[" => self.step_flow(false, window, cx),
             "]" => self.step_flow(true, window, cx),
@@ -1344,6 +1391,7 @@ fn notches(event: &ScrollEvent) -> f32 {
 impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let building = Instant::now();
+        let palette = self.palette();
         // The first frame, and a new one after the window is resized.
         self.request_frame(window, cx);
         let [_, height] = self.window.0;
@@ -1357,8 +1405,8 @@ impl Render for Host {
             .relative()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .bg(rgb(0x07111f))
-            .text_color(rgb(0xf2f6ff))
+            .bg(rgb(palette.graph.background))
+            .text_color(rgb(palette.text))
             .text_size(px(12.0))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::left_down))
@@ -1379,11 +1427,9 @@ impl Render for Host {
             );
             // Names are GPUI text over the picture, sharp at any distance.
             if self.show_names {
-                root = root.children(
-                    self.labels(&shown)
-                        .into_iter()
-                        .map(|(text, position, dimmed)| label_element(text, position, dimmed)),
-                );
+                root = root.children(self.labels(&shown).into_iter().map(
+                    |(text, position, dimmed)| label_element(text, position, dimmed, palette),
+                ));
             }
             if let Some(node) = self.state.selected_node() {
                 let [width, height] = shown.size.map(|value| value as f32);
@@ -1393,7 +1439,7 @@ impl Render for Host {
                     .cardinalities(node, &shown.camera, width, height);
                 root = root.children(captions.into_iter().map(|(text, at)| {
                     let [x, y] = at.map(|value| value / shown.scale);
-                    caption_element(text, [x, y])
+                    caption_element(text, [x, y], palette)
                 }));
             }
             self.update_map_image(window);
@@ -1408,7 +1454,7 @@ impl Render for Host {
                             .w(px(right - left))
                             .h(px(bottom - top)),
                     )
-                    .child(map_overlay(self.map_view(&map, &shown.camera)));
+                    .child(map_overlay(self.map_view(&map, &shown.camera), palette));
             }
         }
         if let Some(cursor) = self.picker {
@@ -1457,8 +1503,8 @@ impl Render for Host {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .bg(rgba(0x07111fd8))
-                    .text_color(rgb(0x9fb4cc))
+                    .bg(rgba(palette.backing))
+                    .text_color(rgb(palette.muted))
                     .child(HELP),
             )
             .children(self.menu_element());
@@ -1477,6 +1523,7 @@ struct Arguments {
     /// Left out while looking for what costs frame time.
     no_map: bool,
     no_names: bool,
+    light: bool,
 }
 
 fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
@@ -1486,6 +1533,7 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
         maximized: false,
         no_map: false,
         no_names: false,
+        light: false,
     };
     let mut paths = 0;
     for argument in arguments {
@@ -1494,6 +1542,7 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
             "--maximized" => parsed.maximized = true,
             "--no-map" => parsed.no_map = true,
             "--no-names" => parsed.no_names = true,
+            "--light" => parsed.light = true,
             flag if flag.starts_with("--") => anyhow::bail!("Unknown option {flag}"),
             path => {
                 parsed.path = path.into();
@@ -1506,7 +1555,7 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
     }
     ensure!(
         paths <= 1,
-        "Usage: forge-reality-graph-gpui [schema.json | name.flow.json | folder] [--measure] [--maximized] [--no-map] [--no-names]"
+        "Usage: forge-reality-graph-gpui [schema.json | name.flow.json | folder] [--measure] [--maximized] [--no-map] [--no-names] [--light]"
     );
     Ok(parsed)
 }
@@ -1519,6 +1568,7 @@ fn main() -> anyhow::Result<()> {
         maximized,
         no_map,
         no_names,
+        light,
     } = parse_arguments(&arguments)?;
     let opened = open(&path)?;
     let app = application().with_assets(gpui_component_assets::Assets);
@@ -1540,6 +1590,9 @@ fn main() -> anyhow::Result<()> {
                     let mut host = Host::new(opened, measure, window, cx);
                     host.show_map = !no_map;
                     host.show_names = !no_names;
+                    if light {
+                        host.set_light(true, window, cx);
+                    }
                     host
                 });
                 cx.new(|cx| Root::new(host, window, cx))
@@ -1700,7 +1753,7 @@ mod tests {
             ([13.0, 23.0, 13.1, 23.1], 0x00ff00),
             ([0.0, 0.0, 99.0, 21.0], 0x0000ff),
         ];
-        let pixels = map_pixels([10.0, 20.0], 2.0, [8, 8], &blocks);
+        let pixels = map_pixels([10.0, 20.0], 2.0, [8, 8], &blocks, 0x090e17);
         let at = |x: usize, y: usize| &pixels[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4];
         // Blue, green, red, alpha.
         assert_eq!(at(0, 3), [0, 128, 255, 255]);

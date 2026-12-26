@@ -2,7 +2,7 @@
 //! The GPUI parts drawn over the rendered picture: names, inspector, search,
 //! map and menu.
 
-use forge_reality_engine::{Camera, MARKED_LINK_COLOR, Menu, MenuAction};
+use forge_reality_engine::{Camera, GraphTheme, MARKED_LINK_COLOR, Menu, MenuAction};
 use gpui::{
     AnyElement, Context, DismissEvent, Entity, Focusable as _, IntoElement, MouseButton,
     PathBuilder, Pixels, Point, Subscription, Window, anchored, canvas, deferred, div, point,
@@ -21,13 +21,67 @@ use gpui_component::{
 
 use crate::Host;
 
-const PANEL_BACKGROUND: u32 = 0x0b121df5;
-const ACCENT: u32 = 0x2fb8e6;
-const RIM: u32 = 0x2f6f8f;
-const TITLE: u32 = 0x4dd1fa;
-const HIGHLIGHT: u32 = 0x1f5f86;
-const DIVIDER: u32 = 0x2a3a50;
-const MAP_BACKGROUND: u32 = 0x090e17;
+/// Everything the viewer colors itself; the gpui-kit parts follow the kit's
+/// own theme.
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    pub graph: GraphTheme,
+    pub text: u32,
+    pub muted: u32,
+    /// Behind the key help and the cardinalities, with alpha.
+    pub backing: u32,
+    panel: u32,
+    accent: u32,
+    rim: u32,
+    title: u32,
+    chosen: u32,
+    hover: u32,
+    pub map_background: u32,
+    map_outline: u32,
+    caption: u32,
+    /// Names of dimmed boxes and their shadow, with alpha.
+    dimmed_name: [u32; 2],
+    /// Names are outlined all round: a shadow on one side is not enough where
+    /// they run off their box onto a pale background.
+    outline_names: bool,
+}
+
+impl Palette {
+    pub const DARK: Self = Self {
+        graph: GraphTheme::DARK,
+        text: 0xf2f6ff,
+        muted: 0x9fb4cc,
+        backing: 0x07111fd8,
+        panel: 0x0b121df5,
+        accent: 0x2fb8e6,
+        rim: 0x2f6f8f,
+        title: 0x4dd1fa,
+        chosen: 0x1f5f86,
+        hover: 0x2a3a50,
+        map_background: 0x090e17,
+        map_outline: 0xe8eefc,
+        caption: MARKED_LINK_COLOR,
+        dimmed_name: [0x00000070, 0xf2f6ff55],
+        outline_names: false,
+    };
+    pub const LIGHT: Self = Self {
+        graph: GraphTheme::LIGHT,
+        text: 0x142033,
+        muted: 0x4a5a70,
+        backing: 0xf7f9fce8,
+        panel: 0xfbfcfef7,
+        accent: 0x1478a8,
+        rim: 0x8fb4c8,
+        title: 0x0b6391,
+        chosen: 0xc4e3f5,
+        hover: 0xdde5ee,
+        map_background: 0xf7f9fc,
+        map_outline: 0x33465f,
+        caption: 0x9a4f00,
+        dimmed_name: [0xffffff00, 0x14203366],
+        outline_names: true,
+    };
+}
 
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
 pub(crate) const PANEL_MARGIN: f32 = 12.0;
@@ -47,12 +101,13 @@ pub(crate) fn map_pixels(
     scale: f32,
     [width, height]: [u32; 2],
     blocks: &[Block],
+    background: u32,
 ) -> Vec<u8> {
     let bgra = |color: u32| {
         let [_, red, green, blue] = color.to_be_bytes();
         [blue, green, red, 255]
     };
-    let mut pixels = bgra(MAP_BACKGROUND).repeat(width as usize * height as usize);
+    let mut pixels = bgra(background).repeat(width as usize * height as usize);
     let across = |value: f32, origin: f32, limit: u32| {
         (((value - origin) * scale).round().max(0.0) as u32).min(limit)
     };
@@ -86,7 +141,7 @@ pub(crate) struct MapView {
 
 /// The camera's outline and the map's rim, painted over the map image in
 /// window coordinates.
-pub(crate) fn map_overlay(view: MapView) -> impl IntoElement {
+pub(crate) fn map_overlay(view: MapView, palette: Palette) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -109,13 +164,13 @@ pub(crate) fn map_overlay(view: MapView) -> impl IntoElement {
                     window.paint_path(path, rgb(color));
                 }
             };
-            line(&view.outline, true, 0xe8eefc);
+            line(&view.outline, true, palette.map_outline);
             if let Some([x, y]) = view.cross {
-                line(&[[x - 4.0, y], [x + 4.0, y]], false, MARKED_LINK_COLOR);
-                line(&[[x, y - 4.0], [x, y + 4.0]], false, MARKED_LINK_COLOR);
+                line(&[[x - 4.0, y], [x + 4.0, y]], false, palette.graph.marked);
+                line(&[[x, y - 4.0], [x, y + 4.0]], false, palette.graph.marked);
             }
             let rim = [[left, top], [right, top], [right, bottom], [left, bottom]];
-            line(&rim, true, RIM);
+            line(&rim, true, palette.rim);
         },
     )
     .absolute()
@@ -123,40 +178,56 @@ pub(crate) fn map_overlay(view: MapView) -> impl IntoElement {
 }
 
 /// A name over its box, with a shadow so it reads on any face.
-pub(crate) fn label_element(text: String, [x, y]: [f32; 2], dimmed: bool) -> impl IntoElement {
-    let copy = |offset: f32, color: u32| {
+pub(crate) fn label_element(
+    text: String,
+    [x, y]: [f32; 2],
+    dimmed: bool,
+    palette: Palette,
+) -> impl IntoElement {
+    let copy = |[right, down]: [f32; 2], color: u32| {
         div()
             .absolute()
-            .left(px(x + offset))
-            .top(px(y + offset))
+            .left(px(x + right))
+            .top(px(y + down))
             .whitespace_nowrap()
             .text_color(rgba(color))
             .child(text.clone())
     };
     let [shadow, face] = if dimmed {
-        [0x00000070, 0xf2f6ff55]
+        palette.dimmed_name
     } else {
         [0x000000e0, 0xf2f6ffff]
     };
-    div().child(copy(1.0, shadow)).child(copy(0.0, face))
+    let shadows: &[[f32; 2]] = if palette.outline_names && !dimmed {
+        &[[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]]
+    } else {
+        &[[1.0, 1.0]]
+    };
+    div()
+        .children(shadows.iter().map(|&offset| copy(offset, shadow)))
+        .child(copy([0.0, 0.0], face))
 }
 
 /// A relation's cardinality, centred on a point of its line.
-pub(crate) fn caption_element(text: String, [x, y]: [f32; 2]) -> impl IntoElement {
+pub(crate) fn caption_element(
+    text: String,
+    [x, y]: [f32; 2],
+    palette: Palette,
+) -> impl IntoElement {
     div()
         .absolute()
         .left(px(x - 14.0))
         .top(px(y - 9.0))
         .px_1()
         .rounded_sm()
-        .bg(rgba(0x07111fe0))
+        .bg(rgba(palette.backing))
         .whitespace_nowrap()
-        .text_color(rgb(MARKED_LINK_COLOR))
+        .text_color(rgb(palette.caption))
         .child(text)
 }
 
 /// The frame shared by the inspector and the search list.
-fn panel(id: (&'static str, usize), height: f32) -> gpui::Stateful<gpui::Div> {
+fn panel(id: (&'static str, usize), height: f32, palette: Palette) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .absolute()
@@ -165,10 +236,10 @@ fn panel(id: (&'static str, usize), height: f32) -> gpui::Stateful<gpui::Div> {
         .w(px(PANEL_WIDTH))
         .max_h(px((height - 2.0 * PANEL_MARGIN).max(80.0)))
         .p_3()
-        .bg(rgba(PANEL_BACKGROUND))
+        .bg(rgba(palette.panel))
         .border_1()
         .border_l_4()
-        .border_color(rgb(ACCENT))
+        .border_color(rgb(palette.accent))
         .rounded_sm()
         // Clicks and the wheel here are not for the scene.
         .occlude()
@@ -231,6 +302,7 @@ pub(crate) fn inspector_rows(lines: &[String]) -> Vec<InspectorLine<'_>> {
 
 impl Host {
     pub(crate) fn inspector_element(&self, height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette();
         // The first line says what is selected; a node's second is its name.
         let kind = self.details.first().cloned().unwrap_or_default();
         let named = kind != "CONNECTION";
@@ -263,7 +335,7 @@ impl Host {
             match line {
                 InspectorLine::Divider => div().py_1().child(Separator::horizontal()),
                 InspectorLine::Heading(text) => {
-                    row(0).text_color(rgb(TITLE)).child(text.to_owned())
+                    row(0).text_color(rgb(palette.title)).child(text.to_owned())
                 }
                 InspectorLine::Field {
                     indent,
@@ -283,7 +355,7 @@ impl Host {
                 InspectorLine::Text { indent, text } => row(indent).child(text.to_owned()),
             }
         });
-        panel(("inspector", 0), height)
+        panel(("inspector", 0), height, palette)
             .flex()
             .flex_col()
             .gap_1()
@@ -310,10 +382,11 @@ impl Host {
     }
 
     pub(crate) fn search_element(&self, height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette();
         // One line less, as the text field is taller than a line.
         let rows = Self::search_rows(height).saturating_sub(1);
         let lines = self.search.lines(rows);
-        panel(("search", 0), height)
+        panel(("search", 0), height, palette)
             .overflow_hidden()
             .on_scroll(cx.listener(Self::scroll_search))
             // These keys work the list, so take them before the text field.
@@ -352,12 +425,12 @@ impl Host {
                     .overflow_hidden()
                     .child(line);
                 if number == 0 {
-                    row = row.text_color(rgb(TITLE));
+                    row = row.text_color(rgb(palette.title));
                 }
                 if let Some(result) = result {
                     row = row
                         .cursor_pointer()
-                        .hover(|style| style.bg(rgb(DIVIDER)))
+                        .hover(|style| style.bg(rgb(palette.hover)))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |host, _, window, cx| {
@@ -367,7 +440,7 @@ impl Host {
                             }),
                         );
                     if chosen {
-                        row = row.bg(rgb(HIGHLIGHT));
+                        row = row.bg(rgb(palette.chosen));
                     }
                 }
                 row.into_any_element()
@@ -381,12 +454,13 @@ impl Host {
         height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let palette = self.palette();
         let rows = Self::search_rows(height).saturating_sub(3).max(1);
         // Scrolled only as far as keeps the highlight in sight.
         let first = (cursor + 1).saturating_sub(rows);
-        panel(("flows", 0), height)
+        panel(("flows", 0), height, palette)
             .overflow_hidden()
-            .child(div().text_color(rgb(TITLE)).child("WORKFLOWS"))
+            .child(div().text_color(rgb(palette.title)).child("WORKFLOWS"))
             .children(
                 self.flows
                     .iter()
@@ -401,7 +475,7 @@ impl Host {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .cursor_pointer()
-                            .hover(|style| style.bg(rgb(DIVIDER)))
+                            .hover(|style| style.bg(rgb(palette.hover)))
                             .child(flow.name.clone())
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -411,7 +485,7 @@ impl Host {
                                 }),
                             );
                         if number == cursor {
-                            row = row.bg(rgb(HIGHLIGHT));
+                            row = row.bg(rgb(palette.chosen));
                         }
                         row
                     }),
