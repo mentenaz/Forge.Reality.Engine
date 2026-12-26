@@ -681,17 +681,12 @@ mod tests {
         let child = (0..view.node_count())
             .find(|&node| view.parent(node) == Some(foreach) && !view.is_lane(node))
             .expect("a child");
-        let transform = view.transform(child).expect("placed");
-        let mut around = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for &vertex in view.mesh(child).expect("mesh").vertices() {
-            let [x, y] = camera.project_point(transform.transform_point(vertex), 1000.0, 800.0);
-            around = [
-                around[0].min(x - 0.5),
-                around[1].min(y - 0.5),
-                around[2].max(x + 0.5),
-                around[3].max(y + 0.5),
-            ];
-        }
+        let [left, top, right, bottom] = view
+            .screen_bounds(child, &camera, 1000.0, 800.0)
+            .expect("on screen");
+        assert!(left < right && top < bottom);
+        assert_eq!(view.screen_bounds(usize::MAX, &camera, 1000.0, 800.0), None);
+        let around = [left - 0.5, top - 0.5, right + 0.5, bottom + 0.5];
         let taken = view.nodes_inside(&camera, around, 1000.0, 800.0);
         assert!(taken.contains(&child) && !taken.contains(&foreach));
     }

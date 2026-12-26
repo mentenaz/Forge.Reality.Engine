@@ -21,7 +21,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
   renderer call directly needs `Ok(…?)`.
 - `forge-reality-graph-gpui` remembers the theme chosen with `L`. `--light` and the new `--dark` set
   it for one run only.
-- `forge-reality-graph-gpui`: the box under the pointer is brightened and its full name shown.
+- `forge-reality-graph-gpui`: the box under the pointer is brightened and its full name shown,
+  with a ring around it when it is small on screen.
   Shift+drag adds the boxes inside a rectangle to the selection, Shift+click adds or removes one, and
   selected boxes move together. In the engine, `GraphState::select_group`, `toggle` and
   `move_group`, `GraphView::nodes_inside`, and `ViewerEvent::NodesSelected` (code that matches

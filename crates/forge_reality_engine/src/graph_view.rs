@@ -444,19 +444,39 @@ impl GraphView {
         (0..self.node_count())
             .filter(|&node| !self.is_lane(node))
             .filter(|&node| {
-                let (Some(mesh), Some(transform)) = (self.mesh(node), self.transform(node)) else {
-                    return false;
-                };
-                mesh.vertices().iter().all(|&vertex| {
-                    let corner = transform.transform_point(vertex);
-                    if camera.is_behind_near_plane(corner) {
-                        return false;
-                    }
-                    let [x, y] = camera.project_point(corner, width, height);
-                    across.contains(&x) && down.contains(&y)
-                })
+                self.screen_bounds(node, camera, width, height).is_some_and(
+                    |[left, top, right, bottom]| {
+                        across.contains(&left)
+                            && across.contains(&right)
+                            && down.contains(&top)
+                            && down.contains(&bottom)
+                    },
+                )
             })
             .collect()
+    }
+
+    /// The rectangle of the screen a box covers, as `[left, top, right,
+    /// bottom]`. `None` for an unknown node, or one reaching behind the camera.
+    pub fn screen_bounds(
+        &self,
+        node: usize,
+        camera: &Camera,
+        width: f32,
+        height: f32,
+    ) -> Option<[f32; 4]> {
+        let (mesh, transform) = (self.mesh(node)?, self.transform(node)?);
+        let empty = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        mesh.vertices()
+            .iter()
+            .try_fold(empty, |[left, top, right, bottom], &vertex| {
+                let corner = transform.transform_point(vertex);
+                if camera.is_behind_near_plane(corner) {
+                    return None;
+                }
+                let [x, y] = camera.project_point(corner, width, height);
+                Some([left.min(x), top.min(y), right.max(x), bottom.max(y)])
+            })
     }
 
     /// Whether `node` is `ancestor` or nested anywhere inside it.

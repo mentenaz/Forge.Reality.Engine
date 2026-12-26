@@ -71,6 +71,12 @@ const LINK_REACH: f32 = 6.0;
 const LABEL_FONT: [f32; 2] = [7.0, 16.0];
 const MAX_LABELS: usize = 150;
 const CLICK_SLOP: f32 = 4.0;
+/// A hovered box narrower and shorter than this on screen, in logical pixels,
+/// gets a ring: brightening alone is hardly seen on it.
+const RING_BELOW: f32 = 40.0;
+/// The smallest ring, and the room between it and its box.
+const RING_SIZE: f32 = 22.0;
+const RING_MARGIN: f32 = 8.0;
 const FLIGHT_SECONDS: f32 = 0.6;
 /// How far PageUp and PageDown raise and lower the selected node.
 const KEY_STEP: f32 = 0.2;
@@ -1620,6 +1626,29 @@ impl Render for Host {
                     .bg(rgba((palette.accent << 8) | 0x22)),
             );
         }
+        if let Some(shown) = self.shown
+            && let Some(node) = self.hovered
+        {
+            let [width, height] = shown.size.map(|value| value as f32);
+            let bounds = self
+                .state
+                .view()
+                .screen_bounds(node, &shown.camera, width, height)
+                .map(|bounds| bounds.map(|value| value / shown.scale));
+            if let Some(ring) = bounds.and_then(ring_around) {
+                let [left, top, size] = ring;
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .size(px(size))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(rgb(palette.text)),
+                );
+            }
+        }
         // The whole name of the box under the pointer; those on the boxes are
         // often cut short.
         if let Some(name) = self.hovered.and_then(|node| self.state.view().label(node)) {
@@ -1690,6 +1719,21 @@ impl Render for Host {
         }
         root
     }
+}
+
+/// The ring around a small box at `[left, top, right, bottom]`, as its left,
+/// top and size; `None` for a box big enough to be seen without one.
+fn ring_around([left, top, right, bottom]: [f32; 4]) -> Option<[f32; 3]> {
+    let across = (right - left).max(bottom - top);
+    if across >= RING_BELOW {
+        return None;
+    }
+    let size = (across + 2.0 * RING_MARGIN).max(RING_SIZE);
+    Some([
+        (left + right - size) / 2.0,
+        (top + bottom - size) / 2.0,
+        size,
+    ])
 }
 
 /// The height the key help takes at the bottom of a window this wide: it
@@ -1903,6 +1947,19 @@ mod tests {
                 paths: both.map(|node| path(&state, node)).to_vec()
             })
         );
+    }
+
+    #[test]
+    fn only_small_boxes_get_a_ring_centred_on_them() {
+        assert_eq!(
+            ring_around([100.0, 50.0, 104.0, 52.0]),
+            Some([91.0, 40.0, RING_SIZE])
+        );
+        assert_eq!(
+            ring_around([0.0, 0.0, 30.0, 10.0]),
+            Some([-8.0, -18.0, 46.0])
+        );
+        assert_eq!(ring_around([0.0, 0.0, 80.0, 10.0]), None);
     }
 
     #[test]
