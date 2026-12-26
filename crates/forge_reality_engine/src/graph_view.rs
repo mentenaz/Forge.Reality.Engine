@@ -24,6 +24,9 @@ const TOP_CLEARANCE: f32 = 0.02;
 const STRAND_GAP: f32 = 1.25;
 /// How much of a box's half width such connections may spread over, each side.
 const STRAND_SPREAD: f32 = 0.8;
+/// How far a connection from a box to itself swings out past a corner, as
+/// shares of the box's half width: at least the first, and up to both added.
+const LOOP_REACH: [f32; 2] = [1.0, 2.0];
 
 pub(crate) enum Source {
     Schema(SchemaScene),
@@ -273,6 +276,17 @@ impl GraphView {
     /// where it stays in sight. Connections joining the same two boxes run
     /// side by side.
     pub fn link_ends(&self, link: usize) -> Option<(Vec3, Vec3)> {
+        let path = self.link_path(link)?;
+        Some((path.point_at(0.0), path.point_at(1.0)))
+    }
+
+    /// The line a connection follows: straight between two boxes, a loop off
+    /// one corner from a box to itself.
+    pub fn link_path(&self, link: usize) -> Option<ConnectionPath> {
+        let (first, second) = self.link(link)?;
+        if first == second {
+            return self.self_loop(link, first);
+        }
         let (from, to) = match &self.source {
             Source::Schema(scene) => scene.link_anchors(link)?,
             Source::Workflow(scene) => scene.edge_anchors(link)?,
@@ -282,15 +296,50 @@ impl GraphView {
             .side_by_side(link)
             .unwrap_or((Vec3::from(from), Vec3::from(to)));
         let at_height = |anchor: Vec3, node: usize| {
-            let transform = self.transform(node)?;
-            let share = match self.source {
-                Source::Schema(_) => BASE_CLEARANCE - 1.0,
-                Source::Workflow(_) => TOP_CLEARANCE + 1.0,
-            };
-            let height = transform.translation[1] + transform.scale[1].abs() * share;
+            let height = self.link_height(self.transform(node)?);
             Some(Vec3::new(anchor.x, height, anchor.z))
         };
-        Some((at_height(from, first)?, at_height(to, second)?))
+        Some(ConnectionPath::Line {
+            from: at_height(from, first)?,
+            to: at_height(to, second)?,
+        })
+    }
+
+    /// The height at which connections join a box.
+    fn link_height(&self, transform: Transform) -> f32 {
+        let share = match self.source {
+            Source::Schema(_) => BASE_CLEARANCE - 1.0,
+            Source::Workflow(_) => TOP_CLEARANCE + 1.0,
+        };
+        transform.translation[1] + transform.scale[1].abs() * share
+    }
+
+    /// A curve leaving the `+X` side of a box, swinging round its corner and
+    /// arriving on the `+Z` side. Several on one box nest inside each other.
+    fn self_loop(&self, link: usize, node: usize) -> Option<ConnectionPath> {
+        let strand = self.strands.get(link)?;
+        let transform = self.transform(node)?;
+        let centre = Vec3::from(transform.translation);
+        let (half_x, half_z) = (transform.scale[0].abs(), transform.scale[2].abs());
+        let place = (strand.index + 1) as f32 / (strand.count + 1) as f32;
+        // Outer loops start farther from the corner.
+        let inset = 1.0 - place;
+        let outward = (strand.index + 1) as f32 / strand.count as f32;
+        let reach = half_x.min(half_z) * (LOOP_REACH[0] + LOOP_REACH[1] * outward);
+        let height = self.link_height(transform);
+        let from = Vec3::new(centre.x + half_x, height, centre.z + half_z * inset);
+        let to = Vec3::new(centre.x + half_x * inset, height, centre.z + half_z);
+        Some(ConnectionPath::Cubic {
+            from,
+            control1: from + Vec3::X * reach,
+            control2: to + Vec3::Z * reach,
+            to,
+        })
+    }
+
+    /// How closely curves are followed: finer in a graph of small boxes.
+    pub(crate) fn tolerance(&self) -> f32 {
+        TOLERANCE.min(self.arrow.width * 0.01).max(f32::EPSILON)
     }
 
     /// The ends of a connection that shares its two boxes with others, moved
@@ -327,22 +376,17 @@ impl GraphView {
     /// box to 1: connections side by side take turns, so that captions do not
     /// land on each other.
     pub(crate) fn caption_point(&self, link: usize) -> Option<Vec3> {
-        let (from, to) = self.link_ends(link)?;
+        let path = self.link_path(link)?;
         let (first, second) = self.link(link)?;
         let strand = self.strands.get(link)?;
         let at = (strand.index + 1) as f32 / (strand.count + 1) as f32;
-        Some(if first <= second {
-            from.lerp(to, at)
-        } else {
-            to.lerp(from, at)
-        })
+        Some(path.point_at(if first <= second { at } else { 1.0 - at }))
     }
 
     /// A connection as a straight arrow. Straight lines always take the same
     /// number of segments, so moving one can be done in place.
     pub fn connection(&self, link: usize, color: u32) -> Option<Connection> {
-        let (from, to) = self.link_ends(link)?;
-        Some(Connection::new(ConnectionPath::Line { from, to }, color).with_arrow(self.arrow))
+        Some(Connection::new(self.link_path(link)?, color).with_arrow(self.arrow))
     }
 
     /// Every connection, numbered as here. `color` picks each one's color.
@@ -350,7 +394,7 @@ impl GraphView {
     pub fn batch(&self, color: impl Fn(usize) -> u32) -> Option<ConnectionBatch> {
         let mut batch = ConnectionBatch::new();
         for link in 0..self.link_count() {
-            batch.push(&self.connection(link, color(link))?, TOLERANCE)?;
+            batch.push(&self.connection(link, color(link))?, self.tolerance())?;
         }
         Some(batch)
     }
@@ -365,7 +409,7 @@ impl GraphView {
     ) {
         for &link in links {
             if let Some(connection) = self.connection(link, color(link)) {
-                batch.replace(link, &connection, TOLERANCE);
+                batch.replace(link, &connection, self.tolerance());
             }
         }
     }
@@ -517,6 +561,28 @@ mod tests {
         // The table that refers to itself lists that relation once.
         assert_eq!(view.links_of(2), [1, 2]);
         assert_eq!(view.label(2), Some("c"));
+    }
+
+    #[test]
+    fn a_connection_from_a_box_to_itself_loops_round_its_corner() {
+        let mut view = schema();
+        for _ in 0..2 {
+            let table = view.transform(2).expect("table");
+            let corner = [
+                table.translation[0] + table.scale[0],
+                table.translation[2] + table.scale[2],
+            ];
+            let path = view.link_path(2).expect("path");
+            let middle = path.point_at(0.5);
+            assert!(middle.x > corner[0] && middle.z > corner[1]);
+            let (from, to) = view.link_ends(2).expect("ends");
+            assert!((from.x - corner[0]).abs() < 1.0e-4 && from.z < corner[1]);
+            assert!((to.z - corner[1]).abs() < 1.0e-4 && to.x < corner[0]);
+            // Drawn as a curve, and it follows its table.
+            let batch = view.batch(blue).expect("finite");
+            assert!(batch.vertices_of(2).len() > 8);
+            view.move_node(2, [1.0, 0.0, 1.0]).expect("moves");
+        }
     }
 
     #[test]

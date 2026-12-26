@@ -5,7 +5,6 @@
 
 use glam::Vec3;
 
-use crate::graph_view::TOLERANCE;
 use crate::{Camera, ConnectionBatch, GraphView, Moved, Projection};
 
 /// The color of connections that belong to the selected node.
@@ -192,7 +191,7 @@ impl GraphState {
             links.iter().map(|&link| (link, self.color(link))).collect();
         for (link, color) in colors {
             if let Some(connection) = self.view.connection(link, color) {
-                self.batch.replace(link, &connection, TOLERANCE);
+                self.batch.replace(link, &connection, self.view.tolerance());
             }
         }
     }
@@ -362,10 +361,7 @@ impl GraphState {
     fn point_of_interest(&self) -> Option<[f32; 3]> {
         match self.selection? {
             Selection::Node(node) => Some(self.view.transform(node)?.translation),
-            Selection::Link(link) => {
-                let (from, to) = self.view.link_ends(link)?;
-                Some(from.midpoint(to).to_array())
-            }
+            Selection::Link(link) => Some(self.view.link_path(link)?.point_at(0.5).to_array()),
         }
     }
 
@@ -387,6 +383,10 @@ impl GraphState {
         let free = (width - covered).max(1.0);
         let zoom = match self.selection? {
             Selection::Node(node) => self.view.focus_zoom(node, free, height)?,
+            Selection::Link(link) if self.view.link(link).is_some_and(|(a, b)| a == b) => {
+                let (node, _) = self.view.link(link)?;
+                self.view.focus_zoom(node, free, height)?
+            }
             Selection::Link(link) => {
                 // Both ends in view.
                 let (from, to) = self.view.link_ends(link)?;

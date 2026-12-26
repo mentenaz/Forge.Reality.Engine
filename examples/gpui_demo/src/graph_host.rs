@@ -82,6 +82,8 @@ const PREVIEW_SIZE: [usize; 2] = [400, 200];
 const DEFAULT_FILE: &str = "examples/workflows/Order_Processing.flow.json";
 const WARMUP_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 240;
+/// Windows narrower than this wrap the key help.
+const HELP_ONE_LINE: f32 = 680.0;
 const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   M map   L light/dark   right click menu";
 
 fn load(path: &Path) -> anyhow::Result<GraphState> {
@@ -1457,12 +1459,14 @@ impl Render for Host {
                     .child(map_overlay(self.map_view(&map, &shown.camera), palette));
             }
         }
+        // The panels on the right end above the key help.
+        let above_help = height - help_room(self.window.0[0]);
         if let Some(cursor) = self.picker {
-            root = root.child(self.picker_element(cursor, height, cx));
+            root = root.child(self.picker_element(cursor, above_help, cx));
         } else if self.searching {
-            root = root.child(self.search_element(height, cx));
+            root = root.child(self.search_element(above_help, cx));
         } else if self.state.selection().is_some() {
-            root = root.child(self.inspector_element(height, cx));
+            root = root.child(self.inspector_element(above_help, cx));
         }
         let message = if self.status.is_empty() {
             &self.notice
@@ -1513,6 +1517,12 @@ impl Render for Host {
         }
         root
     }
+}
+
+/// The height the key help takes at the bottom of a window this wide: it
+/// wraps onto a second line in a narrow one.
+fn help_room(width: f32) -> f32 {
+    if width < HELP_ONE_LINE { 64.0 } else { 40.0 }
 }
 
 #[derive(Debug, PartialEq)]

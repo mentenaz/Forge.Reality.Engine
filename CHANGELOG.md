@@ -14,6 +14,13 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Fixed
+
+- A relation from a table to itself is drawn, as a loop off a corner of the table. In the engine,
+  `GraphView::link_path`.
+- The side panels of `forge-reality-graph-gpui` end above the key help, which covered their last
+  rows.
+
 ### Added
 
 - Light and dark themes in `forge-reality-graph-gpui`: `L` switches, `--light` starts in light. The
