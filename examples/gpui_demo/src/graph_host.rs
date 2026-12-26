@@ -5,7 +5,7 @@
 //! `docs/GPUI_INTEGRATION.md`.
 //!
 //! ```text
-//! cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- <file> [--measure] [--maximized] [--no-map] [--no-names] [--light]
+//! cargo run --release -p forge-reality-engine-demo --bin forge-reality-graph-gpui -- <file> [--measure] [--maximized] [--no-map] [--no-names] [--light | --dark]
 //! ```
 //!
 //! A `*.flow.json` file is a workflow (with the layout file beside it, if
@@ -15,8 +15,9 @@
 //! opens. Setting `FORGE_REALITY_LOG_EVENTS` prints each selection as the
 //! event a hosting application would be sent. `--measure` turns the view on every frame,
 //! prints what each step costs and quits. `--no-map` and `--no-names` leave
-//! those out, for finding what a frame's time goes on. `--light` starts in the
-//! light theme; `L` switches.
+//! those out, for finding what a frame's time goes on. `L` switches between the
+//! light and dark themes, and the choice is remembered. `--light` and `--dark`
+//! set the theme for one run without changing what is remembered.
 
 #[path = "bounded_read.rs"]
 mod bounded_read;
@@ -28,6 +29,8 @@ mod gpu_frames;
 mod graph_ui;
 #[path = "preview.rs"]
 mod preview;
+#[path = "settings.rs"]
+mod settings;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -800,6 +803,17 @@ impl Host {
         self.changed(window, cx);
     }
 
+    /// Switches theme at the user's request and remembers the choice.
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_light(!self.light, window, cx);
+        if let Some(path) = settings::file()
+            && let Err(error) = settings::save_light(&path, self.light)
+        {
+            self.notice = format!("{error:#}");
+            cx.notify();
+        }
+    }
+
     fn select(
         &mut self,
         selection: Option<Selection>,
@@ -1118,7 +1132,7 @@ impl Host {
             "g" => self.focus_selection(window, cx),
             "n" => self.step_node(!modifiers.shift, window, cx),
             "m" => self.show_map = !self.show_map,
-            "l" => self.set_light(!self.light, window, cx),
+            "l" => self.toggle_theme(window, cx),
             "escape" => self.clear(window, cx),
             "[" => self.step_flow(false, window, cx),
             "]" => self.step_flow(true, window, cx),
@@ -1533,7 +1547,8 @@ struct Arguments {
     /// Left out while looking for what costs frame time.
     no_map: bool,
     no_names: bool,
-    light: bool,
+    /// The theme asked for, if any; otherwise the remembered one.
+    light: Option<bool>,
 }
 
 fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
@@ -1543,7 +1558,7 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
         maximized: false,
         no_map: false,
         no_names: false,
-        light: false,
+        light: None,
     };
     let mut paths = 0;
     for argument in arguments {
@@ -1552,7 +1567,8 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
             "--maximized" => parsed.maximized = true,
             "--no-map" => parsed.no_map = true,
             "--no-names" => parsed.no_names = true,
-            "--light" => parsed.light = true,
+            "--light" => parsed.light = Some(true),
+            "--dark" => parsed.light = Some(false),
             flag if flag.starts_with("--") => anyhow::bail!("Unknown option {flag}"),
             path => {
                 parsed.path = path.into();
@@ -1565,7 +1581,7 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
     }
     ensure!(
         paths <= 1,
-        "Usage: forge-reality-graph-gpui [schema.json | name.flow.json | folder] [--measure] [--maximized] [--no-map] [--no-names] [--light]"
+        "Usage: forge-reality-graph-gpui [schema.json | name.flow.json | folder] [--measure] [--maximized] [--no-map] [--no-names] [--light | --dark]"
     );
     Ok(parsed)
 }
@@ -1581,6 +1597,9 @@ fn main() -> anyhow::Result<()> {
         light,
     } = parse_arguments(&arguments)?;
     let opened = open(&path)?;
+    let light = light
+        .or_else(|| settings::load_light(&settings::file()?))
+        .unwrap_or(false);
     let app = application().with_assets(gpui_component_assets::Assets);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
@@ -1640,6 +1659,9 @@ mod tests {
         assert!(!parse(&["a.json"]).expect("file").measure);
         let bare = parse(&["a.json", "--no-map", "--no-names"]).expect("switches");
         assert!(bare.no_map && bare.no_names && !both.no_map);
+        assert_eq!(both.light, None);
+        assert_eq!(parse(&["--light"]).expect("light").light, Some(true));
+        assert_eq!(parse(&["--dark"]).expect("dark").light, Some(false));
         assert_eq!(parse(&[]).expect("default").path, Path::new(DEFAULT_FILE));
         assert!(parse(&["a", "b"]).is_err());
         assert!(parse(&["a", "--nonsense"]).is_err());

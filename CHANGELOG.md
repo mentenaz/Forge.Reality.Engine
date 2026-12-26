@@ -19,6 +19,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - The WGPU renderer returns its own `RenderError` instead of `anyhow::Error`, so a host can tell a
   missing adapter from a bad index. `?` still works in `anyhow` code; a function that returns a
   renderer call directly needs `Ok(…?)`.
+- `forge-reality-graph-gpui` remembers the theme chosen with `L`. `--light` and the new `--dark` set
+  it for one run only.
 
 ### Security
 
