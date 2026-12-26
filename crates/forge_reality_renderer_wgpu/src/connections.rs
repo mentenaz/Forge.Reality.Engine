@@ -3,9 +3,9 @@
 //! instanced draw, depth tested against the scene, with the selected one drawn again in the
 //! highlight color on top of everything.
 
+use crate::RenderError;
 use std::ops::Range;
 
-use anyhow::{Context as _, ensure};
 use bytemuck::{Pod, Zeroable};
 use forge_reality_engine::{ConnectionBatch, LineVertex};
 use wgpu::util::DeviceExt as _;
@@ -325,15 +325,16 @@ impl ConnectionLayer {
         &mut self,
         device: &wgpu::Device,
         batch: &ConnectionBatch,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RenderError> {
         let (vertices, ranges) = prepare(batch)?;
         let size = std::mem::size_of_val(vertices.as_slice()) as u64;
-        ensure!(
-            size <= device.limits().max_buffer_size,
-            "Connection buffer exceeds the GPU's maximum buffer size"
-        );
-        let vertex_count =
-            u32::try_from(vertices.len()).context("Connection vertex count exceeds GPU limits")?;
+        if size > device.limits().max_buffer_size {
+            return Err(RenderError::TooLarge(
+                "Connection buffer exceeds the GPU's maximum buffer size",
+            ));
+        }
+        let vertex_count = u32::try_from(vertices.len())
+            .map_err(|_| RenderError::TooLarge("Connection vertex count exceeds GPU limits"))?;
         self.uploaded = (vertex_count > 0).then(|| Uploaded {
             buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("forge_reality_connection_vertices"),
@@ -357,11 +358,10 @@ impl ConnectionLayer {
         queue: &wgpu::Queue,
         batch: &ConnectionBatch,
         changed: &[usize],
-    ) -> anyhow::Result<bool> {
-        ensure!(
-            changed.iter().all(|&index| index < batch.len()),
-            "Changed connection index is outside the batch"
-        );
+    ) -> Result<bool, RenderError> {
+        if let Some(&index) = changed.iter().find(|&&index| index >= batch.len()) {
+            return Err(RenderError::UnknownConnection(index));
+        }
         let Some(uploaded) = self
             .uploaded
             .as_ref()
@@ -379,7 +379,7 @@ impl ConnectionLayer {
             let range = uploaded
                 .ranges
                 .get(index)
-                .context("Connection range is missing")?;
+                .ok_or(RenderError::Internal("Connection range is missing"))?;
             let vertices: Vec<GpuLineVertex> = batch
                 .vertices_of(index)
                 .iter()
@@ -393,11 +393,10 @@ impl ConnectionLayer {
         Ok(true)
     }
 
-    pub(crate) fn select(&mut self, selected: Option<usize>) -> anyhow::Result<()> {
-        ensure!(
-            selected.is_none_or(|index| index < self.count),
-            "Selected connection index is outside the current batch"
-        );
+    pub(crate) fn select(&mut self, selected: Option<usize>) -> Result<(), RenderError> {
+        if let Some(index) = selected.filter(|&index| index >= self.count) {
+            return Err(RenderError::UnknownConnection(index));
+        }
         self.selected = selected;
         Ok(())
     }
@@ -433,14 +432,21 @@ fn same_layout(ranges: &[Range<u32>], batch: &ConnectionBatch) -> bool {
 }
 
 /// The batch as GPU vertices, with each connection's range.
-fn prepare(batch: &ConnectionBatch) -> anyhow::Result<(Vec<GpuLineVertex>, Vec<Range<u32>>)> {
+fn prepare(batch: &ConnectionBatch) -> Result<(Vec<GpuLineVertex>, Vec<Range<u32>>), RenderError> {
     let vertices = batch.vertices().iter().map(GpuLineVertex::from).collect();
     let ranges = (0..batch.len())
         .map(|index| {
-            let range = batch.range(index).context("Connection range is missing")?;
-            Ok(u32::try_from(range.start)?..u32::try_from(range.end)?)
+            let range = batch
+                .range(index)
+                .ok_or(RenderError::Internal("Connection range is missing"))?;
+            let number = |value: usize| {
+                u32::try_from(value).map_err(|_| {
+                    RenderError::TooLarge("Connection vertex count exceeds GPU limits")
+                })
+            };
+            Ok(number(range.start)?..number(range.end)?)
         })
-        .collect::<anyhow::Result<_>>()?;
+        .collect::<Result<_, RenderError>>()?;
     Ok((vertices, ranges))
 }
 

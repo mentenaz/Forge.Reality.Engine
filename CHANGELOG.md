@@ -14,6 +14,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Changed
+
+- The WGPU renderer returns its own `RenderError` instead of `anyhow::Error`, so a host can tell a
+  missing adapter from a bad index. `?` still works in `anyhow` code; a function that returns a
+  renderer call directly needs `Ok(…?)`.
+
 ### Security
 
 - The parsers refuse inputs beyond the sizes in the new `forge_reality_engine::limits`, with a

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod camera;
 mod connections;
+mod error;
 mod geometry;
 mod inspector;
 mod mesh_pipeline;
@@ -9,7 +10,6 @@ mod timing;
 
 use std::sync::mpsc;
 
-use anyhow::{Context as _, ensure};
 use forge_reality_engine::{Camera, ConnectionBatch, Mesh, Transform};
 use wgpu::util::DeviceExt as _;
 
@@ -18,6 +18,7 @@ use crate::camera::{
     create_camera_resources,
 };
 use crate::connections::ConnectionLayer;
+pub use crate::error::RenderError;
 pub use crate::inspector::{INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH};
 use crate::inspector::{InspectorResources, create_inspector_resources, make_inspector_vertices};
 use crate::mesh_pipeline::{create_edge_pipeline, create_outline_pipeline, create_pipeline};
@@ -122,18 +123,18 @@ pub struct GpuMeshRenderer {
 }
 
 impl GpuMeshRenderer {
-    pub async fn new() -> anyhow::Result<Self> {
+    pub async fn new() -> Result<Self, RenderError> {
         Self::new_offscreen(COLOR_FORMAT).await
     }
 
     /// An offscreen renderer that writes pixels in blue, green, red, alpha
     /// order, for hosts that want them that way. Use it with a
     /// [`FrameTarget`]; the `render_rgba` family refuses.
-    pub async fn new_bgra() -> anyhow::Result<Self> {
+    pub async fn new_bgra() -> Result<Self, RenderError> {
         Self::new_offscreen(wgpu::TextureFormat::Bgra8Unorm).await
     }
 
-    async fn new_offscreen(surface_format: wgpu::TextureFormat) -> anyhow::Result<Self> {
+    async fn new_offscreen(surface_format: wgpu::TextureFormat) -> Result<Self, RenderError> {
         let instance = wgpu::Instance::default();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -143,7 +144,10 @@ impl GpuMeshRenderer {
                 apply_limit_buckets: false,
             })
             .await
-            .context("No compatible GPU adapter was found")?;
+            .map_err(|source| RenderError::NoAdapter {
+                what: "No compatible GPU adapter was found",
+                source,
+            })?;
         let adapter_name = adapter.get_info().name;
         let timestamp_queries_supported =
             adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
@@ -163,7 +167,10 @@ impl GpuMeshRenderer {
                 default_queue: wgpu::QueueDescriptor::default(),
             })
             .await
-            .context("Could not create the GPU device")?;
+            .map_err(|source| RenderError::NoDevice {
+                what: "Could not create the GPU device",
+                source,
+            })?;
 
         Self::from_device(
             device,
@@ -177,7 +184,7 @@ impl GpuMeshRenderer {
     pub async fn new_for_surface(
         instance: &wgpu::Instance,
         surface: &wgpu::Surface<'_>,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, RenderError> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -186,11 +193,14 @@ impl GpuMeshRenderer {
                 apply_limit_buckets: false,
             })
             .await
-            .context("No GPU adapter can present to this window")?;
+            .map_err(|source| RenderError::NoAdapter {
+                what: "No GPU adapter can present to this window",
+                source,
+            })?;
         let adapter_name = adapter.get_info().name;
         let capabilities = surface.get_capabilities(&adapter);
-        let surface_format = window_format(&capabilities.formats)
-            .context("The window surface has no supported color formats")?;
+        let surface_format =
+            window_format(&capabilities.formats).ok_or(RenderError::NoSurfaceFormat)?;
         let timestamp_queries_supported =
             adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = adapter
@@ -209,7 +219,10 @@ impl GpuMeshRenderer {
                 default_queue: wgpu::QueueDescriptor::default(),
             })
             .await
-            .context("Could not create the window GPU device")?;
+            .map_err(|source| RenderError::NoDevice {
+                what: "Could not create the window GPU device",
+                source,
+            })?;
         Self::from_device(
             device,
             queue,
@@ -225,7 +238,7 @@ impl GpuMeshRenderer {
         adapter_name: String,
         surface_format: wgpu::TextureFormat,
         timestamp_queries_supported: bool,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, RenderError> {
         let camera_bind_group_layout = create_camera_bind_group_layout(&device);
         let camera_pipeline_layout =
             create_camera_pipeline_layout(&device, &camera_bind_group_layout);
@@ -291,9 +304,11 @@ impl GpuMeshRenderer {
     /// [`GpuMeshRenderer::render_scene_rgba`]. Each distinct mesh is stored
     /// once and drawn with one call however many objects use it. Object
     /// numbers are positions in `meshes`.
-    pub fn set_scene(&mut self, meshes: &[(&Mesh, &Transform)]) -> anyhow::Result<()> {
+    pub fn set_scene(&mut self, meshes: &[(&Mesh, &Transform)]) -> Result<(), RenderError> {
         let scene = SceneBuffers::new(&self.device, meshes)?;
-        ensure!(scene.has_faces(), "Scene must contain at least one face");
+        if !scene.has_faces() {
+            return Err(RenderError::EmptyScene);
+        }
         self.selected_object = self
             .selected_object
             .filter(|&selected| selected < scene.object_count());
@@ -308,20 +323,20 @@ impl GpuMeshRenderer {
         &mut self,
         object: usize,
         transform: &Transform,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RenderError> {
         self.scene
             .as_mut()
-            .context("No scene has been uploaded")?
+            .ok_or(RenderError::NoScene)?
             .set_transform(&self.queue, object, transform)
     }
 
     /// Draws the objects marked `true` faded into the background and without
     /// edges, and all others as usual. Objects past the end of `dimmed` are
     /// not dimmed. A new scene starts with none dimmed.
-    pub fn set_dimmed_objects(&mut self, dimmed: &[bool]) -> anyhow::Result<()> {
+    pub fn set_dimmed_objects(&mut self, dimmed: &[bool]) -> Result<(), RenderError> {
         self.scene
             .as_mut()
-            .context("No scene has been uploaded")?
+            .ok_or(RenderError::NoScene)?
             .set_dimmed(&self.queue, |object| {
                 dimmed.get(object).copied().unwrap_or(false)
             });
@@ -333,12 +348,14 @@ impl GpuMeshRenderer {
         self.scene.as_ref().map_or(0, SceneBuffers::mesh_count)
     }
 
-    pub fn set_selected_object(&mut self, selected_object: Option<usize>) -> anyhow::Result<()> {
+    pub fn set_selected_object(
+        &mut self,
+        selected_object: Option<usize>,
+    ) -> Result<(), RenderError> {
         let count = self.scene.as_ref().map_or(0, SceneBuffers::object_count);
-        ensure!(
-            selected_object.is_none_or(|index| index < count),
-            "Selected object index is outside the current scene"
-        );
+        if let Some(index) = selected_object.filter(|&index| index >= count) {
+            return Err(RenderError::UnknownObject(index));
+        }
         self.selected_object = selected_object;
         Ok(())
     }
@@ -459,7 +476,7 @@ impl GpuMeshRenderer {
     /// offscreen; an empty batch removes them. They are hidden by nearer
     /// objects and drawn in a single call. A connection selection
     /// beyond the new batch is dropped.
-    pub fn set_connections(&mut self, batch: &ConnectionBatch) -> anyhow::Result<()> {
+    pub fn set_connections(&mut self, batch: &ConnectionBatch) -> Result<(), RenderError> {
         self.connections.set(&self.device, batch)
     }
 
@@ -471,14 +488,14 @@ impl GpuMeshRenderer {
         &mut self,
         batch: &ConnectionBatch,
         changed: &[usize],
-    ) -> anyhow::Result<bool> {
+    ) -> Result<bool, RenderError> {
         self.connections
             .update(&self.device, &self.queue, batch, changed)
     }
 
     /// Highlights one connection of the current batch (its index from
     /// [`ConnectionBatch::push`]), visible even behind objects.
-    pub fn set_selected_connection(&mut self, selected: Option<usize>) -> anyhow::Result<()> {
+    pub fn set_selected_connection(&mut self, selected: Option<usize>) -> Result<(), RenderError> {
         self.connections.select(selected)
     }
 
@@ -488,7 +505,7 @@ impl GpuMeshRenderer {
         camera: &Camera,
         width: u32,
         height: u32,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RenderError> {
         self.render_surface_texture_internal(
             surface_texture,
             camera,
@@ -509,7 +526,7 @@ impl GpuMeshRenderer {
         height: u32,
         inspector_lines: &[String],
         ui_scale: f32,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RenderError> {
         self.render_surface_texture_internal(
             surface_texture,
             camera,
@@ -528,7 +545,7 @@ impl GpuMeshRenderer {
         camera: &Camera,
         width: u32,
         height: u32,
-    ) -> anyhow::Result<SurfaceFrameMeasurement> {
+    ) -> Result<SurfaceFrameMeasurement, RenderError> {
         self.render_surface_texture_internal(
             surface_texture,
             camera,
@@ -552,25 +569,15 @@ impl GpuMeshRenderer {
         measure_gpu: bool,
         inspector_lines: Option<&[String]>,
         ui_scale: f32,
-    ) -> anyhow::Result<SurfaceFrameMeasurement> {
+    ) -> Result<SurfaceFrameMeasurement, RenderError> {
         let started = std::time::Instant::now();
-        ensure!(
-            width > 0 && height > 0,
-            "Render target dimensions must be non-zero"
-        );
-        ensure!(
-            width <= self.device.limits().max_texture_dimension_2d
-                && height <= self.device.limits().max_texture_dimension_2d,
-            "Render target exceeds the GPU's maximum 2D texture size"
-        );
-        ensure!(
-            surface_texture.texture.format() == self.surface_format,
-            "Surface texture format does not match the renderer pipeline"
-        );
-        let scene = self
-            .scene
-            .as_ref()
-            .context("Set a scene before rendering to a window surface")?;
+        self.check_frame_size(width, height)?;
+        if surface_texture.texture.format() != self.surface_format {
+            return Err(RenderError::InvalidTarget(
+                "Surface texture format does not match the renderer pipeline",
+            ));
+        }
+        let scene = self.scene.as_ref().ok_or(RenderError::NoScene)?;
         if self
             .depth_target
             .as_ref()
@@ -581,7 +588,7 @@ impl GpuMeshRenderer {
         let depth_target = self
             .depth_target
             .as_ref()
-            .context("Depth target was not initialized")?;
+            .ok_or(RenderError::Internal("Depth target was not initialized"))?;
         let uniform = self.uniform(camera, width, height);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -668,11 +675,15 @@ impl GpuMeshRenderer {
                     submission_index: Some(submission),
                     timeout: Some(std::time::Duration::from_secs(30)),
                 })
-                .context("Timed out while waiting for the measured GPU frame")?;
+                .map_err(RenderError::gpu(
+                    "Timed out while waiting for the measured GPU frame",
+                ))?;
             receiver
                 .recv_timeout(std::time::Duration::from_secs(30))
-                .context("Did not receive the GPU timestamp results")?
-                .context("Could not map the GPU timestamp buffer")?;
+                .map_err(RenderError::gpu(
+                    "Did not receive the GPU timestamp results",
+                ))?
+                .map_err(RenderError::gpu("Could not map the GPU timestamp buffer"))?;
             Some(read_gpu_duration(queries, self.timestamp_period)?)
         } else {
             None
@@ -691,7 +702,7 @@ impl GpuMeshRenderer {
         camera: &Camera,
         width: u32,
         height: u32,
-    ) -> anyhow::Result<Vec<u8>> {
+    ) -> Result<Vec<u8>, RenderError> {
         Ok(self
             .render_meshes(meshes, camera, width, height, false)?
             .pixels)
@@ -703,7 +714,7 @@ impl GpuMeshRenderer {
         camera: &Camera,
         width: u32,
         height: u32,
-    ) -> anyhow::Result<RenderMeasurement> {
+    ) -> Result<RenderMeasurement, RenderError> {
         self.render_meshes(meshes, camera, width, height, true)
     }
 
@@ -714,7 +725,7 @@ impl GpuMeshRenderer {
         camera: &Camera,
         width: u32,
         height: u32,
-    ) -> anyhow::Result<Vec<u8>> {
+    ) -> Result<Vec<u8>, RenderError> {
         let scene = self.uploaded_scene()?;
         Ok(self
             .render_offscreen(
@@ -734,7 +745,7 @@ impl GpuMeshRenderer {
         camera: &Camera,
         width: u32,
         height: u32,
-    ) -> anyhow::Result<RenderMeasurement> {
+    ) -> Result<RenderMeasurement, RenderError> {
         let scene = self.uploaded_scene()?;
         self.render_offscreen(
             scene,
@@ -827,8 +838,8 @@ impl GpuMeshRenderer {
         }
     }
 
-    fn uploaded_scene(&self) -> anyhow::Result<&SceneBuffers> {
-        self.scene.as_ref().context("No scene has been uploaded")
+    fn uploaded_scene(&self) -> Result<&SceneBuffers, RenderError> {
+        self.scene.as_ref().ok_or(RenderError::NoScene)
     }
 
     fn render_meshes(
@@ -838,23 +849,31 @@ impl GpuMeshRenderer {
         width: u32,
         height: u32,
         measure_gpu: bool,
-    ) -> anyhow::Result<RenderMeasurement> {
+    ) -> Result<RenderMeasurement, RenderError> {
         let started = std::time::Instant::now();
         let scene = SceneBuffers::new(&self.device, meshes)?;
         self.render_offscreen(&scene, camera, width, height, measure_gpu, started)
     }
 
+    /// Whether the GPU can draw a frame of this size.
+    fn check_frame_size(&self, width: u32, height: u32) -> Result<(), RenderError> {
+        if width == 0 || height == 0 {
+            return Err(RenderError::InvalidTarget(
+                "Render target dimensions must be non-zero",
+            ));
+        }
+        let largest = self.device.limits().max_texture_dimension_2d;
+        if width > largest || height > largest {
+            return Err(RenderError::TooLarge(
+                "Render target exceeds the GPU's maximum 2D texture size",
+            ));
+        }
+        Ok(())
+    }
+
     /// Buffers for offscreen frames of this size.
-    pub fn create_frame_target(&self, width: u32, height: u32) -> anyhow::Result<FrameTarget> {
-        ensure!(
-            width > 0 && height > 0,
-            "Render target dimensions must be non-zero"
-        );
-        ensure!(
-            width <= self.device.limits().max_texture_dimension_2d
-                && height <= self.device.limits().max_texture_dimension_2d,
-            "Render target exceeds the GPU's maximum 2D texture size"
-        );
+    pub fn create_frame_target(&self, width: u32, height: u32) -> Result<FrameTarget, RenderError> {
+        self.check_frame_size(width, height)?;
         let color = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("forge_reality_color_target"),
             size: wgpu::Extent3d {
@@ -872,20 +891,21 @@ impl GpuMeshRenderer {
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         let bytes_per_row = width
             .checked_mul(BYTES_PER_PIXEL)
-            .context("Render target row size overflowed")?;
+            .ok_or(RenderError::TooLarge("Render target row size overflowed"))?;
         let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded_bytes_per_row = bytes_per_row
             .checked_add(alignment - 1)
-            .context("Padded readback row size overflowed")?
+            .ok_or(RenderError::TooLarge("Padded readback row size overflowed"))?
             / alignment
             * alignment;
         let readback_size = u64::from(padded_bytes_per_row)
             .checked_mul(u64::from(height))
-            .context("Readback buffer size overflowed")?;
-        ensure!(
-            readback_size <= self.device.limits().max_buffer_size,
-            "Readback buffer exceeds the GPU's maximum buffer size"
-        );
+            .ok_or(RenderError::TooLarge("Readback buffer size overflowed"))?;
+        if readback_size > self.device.limits().max_buffer_size {
+            return Err(RenderError::TooLarge(
+                "Readback buffer exceeds the GPU's maximum buffer size",
+            ));
+        }
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("forge_reality_readback"),
             size: readback_size,
@@ -909,7 +929,7 @@ impl GpuMeshRenderer {
         &self,
         camera: &Camera,
         target: &mut FrameTarget,
-    ) -> anyhow::Result<RenderMeasurement> {
+    ) -> Result<RenderMeasurement, RenderError> {
         let started = std::time::Instant::now();
         let scene = self.uploaded_scene()?;
         // Smoothing may have been switched since the target was made.
@@ -928,11 +948,12 @@ impl GpuMeshRenderer {
         height: u32,
         measure_gpu: bool,
         started: std::time::Instant,
-    ) -> anyhow::Result<RenderMeasurement> {
-        ensure!(
-            self.surface_format == COLOR_FORMAT,
-            "This renderer does not produce RGBA offscreen frames"
-        );
+    ) -> Result<RenderMeasurement, RenderError> {
+        if self.surface_format != COLOR_FORMAT {
+            return Err(RenderError::InvalidTarget(
+                "This renderer does not produce RGBA offscreen frames",
+            ));
+        }
         let target = self.create_frame_target(width, height)?;
         self.render_to_target(scene, camera, &target, measure_gpu, started)
     }
@@ -944,7 +965,7 @@ impl GpuMeshRenderer {
         target: &FrameTarget,
         measure_gpu: bool,
         started: std::time::Instant,
-    ) -> anyhow::Result<RenderMeasurement> {
+    ) -> Result<RenderMeasurement, RenderError> {
         let (width, height) = (target.width(), target.height());
         let (bytes_per_row, padded_bytes_per_row) =
             (target.bytes_per_row, target.padded_bytes_per_row);
@@ -1028,27 +1049,33 @@ impl GpuMeshRenderer {
                 submission_index: Some(submission),
                 timeout: Some(std::time::Duration::from_secs(30)),
             })
-            .context("Timed out while waiting for GPU rendering")?;
+            .map_err(RenderError::gpu(
+                "Timed out while waiting for GPU rendering",
+            ))?;
         let mapping_count = if timestamp_queries.is_some() { 2 } else { 1 };
         for _ in 0..mapping_count {
             receiver
                 .recv_timeout(std::time::Duration::from_secs(30))
-                .context("Did not receive the GPU readback result")?
-                .context("Could not map the GPU readback buffer")?;
+                .map_err(RenderError::gpu("Did not receive the GPU readback result"))?
+                .map_err(RenderError::gpu("Could not map the GPU readback buffer"))?;
         }
 
         let mapped = readback_buffer
             .slice(..)
             .get_mapped_range()
-            .context("Could not access mapped GPU readback buffer")?;
-        let row_size = usize::try_from(bytes_per_row).context("Row size exceeds address space")?;
-        let padded_row_size =
-            usize::try_from(padded_bytes_per_row).context("Padded row exceeds address space")?;
-        let height = usize::try_from(height).context("Image height exceeds address space")?;
+            .map_err(RenderError::gpu(
+                "Could not access mapped GPU readback buffer",
+            ))?;
+        let row_size = usize::try_from(bytes_per_row)
+            .map_err(|_| RenderError::TooLarge("Row size exceeds address space"))?;
+        let padded_row_size = usize::try_from(padded_bytes_per_row)
+            .map_err(|_| RenderError::TooLarge("Padded row exceeds address space"))?;
+        let height = usize::try_from(height)
+            .map_err(|_| RenderError::TooLarge("Image height exceeds address space"))?;
         let mut pixels = Vec::with_capacity(
             row_size
                 .checked_mul(height)
-                .context("Output pixel size overflowed")?,
+                .ok_or(RenderError::TooLarge("Output pixel size overflowed"))?,
         );
         for row in mapped.chunks_exact(padded_row_size).take(height) {
             pixels.extend_from_slice(&row[..row_size]);

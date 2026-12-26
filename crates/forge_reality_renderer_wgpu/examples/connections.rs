@@ -145,7 +145,7 @@ fn upload_graph(renderer: &mut GpuMeshRenderer, state: &GraphState) -> anyhow::R
     renderer.set_connections(&batch)?;
     renderer.set_dimmed_objects(state.dimmed())?;
     renderer.set_selected_object(state.selected_node())?;
-    renderer.set_selected_connection(state.selected_link())
+    Ok(renderer.set_selected_connection(state.selected_link())?)
 }
 
 /// Selects, zooms into a container and moves boxes in a workflow, telling the

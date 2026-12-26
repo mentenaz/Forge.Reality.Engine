@@ -257,7 +257,7 @@ impl Gpu {
         self.renderer.set_selected_object(None)?;
         self.renderer.set_selected_connection(None)?;
         self.renderer.set_scene(&meshes)?;
-        self.renderer.set_connections(&upload.batch)
+        Ok(self.renderer.set_connections(&upload.batch)?)
     }
 
     fn render(&mut self, job: &Job) -> anyhow::Result<Vec<u8>> {

@@ -188,7 +188,8 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 
 ### M4: Hardening (about 8 to 13 days, low to medium risk)
 
-- [ ] Typed errors in the library crates (keep `anyhow` for examples and binaries).
+- [x] Typed errors in the library crates (keep `anyhow` for examples and binaries).
+  Done 26 Dec 2026: the engine had its own error types; the renderer now returns `RenderError`.
 - [ ] Input limits on every parser (file size, nesting depth, node and edge counts), a versioned
   scene format with migration, and no panics in library code.
   Input limits done 26 Dec 2026 (`limits`, `tests/hostile_input.rs`; nesting depth is the 128 levels

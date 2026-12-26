@@ -168,7 +168,10 @@ impl WgpuHost {
                     .await;
                 renderer = next_renderer;
 
-                match rendered_frame.and_then(rgba_frame_to_gpui) {
+                match rendered_frame
+                    .map_err(anyhow::Error::from)
+                    .and_then(rgba_frame_to_gpui)
+                {
                     Ok(frame) => {
                         if this
                             .update_in(cx, |host, window, cx| {

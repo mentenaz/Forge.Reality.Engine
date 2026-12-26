@@ -528,7 +528,7 @@ impl WindowState {
         let selected = self
             .selected_object()
             .filter(|&index| self.show_connections && index < count);
-        self.renderer.set_selected_connection(selected)
+        Ok(self.renderer.set_selected_connection(selected)?)
     }
 
     /// Raises or lowers the selected object, updating only that object on

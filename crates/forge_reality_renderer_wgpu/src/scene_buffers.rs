@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A scene on the GPU: shared mesh geometry plus one record per object.
 
-use anyhow::{Context as _, ensure};
+use crate::RenderError;
 use forge_reality_engine::{Mesh, Transform};
 use wgpu::util::DeviceExt as _;
 
@@ -20,13 +20,14 @@ impl SceneBuffers {
     pub(crate) fn new(
         device: &wgpu::Device,
         meshes: &[(&Mesh, &Transform)],
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, RenderError> {
         let prepared = prepare(meshes)?;
-        let buffer = |label, contents: &[u8], usage| -> anyhow::Result<Option<wgpu::Buffer>> {
-            ensure!(
-                contents.len() as u64 <= device.limits().max_buffer_size,
-                "Scene buffer exceeds the GPU's maximum buffer size"
-            );
+        let buffer = |label, contents: &[u8], usage| -> Result<Option<wgpu::Buffer>, RenderError> {
+            if contents.len() as u64 > device.limits().max_buffer_size {
+                return Err(RenderError::TooLarge(
+                    "Scene buffer exceeds the GPU's maximum buffer size",
+                ));
+            }
             Ok((!contents.is_empty()).then(|| {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),
@@ -75,7 +76,7 @@ impl SceneBuffers {
         queue: &wgpu::Queue,
         object: usize,
         transform: &Transform,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RenderError> {
         let (slot, mut instance) = self.layout.place(object, transform)?;
         // Moving an object does not undim it.
         if let Some(record) = self.records.get_mut(slot as usize) {
@@ -85,7 +86,7 @@ impl SceneBuffers {
         let buffer = self
             .instances
             .as_ref()
-            .context("The scene has no objects")?;
+            .ok_or(RenderError::Internal("The scene has no objects"))?;
         let offset = u64::from(slot) * std::mem::size_of::<Instance>() as u64;
         queue.write_buffer(buffer, offset, bytemuck::bytes_of(&instance));
         Ok(())

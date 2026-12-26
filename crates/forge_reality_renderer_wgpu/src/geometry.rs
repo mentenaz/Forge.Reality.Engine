@@ -3,10 +3,10 @@
 //! in its own coordinates, and every object that uses it is one small
 //! [`Instance`] record. Moving an object rewrites only its record.
 
+use crate::RenderError;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
-use anyhow::{Context as _, ensure};
 use bytemuck::{Pod, Zeroable};
 use forge_reality_engine::{Aabb, Mesh, Transform, glam::Vec3};
 
@@ -45,21 +45,28 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    fn new(object: usize, transform: &Transform, bounds: Option<Aabb>) -> anyhow::Result<Self> {
+    fn new(
+        object: usize,
+        transform: &Transform,
+        bounds: Option<Aabb>,
+    ) -> Result<Self, RenderError> {
         let finite = |values: [f32; 3]| values.iter().all(|value| value.is_finite());
-        ensure!(
-            finite(transform.translation) && finite(transform.rotation) && finite(transform.scale),
-            "Object transform is not finite"
-        );
+        if !(finite(transform.translation) && finite(transform.rotation) && finite(transform.scale))
+        {
+            return Err(RenderError::InvalidGeometry(
+                "Object transform is not finite",
+            ));
+        }
         // A huge but finite scale or position can still overflow.
-        if let Some(bounds) = bounds {
-            ensure!(
-                bounds
-                    .corners()
-                    .iter()
-                    .all(|corner| finite(transform.transform_point(corner.to_array()))),
-                "Mesh transform produced a non-finite vertex"
-            );
+        if let Some(bounds) = bounds
+            && !bounds
+                .corners()
+                .iter()
+                .all(|corner| finite(transform.transform_point(corner.to_array())))
+        {
+            return Err(RenderError::InvalidGeometry(
+                "Mesh transform produced a non-finite vertex",
+            ));
         }
         let [x, y, z] = transform.scale;
         // Normals transform by the cofactors of the scale, which also gets
@@ -125,10 +132,10 @@ impl Layout {
         &self,
         index: usize,
         transform: &Transform,
-    ) -> anyhow::Result<(u32, Instance)> {
+    ) -> Result<(u32, Instance), RenderError> {
         let (group, slot) = self
             .object(index)
-            .context("Object index is outside the current scene")?;
+            .ok_or(RenderError::UnknownObject(index))?;
         Ok((slot, Instance::new(index, transform, group.bounds)?))
     }
 }
@@ -157,11 +164,12 @@ impl MeshKey {
     }
 }
 
-pub(crate) fn prepare(meshes: &[(&Mesh, &Transform)]) -> anyhow::Result<Prepared> {
-    ensure!(
-        meshes.len() <= MAX_OBJECTS,
-        "Scene has too many objects for exact shader selection IDs"
-    );
+pub(crate) fn prepare(meshes: &[(&Mesh, &Transform)]) -> Result<Prepared, RenderError> {
+    if meshes.len() > MAX_OBJECTS {
+        return Err(RenderError::TooLarge(
+            "Scene has too many objects for exact shader selection IDs",
+        ));
+    }
     let mut vertices = Vec::new();
     let mut edges = Vec::new();
     let mut groups: Vec<Group> = Vec::new();
@@ -222,27 +230,31 @@ fn add_mesh(
     mesh: &Mesh,
     vertices: &mut Vec<Vertex>,
     edges: &mut Vec<EdgeVertex>,
-) -> anyhow::Result<Group> {
-    let corner = |index: usize| -> anyhow::Result<[f32; 3]> {
+) -> Result<Group, RenderError> {
+    let corner = |index: usize| -> Result<[f32; 3], RenderError> {
         let vertex = *mesh
             .vertices()
             .get(index)
-            .context("Mesh face references a missing vertex")?;
-        ensure!(
-            vertex.iter().all(|coordinate| coordinate.is_finite()),
-            "Mesh has a non-finite vertex"
-        );
+            .ok_or(RenderError::InvalidGeometry(
+                "Mesh face references a missing vertex",
+            ))?;
+        if !vertex.iter().all(|coordinate| coordinate.is_finite()) {
+            return Err(RenderError::InvalidGeometry("Mesh has a non-finite vertex"));
+        }
         Ok(vertex)
     };
-    let count = |length: usize| u32::try_from(length).context("Vertex count exceeds GPU limits");
+    let count = |length: usize| {
+        u32::try_from(length).map_err(|_| RenderError::TooLarge("Vertex count exceeds GPU limits"))
+    };
     let first_vertex = count(vertices.len())?;
     let first_edge = count(edges.len())?;
     let mut outline = BTreeSet::new();
     for face in mesh.faces() {
-        ensure!(
-            face.vertices.len() >= 3,
-            "Mesh face must contain at least three vertices"
-        );
+        if face.vertices.len() < 3 {
+            return Err(RenderError::InvalidGeometry(
+                "Mesh face must contain at least three vertices",
+            ));
+        }
         let color = [
             ((face.color >> 16) & 0xff) as f32 / 255.0,
             ((face.color >> 8) & 0xff) as f32 / 255.0,

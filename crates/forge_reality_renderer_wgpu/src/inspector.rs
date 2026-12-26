@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The text panel drawn over a window frame.
 
-use anyhow::Context as _;
+use crate::RenderError;
 use bytemuck::{Pod, Zeroable};
 use font8x8::{BASIC_FONTS, UnicodeFonts as _};
 
@@ -68,10 +68,11 @@ pub(crate) fn create_inspector_resources(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     color_format: wgpu::TextureFormat,
-) -> anyhow::Result<InspectorResources> {
+) -> Result<InspectorResources, RenderError> {
     let mut font_atlas = vec![0_u8; (FONT_ATLAS_WIDTH * FONT_ATLAS_HEIGHT) as usize];
     for character_code in 0..128_u32 {
-        let character = char::from_u32(character_code).context("Invalid ASCII font character")?;
+        let character = char::from_u32(character_code)
+            .ok_or(RenderError::Internal("Invalid ASCII font character"))?;
         let cell_x = character_code % 16 * 8;
         let cell_y = character_code / 16 * 8;
         if character_code == 0 {
