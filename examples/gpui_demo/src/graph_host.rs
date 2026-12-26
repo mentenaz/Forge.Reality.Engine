@@ -34,15 +34,15 @@ use anyhow::{Context as _, ensure};
 use flows::{FlowEntry, layout_config, offer};
 use forge_reality_engine::{
     Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphView, MARKED_LINK_COLOR,
-    Menu, MenuAction, Mesh, SchemaScene, SearchBox, Selection, Transform, ViewerEvent,
-    WorkflowScene, parse_schema, parse_workflow, parse_workflow_layout,
+    MenuAction, Mesh, SchemaScene, SearchBox, Selection, Transform, ViewerEvent, WorkflowScene,
+    parse_schema, parse_workflow, parse_workflow_layout,
 };
 use forge_reality_renderer_wgpu::{FrameTarget, GpuMeshRenderer};
 use gpu_frames::Frames;
 use gpui::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
-    ImageSource, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, RenderImage, ScrollDelta, ScrollEvent, Subscription, Window,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle, ImageSource,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point,
+    Render, RenderImage, ScrollDelta, ScrollEvent, ScrollHandle, Subscription, Window,
     WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, rgba, size,
 };
 use gpui_component::{
@@ -51,8 +51,8 @@ use gpui_component::{
 };
 use gpui_platform::application;
 use graph_ui::{
-    LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapView, PANEL_MARGIN, PANEL_WIDTH, caption_element,
-    inspector_element, label_element, map_overlay, map_pixels, view_of,
+    LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapView, OpenMenu, PANEL_MARGIN, PANEL_WIDTH,
+    caption_element, label_element, map_overlay, map_pixels, view_of,
 };
 use image::{Frame, RgbaImage};
 use preview::load_preview;
@@ -357,8 +357,8 @@ struct Host {
     pending: Changes,
     /// What the inspector says, kept while the selection stays.
     details: Vec<String>,
-    /// Counts selections, so the inspector starts each at the top.
-    selections: usize,
+    /// How far the inspector is scrolled; each selection starts at the top.
+    inspector_scroll: ScrollHandle,
     flight: Option<(CameraFlight, Instant)>,
     pointer: [f32; 2],
     press: Option<Press>,
@@ -369,7 +369,7 @@ struct Host {
     _query_changes: Subscription,
     /// The query and chosen result the dimming shows, while searching.
     matched: Option<(String, usize)>,
-    menu: Option<(Menu, [f32; 2])>,
+    menu: Option<OpenMenu>,
     show_map: bool,
     /// The map's boxes as an image, and the revision and size it was made
     /// for.
@@ -438,7 +438,7 @@ impl Host {
             revision: 0,
             pending: Changes::default(),
             details: Vec::new(),
-            selections: 0,
+            inspector_scroll: ScrollHandle::new(),
             flight: None,
             pointer: [0.0; 2],
             press: None,
@@ -773,7 +773,7 @@ impl Host {
         {
             eprintln!("[viewer-event] {event:?}");
         }
-        self.selections += 1;
+        self.inspector_scroll.set_offset(Point::default());
         self.restyled(links);
         self.changed(window, cx);
     }
@@ -928,7 +928,6 @@ impl Host {
                 // Everything that names a node or a place belongs to the old one.
                 self.revision += 1;
                 self.loaded_at = self.revision;
-                self.selections += 1;
                 self.pending = Changes::default();
                 self.details.clear();
                 self.camera = None;
@@ -1043,21 +1042,8 @@ impl Host {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
-        if let Some((menu, _)) = self.menu.as_mut() {
-            match key {
-                "up" => menu.step(false),
-                "down" => menu.step(true),
-                "enter" => {
-                    let action = menu.chosen().cloned();
-                    self.menu = None;
-                    if let Some(action) = action {
-                        self.run(action, window, cx);
-                    }
-                }
-                "escape" => self.menu = None,
-                _ => {}
-            }
-            cx.notify();
+        // An open menu has the keyboard.
+        if self.menu.is_some() {
             return;
         }
         if self.picker.is_some() {
@@ -1252,7 +1238,7 @@ impl Host {
         }
     }
 
-    fn right_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn right_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(press) = self.press.take() else {
             return;
         };
@@ -1273,7 +1259,7 @@ impl Host {
         }
         let menu = self.state.view().menu(node);
         self.searching = false;
-        self.menu = (!menu.is_empty()).then_some((menu, self.pointer));
+        self.menu = (!menu.is_empty()).then(|| self.open_menu(&menu, event.position, window, cx));
         cx.notify();
     }
 
@@ -1360,9 +1346,10 @@ impl Render for Host {
         let building = Instant::now();
         // The first frame, and a new one after the window is resized.
         self.request_frame(window, cx);
-        let [width, height] = self.window.0;
-        // However the search was closed, the keys belong to the view again.
-        if !self.searching && self.query_input.focus_handle(cx).is_focused(window) {
+        let [_, height] = self.window.0;
+        // However the search or a menu was closed, the keys belong to the
+        // view again.
+        if !self.searching && self.menu.is_none() && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
         let mut root = div()
@@ -1429,7 +1416,7 @@ impl Render for Host {
         } else if self.searching {
             root = root.child(self.search_element(height, cx));
         } else if self.state.selection().is_some() {
-            root = root.child(inspector_element(&self.details, self.selections, height));
+            root = root.child(self.inspector_element(height, cx));
         }
         let message = if self.status.is_empty() {
             &self.notice
@@ -1474,7 +1461,7 @@ impl Render for Host {
                     .text_color(rgb(0x9fb4cc))
                     .child(HELP),
             )
-            .child(self.menu_element([width, height], cx));
+            .children(self.menu_element());
         if let Some(measurement) = self.measurement.as_mut() {
             measurement.last_build = building.elapsed();
         }

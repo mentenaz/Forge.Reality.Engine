@@ -2,14 +2,21 @@
 //! The GPUI parts drawn over the rendered picture: names, inspector, search,
 //! map and menu.
 
-use forge_reality_engine::{Camera, MARKED_LINK_COLOR, MenuAction};
+use forge_reality_engine::{Camera, MARKED_LINK_COLOR, Menu, MenuAction};
 use gpui::{
-    AnyElement, Context, IntoElement, MouseButton, PathBuilder, canvas, div, point, prelude::*, px,
-    rgb, rgba,
+    AnyElement, Context, DismissEvent, Entity, Focusable as _, IntoElement, MouseButton,
+    PathBuilder, Pixels, Point, Subscription, Window, anchored, canvas, deferred, div, point,
+    prelude::*, px, rgb, rgba,
 };
 use gpui_component::{
-    Icon, IconName, Sizable as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
     input::{Enter, Escape, Input, MoveDown, MovePageDown, MovePageUp, MoveUp},
+    menu::{PopupMenu, PopupMenuItem},
+    scroll::ScrollableElement as _,
+    separator::Separator,
+    tag::Tag,
 };
 
 use crate::Host;
@@ -28,11 +35,6 @@ pub(crate) const LINE_HEIGHT: f32 = 18.0;
 /// The map's width, height, inner padding and distance from the corner.
 pub(crate) const MAP_SIZE: [f32; 2] = [240.0, 190.0];
 pub(crate) const MAP_PADDING: f32 = 8.0;
-pub(crate) const MENU_ROW: f32 = 22.0;
-const MENU_SEPARATOR: f32 = 9.0;
-const MENU_PADDING: f32 = 6.0;
-/// Roughly a character of the menu's font.
-const MENU_CHARACTER: f32 = 7.4;
 
 /// A rectangle in window pixels and its color.
 pub(crate) type Block = ([f32; 4], u32);
@@ -172,29 +174,141 @@ fn panel(id: (&'static str, usize), height: f32) -> gpui::Stateful<gpui::Div> {
         .occlude()
 }
 
-pub(crate) fn inspector_element(
-    lines: &[String],
-    revision: usize,
-    height: f32,
-) -> impl IntoElement {
-    // A new selection gets a new id, so it starts at the top.
-    panel(("inspector", revision), height)
-        .overflow_y_scroll()
-        .children(lines.iter().enumerate().map(|(number, line)| {
-            let indent = line.len() - line.trim_start_matches(' ').len();
-            let row = div()
-                .min_h(px(LINE_HEIGHT))
-                .pl(px(indent as f32 * 7.0))
-                .child(line.trim_start().to_owned());
-            if number == 0 {
-                row.text_color(rgb(TITLE))
-            } else {
-                row
+/// How a line of the inspector's description is shown.
+#[derive(Debug, PartialEq)]
+pub(crate) enum InspectorLine<'a> {
+    /// A break between sections.
+    Divider,
+    /// The first line of a section.
+    Heading(&'a str),
+    /// `name: value`, the name shown quieter.
+    Field {
+        indent: usize,
+        name: &'a str,
+        value: &'a str,
+    },
+    Text {
+        indent: usize,
+        text: &'a str,
+    },
+}
+
+/// Sorts out the lines below the inspector's title.
+pub(crate) fn inspector_rows(lines: &[String]) -> Vec<InspectorLine<'_>> {
+    let mut starts_section = false;
+    lines
+        .iter()
+        .map(|line| {
+            let text = line.trim_start_matches(' ');
+            let indent = line.len() - text.len();
+            // A section break is wholly empty; a blank line of a script keeps
+            // its indent.
+            if line.is_empty() {
+                starts_section = true;
+                return InspectorLine::Divider;
             }
-        }))
+            if std::mem::take(&mut starts_section) && indent == 0 {
+                return InspectorLine::Heading(text);
+            }
+            // Only a single plain word counts as a name, so code is left alone.
+            match text.split_once(": ") {
+                Some((name, value))
+                    if name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "_-$".contains(c)) =>
+                {
+                    InspectorLine::Field {
+                        indent,
+                        name,
+                        value: value.trim_start(),
+                    }
+                }
+                _ => InspectorLine::Text { indent, text },
+            }
+        })
+        .collect()
 }
 
 impl Host {
+    pub(crate) fn inspector_element(&self, height: f32, cx: &mut Context<Self>) -> AnyElement {
+        // The first line says what is selected; a node's second is its name.
+        let kind = self.details.first().cloned().unwrap_or_default();
+        let named = kind != "CONNECTION";
+        let title = named.then(|| self.details.get(1)).flatten().cloned();
+        let body = &self.details[self.details.len().min(if named { 2 } else { 1 })..];
+        let muted = cx.theme().muted_foreground;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(Tag::info().outline().small().child(kind))
+            .child(div().flex_1())
+            .child(
+                Clipboard::new("copy-details")
+                    .value(self.details.join("\n"))
+                    .tooltip("Copy all of this"),
+            )
+            .child(
+                Button::new("close-inspector")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .tooltip("Close (Esc)")
+                    .on_click(cx.listener(|host, _, window, cx| {
+                        host.select(None, window, cx);
+                    })),
+            );
+        let rows = inspector_rows(body).into_iter().map(|line| {
+            let row = |indent: usize| div().min_h(px(LINE_HEIGHT)).pl(px(indent as f32 * 7.0));
+            match line {
+                InspectorLine::Divider => div().py_1().child(Separator::horizontal()),
+                InspectorLine::Heading(text) => {
+                    row(0).text_color(rgb(TITLE)).child(text.to_owned())
+                }
+                InspectorLine::Field {
+                    indent,
+                    name,
+                    value,
+                } => row(indent)
+                    .flex()
+                    .items_start()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(muted)
+                            .child(format!("{name}:")),
+                    )
+                    .child(div().flex_1().min_w_0().child(value.to_owned())),
+                InspectorLine::Text { indent, text } => row(indent).child(text.to_owned()),
+            }
+        });
+        panel(("inspector", 0), height)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(header)
+            .children(title.map(|title| div().text_size(px(15.0)).child(title)))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("inspector-body")
+                            .min_h_0()
+                            .pr_3()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.inspector_scroll)
+                            .children(rows),
+                    )
+                    .vertical_scrollbar(&self.inspector_scroll),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn search_element(&self, height: f32, cx: &mut Context<Self>) -> AnyElement {
         // One line less, as the text field is taller than a line.
         let rows = Self::search_rows(height).saturating_sub(1);
@@ -310,84 +424,67 @@ impl Host {
             .into_any_element()
     }
 
-    pub(crate) fn menu_element(&self, window_size: [f32; 2], cx: &mut Context<Self>) -> AnyElement {
-        let Some((menu, position)) = &self.menu else {
-            return div().into_any_element();
-        };
-        let labels = menu.labels();
-        let longest = labels.iter().map(|label| label.chars().count()).max();
-        let wide = (longest.unwrap_or(0) as f32 * MENU_CHARACTER + 32.0).max(160.0);
-        let tall: f32 = labels
-            .iter()
-            .map(|label| {
-                if label.is_empty() {
-                    MENU_SEPARATOR
-                } else {
-                    MENU_ROW
-                }
-            })
-            .sum::<f32>()
-            + 2.0 * MENU_PADDING;
-        let left = position[0].min(window_size[0] - wide).max(0.0);
-        let top = position[1].min(window_size[1] - tall).max(0.0);
-        div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(wide))
-            .py(px(MENU_PADDING))
-            .bg(rgba(PANEL_BACKGROUND))
-            .border_1()
-            .border_color(rgb(RIM))
-            .rounded_md()
-            .shadow_lg()
-            .occlude()
-            .children(labels.into_iter().enumerate().map(|(number, label)| {
-                if label.is_empty() {
-                    // As tall as `MENU_SEPARATOR` with its margins.
-                    return div()
-                        .h(px(1.0))
-                        .my(px((MENU_SEPARATOR - 1.0) / 2.0))
-                        .mx_2()
-                        .bg(rgb(DIVIDER))
-                        .into_any_element();
-                }
-                let mut row = div()
-                    .id(("menu", number))
-                    .h(px(MENU_ROW))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .child(label)
-                    .on_mouse_move(cx.listener(move |host, _, _, cx| {
-                        if let Some((menu, _)) = host.menu.as_mut()
-                            && menu.cursor() != number
-                            && menu.choose(number)
-                        {
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |host, _, window, cx| {
-                            if let Some((mut menu, _)) = host.menu.take()
-                                && menu.choose(number)
-                                && let Some(action) = menu.chosen().cloned()
-                            {
-                                host.run(action, window, cx);
-                            }
-                            cx.notify();
-                        }),
-                    );
-                if menu.cursor() == number {
-                    row = row.bg(rgb(HIGHLIGHT));
-                }
-                row.into_any_element()
-            }))
-            .into_any_element()
+    /// A popup menu offering the rows of `menu`, with the keyboard on it.
+    pub(crate) fn open_menu(
+        &self,
+        menu: &Menu,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> OpenMenu {
+        let host = cx.entity().downgrade();
+        let view = PopupMenu::build(window, cx, |mut popup, _, _| {
+            popup = popup.action_context(self.focus.clone());
+            for (number, label) in menu.labels().into_iter().enumerate() {
+                let mut chooser = menu.clone();
+                let action = chooser
+                    .choose(number)
+                    .then(|| chooser.chosen().cloned())
+                    .flatten();
+                let Some(action) = action else {
+                    popup = popup.separator();
+                    continue;
+                };
+                let host = host.clone();
+                popup = popup.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    // The window can only be gone if nobody is left to tell.
+                    let _ = host.update(cx, |host, cx| host.run(action.clone(), window, cx));
+                }));
+            }
+            popup
+        });
+        let dismissed = cx.subscribe(&view, |host, _, _: &DismissEvent, cx| {
+            host.menu = None;
+            cx.notify();
+        });
+        view.focus_handle(cx).focus(window, cx);
+        OpenMenu {
+            view,
+            position,
+            _dismissed: dismissed,
+        }
     }
+
+    pub(crate) fn menu_element(&self) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(menu.view.clone()),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+}
+
+/// The right-click menu while it is shown.
+pub(crate) struct OpenMenu {
+    view: Entity<PopupMenu>,
+    position: Point<Pixels>,
+    _dismissed: Subscription,
 }
 
 /// The view direction a menu or key asks for, if it asks for one.
@@ -398,5 +495,50 @@ pub(crate) fn view_of(action: &MenuAction, current: Camera) -> Option<Camera> {
         MenuAction::TopView => Some(Camera::top()),
         MenuAction::IsometricView => Some(Camera::isometric()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspector_lines_are_sorted_into_sections_and_fields() {
+        let lines = [
+            "Type: script",
+            "",
+            "Columns (1)",
+            "  id: uuid",
+            "      -> orders.id  1:N",
+            "  call({ a: 1 })",
+            "  ",
+        ]
+        .map(str::to_owned);
+        let field = |indent, name, value| InspectorLine::Field {
+            indent,
+            name,
+            value,
+        };
+        assert_eq!(
+            inspector_rows(&lines),
+            [
+                field(0, "Type", "script"),
+                InspectorLine::Divider,
+                InspectorLine::Heading("Columns (1)"),
+                field(2, "id", "uuid"),
+                InspectorLine::Text {
+                    indent: 6,
+                    text: "-> orders.id  1:N"
+                },
+                InspectorLine::Text {
+                    indent: 2,
+                    text: "call({ a: 1 })"
+                },
+                InspectorLine::Text {
+                    indent: 2,
+                    text: ""
+                },
+            ]
+        );
     }
 }

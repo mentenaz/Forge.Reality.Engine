@@ -20,6 +20,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
   itself does.
 - The search panel of `forge-reality-graph-gpui` has a text field from `gpui-component`, with a
   cursor, selection, paste and a clear button. In the engine, `SearchBox::set_query`.
+- Its right-click menu is the `gpui-component` popup menu. The inspector says what kind of thing is
+  selected, has buttons to copy its text and to close it, divides its sections and shows a scrollbar.
 
 ### Security
 
