@@ -14,6 +14,16 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Security
+
+- The parsers refuse inputs beyond the sizes in the new `forge_reality_engine::limits`, with a
+  `TooLarge` error, and layout and OBJ coordinates of absurd size. The viewers stop reading a file at
+  the same size. Code that matches `SchemaError`, `WorkflowError` or `ObjParseError` exhaustively
+  needs the new arm.
+- Large workflows and schemas no longer take time that grows with the square of their size to check,
+  stage and lay out.
+- `WorkflowScene` no longer panics on a hand-built workflow whose parent indices are wrong.
+
 ### Fixed
 
 - A relation from a table to itself is drawn, as a loop off a corner of the table. In the engine,

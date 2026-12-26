@@ -12,6 +12,7 @@ mod graph_menu;
 mod graph_search;
 mod graph_session;
 mod graph_view;
+pub mod limits;
 pub mod math;
 mod minimap;
 mod obj;

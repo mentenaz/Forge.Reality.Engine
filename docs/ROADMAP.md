@@ -191,6 +191,9 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 - [ ] Typed errors in the library crates (keep `anyhow` for examples and binaries).
 - [ ] Input limits on every parser (file size, nesting depth, node and edge counts), a versioned
   scene format with migration, and no panics in library code.
+  Input limits done 26 Dec 2026 (`limits`, `tests/hostile_input.rs`; nesting depth is the 128 levels
+  `serde_json` allows). Damaged files were tested for panics, which is not a proof that library code
+  has none. The versioned scene format is not started.
 - [ ] Documentation of every public item, then switch on `missing_docs` in `[workspace.lints]`.
 - [ ] Property tests for transforms and projection, fuzzing for the parsers, golden-image tests for
   the renderer, determinism tests for layouts, benchmarks that fail CI on regressions.

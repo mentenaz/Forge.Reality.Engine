@@ -6,11 +6,12 @@
 //! the engine camera.
 
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
 use crate::glam::Vec3;
+use crate::limits::{self, LimitExceeded, check};
 use crate::screen_index::bounds_with;
 use crate::workflow::field_score;
 use crate::{Aabb, Camera, Cull, Mesh, ObjectId, Ray, SceneGraph, ScreenIndex, Transform};
@@ -66,6 +67,7 @@ pub struct Schema {
 #[derive(Debug)]
 pub enum SchemaError {
     Parse(String),
+    TooLarge(LimitExceeded),
     DuplicateTable(String),
     UnknownTable {
         relation_index: usize,
@@ -82,6 +84,7 @@ impl std::fmt::Display for SchemaError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Parse(message) => write!(formatter, "invalid schema JSON: {message}"),
+            Self::TooLarge(exceeded) => write!(formatter, "schema {exceeded}"),
             Self::DuplicateTable(name) => write!(formatter, "duplicate table `{name}`"),
             Self::UnknownTable {
                 relation_index,
@@ -104,19 +107,47 @@ impl std::fmt::Display for SchemaError {
 
 impl std::error::Error for SchemaError {}
 
+impl From<LimitExceeded> for SchemaError {
+    fn from(exceeded: LimitExceeded) -> Self {
+        Self::TooLarge(exceeded)
+    }
+}
+
 /// Parses and validates a schema from JSON.
 pub fn parse_schema(json: &str) -> Result<Schema, SchemaError> {
+    check(json.len(), limits::MAX_JSON_BYTES, "bytes")?;
     let schema: Schema =
         serde_json::from_str(json).map_err(|error| SchemaError::Parse(error.to_string()))?;
+    schema.check_size()?;
     schema.validate()?;
     Ok(schema)
 }
 
 impl Schema {
+    fn check_size(&self) -> Result<(), LimitExceeded> {
+        check(self.tables.len(), limits::MAX_TABLES, "tables")?;
+        check(self.relations.len(), limits::MAX_RELATIONS, "relations")?;
+        let columns = self.tables.iter().map(|table| table.columns.len()).sum();
+        check(columns, limits::MAX_COLUMNS, "columns")?;
+        let longest = self
+            .tables
+            .iter()
+            .flat_map(|table| {
+                std::iter::once(&table.name)
+                    .chain(table.columns.iter().flat_map(|c| [&c.name, &c.data_type]))
+            })
+            .chain(self.relations.iter().map(|r| &r.cardinality))
+            .map(String::len)
+            .max()
+            .unwrap_or(0);
+        check(longest, limits::MAX_NAME_BYTES, "bytes in one name")
+    }
+
     fn validate(&self) -> Result<(), SchemaError> {
-        let mut tables: HashMap<&str, &Table> = HashMap::new();
+        let mut tables: HashMap<&str, HashSet<&str>> = HashMap::new();
         for table in &self.tables {
-            if tables.insert(table.name.as_str(), table).is_some() {
+            let columns = table.columns.iter().map(|c| c.name.as_str()).collect();
+            if tables.insert(table.name.as_str(), columns).is_some() {
                 return Err(SchemaError::DuplicateTable(table.name.clone()));
             }
         }
@@ -132,11 +163,7 @@ impl Schema {
                             relation_index,
                             table: table_name.clone(),
                         })?;
-                if !table
-                    .columns
-                    .iter()
-                    .any(|column| column.name == *column_name)
-                {
+                if !table.contains(column_name.as_str()) {
                     return Err(SchemaError::UnknownColumn {
                         relation_index,
                         table: table_name.clone(),
@@ -606,19 +633,23 @@ fn layout_positions(names: &[&str], links: &[(usize, usize)]) -> Vec<[f32; 2]> {
         min: [f32; 2],
         size: [f32; 2],
     }
+    // Each table's place in its group, and each group's links.
+    let mut group_of = vec![(0, 0); count];
+    for (group, members) in components.iter().enumerate() {
+        for (place, &member) in members.iter().enumerate() {
+            group_of[member] = (group, place);
+        }
+    }
+    let mut group_links = vec![Vec::new(); components.len()];
+    for &(a, b) in links {
+        let ((group, from), (_, to)) = (group_of[a], group_of[b]);
+        group_links[group].push((from, to));
+    }
     let placed: Vec<Placed> = components
         .into_iter()
-        .map(|members| {
+        .zip(group_links)
+        .map(|(members, local_links)| {
             let local_names: Vec<&str> = members.iter().map(|&index| names[index]).collect();
-            let local_links: Vec<(usize, usize)> = links
-                .iter()
-                .filter_map(|&(a, b)| {
-                    Some((
-                        members.iter().position(|&m| m == a)?,
-                        members.iter().position(|&m| m == b)?,
-                    ))
-                })
-                .collect();
             let mut positions = layout_component(&local_names, &local_links);
             align_to_x_axis(&mut positions);
             let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);

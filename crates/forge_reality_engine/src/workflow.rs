@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use crate::glam::Vec3;
+use crate::limits::{self, LimitExceeded, check};
 use crate::schema::footprint_exit;
 use crate::screen_index::bounds_with;
 use crate::{Aabb, Camera, Cull, Mesh, ObjectId, Ray, SceneGraph, ScreenIndex, Transform};
@@ -287,6 +288,7 @@ pub(crate) fn field_score(field: &str, term: &str, [exact, prefix, contains]: [u
 #[derive(Debug)]
 pub enum WorkflowError {
     Parse(String),
+    TooLarge(LimitExceeded),
     InvalidAction { path: String, reason: String },
     UnknownRunAfter { path: String, missing: String },
     CyclicRunAfter { scope: String },
@@ -297,6 +299,7 @@ impl std::fmt::Display for WorkflowError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Parse(message) => write!(formatter, "invalid workflow JSON: {message}"),
+            Self::TooLarge(exceeded) => write!(formatter, "workflow {exceeded}"),
             Self::InvalidAction { path, reason } => {
                 write!(formatter, "invalid action `{path}`: {reason}")
             }
@@ -316,8 +319,15 @@ impl std::fmt::Display for WorkflowError {
 
 impl std::error::Error for WorkflowError {}
 
+impl From<LimitExceeded> for WorkflowError {
+    fn from(exceeded: LimitExceeded) -> Self {
+        Self::TooLarge(exceeded)
+    }
+}
+
 /// Parses and validates a workflow from JSON.
 pub fn parse_workflow(json: &str) -> Result<Workflow, WorkflowError> {
+    check(json.len(), limits::MAX_JSON_BYTES, "bytes")?;
     let root: Value =
         serde_json::from_str(json).map_err(|error| WorkflowError::Parse(error.to_string()))?;
     let object = root
@@ -365,6 +375,8 @@ impl Builder {
         prefix: &str,
         depth: usize,
     ) -> Result<(), WorkflowError> {
+        let count = self.nodes.len() + actions.len();
+        check(count, limits::MAX_NODES, "nodes")?;
         let mut keys: Vec<&String> = actions.keys().collect();
         keys.sort();
 
@@ -383,6 +395,10 @@ impl Builder {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            let label = object.get("label").and_then(Value::as_str);
+            let longest = key.len().max(action_type.len());
+            let longest = longest.max(label.map_or(0, str::len));
+            check(longest, limits::MAX_NAME_BYTES, "bytes in one name")?;
             let kind = match container_kind(&action_type) {
                 Some(container) => NodeKind::Container(container),
                 None => NodeKind::Action,
@@ -391,11 +407,7 @@ impl Builder {
             self.nodes.push(WorkflowNode {
                 path,
                 key: key.clone(),
-                label: object
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or(key)
-                    .to_string(),
+                label: label.unwrap_or(key).to_string(),
                 action_type,
                 kind,
                 parent,
@@ -424,6 +436,7 @@ impl Builder {
                         missing: dependency.clone(),
                     }
                 })?;
+                check(self.edges.len() + 1, limits::MAX_EDGES, "connections")?;
                 self.edges.push(WorkflowEdge {
                     from,
                     to: index,
@@ -455,29 +468,31 @@ impl Builder {
             return Ok(());
         };
         let path = self.nodes[index].path.clone();
-        let actions_of = |value: Option<&Value>| value.and_then(Value::as_object).cloned();
+        fn actions_of(value: Option<&Value>) -> Option<&Map<String, Value>> {
+            value.and_then(Value::as_object)
+        }
         match container {
             ContainerKind::Foreach | ContainerKind::Until => {
                 if let Some(actions) = actions_of(object.get("actions")) {
-                    self.add_scope(&actions, Some(index), &path, depth + 1)?;
+                    self.add_scope(actions, Some(index), &path, depth + 1)?;
                 }
             }
             ContainerKind::If => {
                 if let Some(actions) = actions_of(object.get("actions")) {
-                    self.add_lane(index, LaneKind::Then, &actions, &path, depth)?;
+                    self.add_lane(index, LaneKind::Then, actions, &path, depth)?;
                 }
                 let else_actions = actions_of(object.get("else").and_then(|e| e.get("actions")));
                 if let Some(actions) = else_actions {
-                    self.add_lane(index, LaneKind::Else, &actions, &path, depth)?;
+                    self.add_lane(index, LaneKind::Else, actions, &path, depth)?;
                 }
             }
             ContainerKind::Try => {
                 if let Some(actions) = actions_of(object.get("actions")) {
-                    self.add_lane(index, LaneKind::Try, &actions, &path, depth)?;
+                    self.add_lane(index, LaneKind::Try, actions, &path, depth)?;
                 }
                 let catch_actions = actions_of(object.get("catch").and_then(|c| c.get("actions")));
                 if let Some(actions) = catch_actions {
-                    self.add_lane(index, LaneKind::Catch, &actions, &path, depth)?;
+                    self.add_lane(index, LaneKind::Catch, actions, &path, depth)?;
                 }
             }
         }
@@ -492,6 +507,7 @@ impl Builder {
         parent_path: &str,
         depth: usize,
     ) -> Result<(), WorkflowError> {
+        check(self.nodes.len() + 1, limits::MAX_NODES, "nodes")?;
         let path = join_path(parent_path, lane.key());
         let index = self.nodes.len();
         self.nodes.push(WorkflowNode {
@@ -553,6 +569,10 @@ fn has_cycle(scope: &[usize], edges: &[WorkflowEdge]) -> bool {
             *degree += 1;
         }
     }
+    let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
+    for edge in edges {
+        next.entry(edge.from).or_default().push(edge.to);
+    }
     let mut ready: Vec<usize> = in_degree
         .iter()
         .filter(|(_, degree)| **degree == 0)
@@ -561,11 +581,11 @@ fn has_cycle(scope: &[usize], edges: &[WorkflowEdge]) -> bool {
     let mut visited = 0;
     while let Some(index) = ready.pop() {
         visited += 1;
-        for edge in edges.iter().filter(|edge| edge.from == index) {
-            if let Some(degree) = in_degree.get_mut(&edge.to) {
+        for &to in next.get(&index).into_iter().flatten() {
+            if let Some(degree) = in_degree.get_mut(&to) {
                 *degree -= 1;
                 if *degree == 0 {
-                    ready.push(edge.to);
+                    ready.push(to);
                 }
             }
         }
@@ -601,6 +621,7 @@ impl WorkflowLayout {
 
 /// Parses a `*.flow.layout.json` file. Non-finite positions are rejected.
 pub fn parse_workflow_layout(json: &str) -> Result<WorkflowLayout, WorkflowError> {
+    check(json.len(), limits::MAX_JSON_BYTES, "bytes")?;
     let root: Value = serde_json::from_str(json)
         .map_err(|error| WorkflowError::InvalidLayout(error.to_string()))?;
     let mut layout = WorkflowLayout::default();
@@ -610,14 +631,20 @@ pub fn parse_workflow_layout(json: &str) -> Result<WorkflowLayout, WorkflowError
     let positions = positions
         .as_object()
         .ok_or_else(|| WorkflowError::InvalidLayout("`positions` must be an object".into()))?;
+    check(positions.len(), limits::MAX_NODES, "positions")?;
     for (path, value) in positions {
         let coordinates = value
             .as_array()
             .filter(|array| array.len() == 2)
             .and_then(|array| Some([array[0].as_f64()?, array[1].as_f64()?]))
-            .filter(|pair| pair.iter().all(|coordinate| coordinate.is_finite()))
+            .filter(|pair| {
+                pair.iter()
+                    .all(|c| c.abs() <= limits::MAX_LAYOUT_COORDINATE)
+            })
             .ok_or_else(|| {
-                WorkflowError::InvalidLayout(format!("`{path}` must be two finite numbers"))
+                WorkflowError::InvalidLayout(format!(
+                    "`{path}` must be two numbers of a sensible size"
+                ))
             })?;
         layout
             .positions
@@ -658,6 +685,12 @@ impl WorkflowScene {
         layout: Option<&WorkflowLayout>,
         config: &WorkflowLayoutConfig,
     ) -> Self {
+        let mut workflow = workflow;
+        // Parsed workflows list parents before children. A hand-built one
+        // that does not would index out of bounds below.
+        for (index, node) in workflow.nodes.iter_mut().enumerate() {
+            node.parent = node.parent.filter(|&parent| parent < index);
+        }
         let placements = place_nodes(&workflow, layout, config);
         let (graph, ids) = build_graph(&workflow, &placements);
         Self {
@@ -957,6 +990,17 @@ fn place_nodes(
     if count == 0 {
         return Vec::new();
     }
+    // The connections between siblings, by the container they are in.
+    let mut within: HashMap<Option<usize>, Vec<(usize, usize)>> = HashMap::new();
+    for edge in &workflow.edges {
+        let ends = (workflow.nodes.get(edge.from), workflow.nodes.get(edge.to));
+        if let (Some(from), Some(to)) = ends
+            && from.parent == to.parent
+        {
+            let group = within.entry(from.parent).or_default();
+            group.push((edge.from, edge.to));
+        }
+    }
 
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
     let mut roots = Vec::new();
@@ -993,7 +1037,8 @@ fn place_nodes(
             }
             size[index] = [x - config.branch_gap + padding, padding + tallest + padding];
         } else {
-            let positions = group_positions(members, &size, workflow, layout, false, config);
+            let edges = within.get(&Some(index)).map_or(&[][..], Vec::as_slice);
+            let positions = group_positions(members, &size, workflow, edges, layout, false, config);
             let (mut right, mut bottom) = (0.0_f32, 0.0_f32);
             for (&member, position) in members.iter().zip(&positions) {
                 relative[member] = *position;
@@ -1003,9 +1048,9 @@ fn place_nodes(
             size[index] = [right + padding, bottom + padding];
         }
     }
-    for (&root, position) in roots.iter().zip(group_positions(
-        &roots, &size, workflow, layout, true, config,
-    )) {
+    let edges = within.get(&None).map_or(&[][..], Vec::as_slice);
+    let placed = group_positions(&roots, &size, workflow, edges, layout, true, config);
+    for (&root, position) in roots.iter().zip(placed) {
         relative[root] = position;
     }
 
@@ -1125,6 +1170,29 @@ fn order_within_layers(layer: &[usize], edges: &[(usize, usize)]) -> (Vec<usize>
     (column, counts)
 }
 
+/// Each member's stage: one more than the latest stage it runs after. Taken
+/// in running order, so each connection is followed once.
+fn layers(count: usize, edges: &[(usize, usize)]) -> Vec<usize> {
+    let mut next = vec![Vec::new(); count];
+    let mut waiting = vec![0_usize; count];
+    for &(from, to) in edges {
+        next[from].push(to);
+        waiting[to] += 1;
+    }
+    let mut ready: Vec<usize> = (0..count).filter(|&member| waiting[member] == 0).collect();
+    let mut layer = vec![0_usize; count];
+    while let Some(member) = ready.pop() {
+        for &to in &next[member] {
+            layer[to] = layer[to].max(layer[member] + 1);
+            waiting[to] -= 1;
+            if waiting[to] == 0 {
+                ready.push(to);
+            }
+        }
+    }
+    layer
+}
+
 /// Positions for sibling nodes: the layout file when it has an entry, and
 /// otherwise a layered placement following `runAfter` order, spaced by each
 /// member's size (`sizes` is indexed by node) so that containers, which are
@@ -1134,6 +1202,7 @@ fn group_positions(
     members: &[usize],
     sizes: &[[f32; 2]],
     workflow: &Workflow,
+    edges: &[(usize, usize)],
     layout: Option<&WorkflowLayout>,
     is_root: bool,
     config: &WorkflowLayoutConfig,
@@ -1144,25 +1213,12 @@ fn group_positions(
         .enumerate()
         .map(|(position, &index)| (index, position))
         .collect();
-    // Only the edges between these siblings matter for layering.
-    let group_edges: Vec<(usize, usize)> = workflow
-        .edges
+    // `edges` are those between these siblings, which decide the layering.
+    let group_edges: Vec<(usize, usize)> = edges
         .iter()
-        .filter_map(|edge| Some((*local.get(&edge.from)?, *local.get(&edge.to)?)))
+        .filter_map(|&(from, to)| Some((*local.get(&from)?, *local.get(&to)?)))
         .collect();
-    let mut layer = vec![0_usize; members.len()];
-    for _ in 0..members.len() {
-        let mut changed = false;
-        for &(from, to) in &group_edges {
-            if layer[to] < layer[from] + 1 {
-                layer[to] = layer[from] + 1;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let layer = layers(members.len(), &group_edges);
 
     let (column, per_layer) = order_within_layers(&layer, &group_edges);
     // Which of a size's two numbers runs across the flow, and which along it.

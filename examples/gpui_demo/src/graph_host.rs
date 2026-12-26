@@ -18,6 +18,8 @@
 //! those out, for finding what a frame's time goes on. `--light` starts in the
 //! light theme; `L` switches.
 
+#[path = "bounded_read.rs"]
+mod bounded_read;
 #[path = "flows.rs"]
 mod flows;
 #[path = "gpu_frames.rs"]
@@ -35,8 +37,8 @@ use anyhow::{Context as _, ensure};
 use flows::{FlowEntry, layout_config, offer};
 use forge_reality_engine::{
     Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphTheme, GraphView, MenuAction,
-    Mesh, SchemaScene, SearchBox, Selection, Transform, ViewerEvent, WorkflowScene, parse_schema,
-    parse_workflow, parse_workflow_layout,
+    Mesh, SchemaScene, SearchBox, Selection, Transform, ViewerEvent, WorkflowScene, limits,
+    parse_schema, parse_workflow, parse_workflow_layout,
 };
 use forge_reality_renderer_wgpu::{FrameTarget, GpuMeshRenderer};
 use gpu_frames::Frames;
@@ -87,9 +89,7 @@ const HELP_ONE_LINE: f32 = 680.0;
 const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   M map   L light/dark   right click menu";
 
 fn load(path: &Path) -> anyhow::Result<GraphState> {
-    let read = |path: &Path| {
-        std::fs::read_to_string(path).with_context(|| format!("Could not read {}", path.display()))
-    };
+    let read = |path: &Path| bounded_read::read_text(path, limits::MAX_JSON_BYTES);
     let text = read(path)?;
     let view = match path.to_string_lossy().strip_suffix(".flow.json") {
         Some(stem) => {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::limits::{self, LimitExceeded, check};
 use crate::{InvalidMeshFace, Mesh, MeshFace};
 
 const DEFAULT_FACE_COLOR: u32 = 0x5b85bb;
@@ -8,6 +9,7 @@ pub enum ObjParseError {
     InvalidLine { line: usize, message: &'static str },
     InvalidMesh(InvalidMeshFace),
     NoFaces,
+    TooLarge(LimitExceeded),
 }
 
 impl std::fmt::Display for ObjParseError {
@@ -18,16 +20,25 @@ impl std::fmt::Display for ObjParseError {
             }
             Self::InvalidMesh(error) => write!(formatter, "invalid OBJ mesh: {error}"),
             Self::NoFaces => formatter.write_str("OBJ file contains no faces"),
+            Self::TooLarge(exceeded) => write!(formatter, "OBJ file {exceeded}"),
         }
     }
 }
 
 impl std::error::Error for ObjParseError {}
 
+impl From<LimitExceeded> for ObjParseError {
+    fn from(exceeded: LimitExceeded) -> Self {
+        Self::TooLarge(exceeded)
+    }
+}
+
 pub fn parse_obj(source: &str) -> Result<(String, Mesh), ObjParseError> {
     let mut name = "Imported OBJ".to_owned();
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
+    let mut corners = 0;
+    check(source.len(), limits::MAX_OBJ_BYTES, "bytes")?;
 
     for (line_index, source_line) in source.lines().enumerate() {
         let line_number = line_index + 1;
@@ -46,6 +57,7 @@ pub fn parse_obj(source: &str) -> Result<(String, Mesh), ObjParseError> {
                     parse_coordinate(coordinates.next(), line_number)?,
                     parse_coordinate(coordinates.next(), line_number)?,
                 ];
+                check(vertices.len() + 1, limits::MAX_OBJ_VERTICES, "vertices")?;
                 vertices.push(position);
             }
             "f" => {
@@ -58,10 +70,13 @@ pub fn parse_obj(source: &str) -> Result<(String, Mesh), ObjParseError> {
                         message: "a face must reference at least three vertices",
                     });
                 }
+                corners += indices.len();
+                check(corners, limits::MAX_OBJ_CORNERS, "face corners")?;
                 faces.push(MeshFace::new(indices, DEFAULT_FACE_COLOR));
             }
             "o" | "g" => {
                 let candidate = fields.collect::<Vec<_>>().join(" ");
+                check(candidate.len(), limits::MAX_NAME_BYTES, "bytes in one name")?;
                 if !candidate.is_empty() {
                     name = candidate;
                 }
@@ -88,10 +103,10 @@ fn parse_coordinate(field: Option<&str>, line: usize) -> Result<f32, ObjParseErr
             line,
             message: "vertex coordinate is not a number",
         })?;
-    if !coordinate.is_finite() {
+    if !coordinate.is_finite() || coordinate.abs() > limits::MAX_OBJ_COORDINATE {
         return Err(ObjParseError::InvalidLine {
             line,
-            message: "vertex coordinate must be finite",
+            message: "vertex coordinate must be a number of a sensible size",
         });
     }
     Ok(coordinate)
