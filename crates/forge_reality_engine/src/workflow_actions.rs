@@ -56,13 +56,30 @@ pub enum MenuEntry {
 /// and the validation node paths (`foreach/normalize`, `ifVip/then/logVip`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewerEvent {
-    NodeSelected { path: String },
-    ConnectionSelected { from: String, to: String },
+    /// Several steps were selected together.
+    NodesSelected {
+        paths: Vec<String>,
+    },
+    NodeSelected {
+        path: String,
+    },
+    ConnectionSelected {
+        from: String,
+        to: String,
+    },
     SelectionCleared,
-    NodeContextMenu { path: String },
-    OpenScript { path: String },
-    EditBody { path: String },
-    ShowInCanvas { path: String },
+    NodeContextMenu {
+        path: String,
+    },
+    OpenScript {
+        path: String,
+    },
+    EditBody {
+        path: String,
+    },
+    ShowInCanvas {
+        path: String,
+    },
 }
 
 /// The context menu for `node`: navigation, copy helpers, and requests for

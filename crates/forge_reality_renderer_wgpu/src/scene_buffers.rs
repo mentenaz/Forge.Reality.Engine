@@ -92,22 +92,32 @@ impl SceneBuffers {
         Ok(())
     }
 
-    /// Dims exactly the objects `dimmed` names, uploading only if that
-    /// changes anything.
-    pub(crate) fn set_dimmed(&mut self, queue: &wgpu::Queue, dimmed: impl Fn(usize) -> bool) {
-        let mut changed = false;
+    /// Gives the flag to exactly the objects `on` names, uploading only what
+    /// that changes.
+    pub(crate) fn set_flag(&mut self, queue: &wgpu::Queue, flag: u32, on: impl Fn(usize) -> bool) {
+        /// Past this many changes one upload is cheaper than many small ones.
+        const SINGLY: usize = 64;
+        let mut changed = Vec::new();
         for object in 0..self.layout.object_count() {
             let Some((_, slot)) = self.layout.object(object) else {
                 continue;
             };
-            if let Some(record) = self.records.get_mut(slot as usize) {
-                let value = if dimmed(object) { 1.0 } else { 0.0 };
-                changed |= record.normal_scale[3] != value;
-                record.normal_scale[3] = value;
+            if let Some(record) = self.records.get_mut(slot as usize)
+                && record.set_flag(flag, on(object))
+            {
+                changed.push(slot as usize);
             }
         }
-        if changed && let Some(buffer) = &self.instances {
+        let Some(buffer) = &self.instances else {
+            return;
+        };
+        if changed.len() > SINGLY {
             queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.records));
+            return;
+        }
+        for slot in changed {
+            let offset = (slot * std::mem::size_of::<Instance>()) as u64;
+            queue.write_buffer(buffer, offset, bytemuck::bytes_of(&self.records[slot]));
         }
     }
 

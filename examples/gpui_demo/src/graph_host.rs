@@ -88,8 +88,8 @@ const DEFAULT_FILE: &str = "examples/workflows/Order_Processing.flow.json";
 const WARMUP_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 240;
 /// Windows narrower than this wrap the key help.
-const HELP_ONE_LINE: f32 = 680.0;
-const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   M map   L light/dark   right click menu";
+const HELP_ONE_LINE: f32 = 830.0;
+const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   Shift+click/drag select   M map   L light/dark   right click menu";
 
 fn load(path: &Path) -> anyhow::Result<GraphState> {
     let read = |path: &Path| bounded_read::read_text(path, limits::MAX_JSON_BYTES);
@@ -206,6 +206,8 @@ struct Request {
     scale: f32,
     /// Counts changes to the selection and positions.
     revision: usize,
+    /// The box under the pointer.
+    hovered: Option<usize>,
 }
 
 /// A frame's request with what must be applied first.
@@ -219,6 +221,8 @@ struct Job {
     batch: Option<ConnectionBatch>,
     /// Which nodes are dimmed now, when that may have changed.
     dimmed: Option<Vec<bool>>,
+    /// The boxes selected together, when they may have changed.
+    group: Option<Vec<usize>>,
 }
 
 /// `share` of `color` and the rest of `other`, channel by channel.
@@ -277,6 +281,10 @@ impl Gpu {
         if let Some(dimmed) = &job.dimmed {
             self.renderer.set_dimmed_objects(dimmed)?;
         }
+        if let Some(group) = &job.group {
+            self.renderer.set_marked_objects(group)?;
+        }
+        self.renderer.set_hovered_object(job.request.hovered)?;
         self.renderer.set_selected_object(job.marks.node)?;
         self.renderer.set_selected_connection(job.marks.link)?;
         self.renderer
@@ -337,6 +345,8 @@ enum Drag {
     Left {
         carrying: Option<usize>,
     },
+    /// Left button with Shift: a rectangle to select what it holds.
+    Box,
     Map,
     Right,
 }
@@ -381,6 +391,8 @@ struct Host {
     inspector_scroll: ScrollHandle,
     flight: Option<(CameraFlight, Instant)>,
     pointer: [f32; 2],
+    /// The box under the pointer while no button is held.
+    hovered: Option<usize>,
     press: Option<Press>,
     search: SearchBox,
     searching: bool,
@@ -462,6 +474,7 @@ impl Host {
             inspector_scroll: ScrollHandle::new(),
             flight: None,
             pointer: [0.0; 2],
+            hovered: None,
             press: None,
             search: SearchBox::new(),
             searching: false,
@@ -493,7 +506,7 @@ impl Host {
 
     /// Physical pixels the inspector covers on the right.
     fn covered(&self) -> f32 {
-        if self.state.selection().is_some() {
+        if self.state.has_selection() {
             (PANEL_WIDTH + 2.0 * PANEL_MARGIN) * self.window.1
         } else {
             0.0
@@ -541,7 +554,9 @@ impl Host {
         let mut blocks: Vec<([f32; 4], u32)> = (0..view.node_count())
             .filter_map(|node| {
                 let color = color(node)?;
-                let color = if self.state.is_dimmed(node) {
+                let color = if self.state.is_grouped(node) {
+                    self.palette().graph.marked
+                } else if self.state.is_dimmed(node) {
                     // Mostly the map's own background.
                     mix(color, self.palette().map_background, 0.25)
                 } else {
@@ -601,6 +616,7 @@ impl Host {
             size: [width as u32, height as u32],
             scale: self.window.1,
             revision: self.revision,
+            hovered: self.hovered,
         };
         if self.shown == Some(request) {
             return;
@@ -620,6 +636,7 @@ impl Host {
             },
             batch: (!changes.links.is_empty()).then(|| self.state.batch().clone()),
             dimmed: changes.dimming.then(|| self.state.dimmed().to_vec()),
+            group: changes.dimming.then(|| self.state.group().to_vec()),
             changes,
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -820,10 +837,20 @@ impl Host {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if selection == self.state.selection() {
+        if selection == self.state.selection() && self.state.group().is_empty() {
             return;
         }
         let links = self.state.select(selection);
+        self.selection_changed(links, window, cx);
+    }
+
+    /// Shows what is selected now, after `links` were recolored by it.
+    fn selection_changed(
+        &mut self,
+        links: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.details = inspector_lines(&self.path, &self.state);
         if std::env::var_os("FORGE_REALITY_LOG_EVENTS").is_some()
             && let Some(event) = selection_event(&self.state)
@@ -919,7 +946,8 @@ impl Host {
 
     /// Moves the selected node about `delta` logical pixels on screen.
     fn nudge(&mut self, delta: [f32; 2], window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(camera), Some(node)) = (self.camera, self.state.selected_node()) else {
+        let first = self.state.selected_boxes().first().copied();
+        let (Some(camera), Some(node)) = (self.camera, first) else {
             self.notice = "Select a box first, then Shift+arrows move it".to_owned();
             return;
         };
@@ -934,10 +962,11 @@ impl Host {
     }
 
     fn move_selected(&mut self, offset: [f32; 3], window: &mut Window, cx: &mut Context<Self>) {
-        let Some(node) = self.state.selected_node() else {
-            return;
+        let moved = match self.state.selected_node() {
+            Some(node) => self.state.move_node(node, offset),
+            None => self.state.move_group(offset),
         };
-        let Some(moved) = self.state.move_node(node, offset) else {
+        let Some(moved) = moved else {
             return;
         };
         for node in moved.nodes {
@@ -996,6 +1025,7 @@ impl Host {
                 self.shown = None;
                 self.flight = None;
                 self.press = None;
+                self.hovered = None;
                 self.search = SearchBox::new();
                 self.searching = false;
                 self.matched = None;
@@ -1116,6 +1146,8 @@ impl Host {
         if self.searching {
             return;
         }
+        // What the keys move may no longer be under the pointer.
+        self.hovered = None;
         match key {
             "f" if modifiers.control => self.open_search(window, cx),
             "/" => self.open_search(window, cx),
@@ -1192,22 +1224,35 @@ impl Host {
             });
             return;
         }
+        self.hovered = None;
+        if event.modifiers.shift {
+            self.flight = None;
+            self.press = Some(Press {
+                origin: self.pointer,
+                moved: false,
+                drag: Drag::Box,
+            });
+            cx.notify();
+            return;
+        }
         // The second of two clicks flies to what the first selected.
-        if event.click_count >= 2 && self.state.selection().is_some() {
+        if event.click_count >= 2 && self.state.has_selection() {
             self.press = None;
             self.focus_selection(window, cx);
             return;
         }
         self.flight = None;
         let [width, height] = self.physical();
-        let carrying = self.state.selected_node().filter(|&node| {
-            self.camera.is_some_and(|camera| {
+        let carrying = self
+            .camera
+            .and_then(|camera| {
                 self.state
                     .view()
                     .pick_node(&camera, self.pixel(self.pointer), width, height)
-                    == Some(node)
             })
-        });
+            .filter(|&node| {
+                self.state.selected_node() == Some(node) || self.state.is_grouped(node)
+            });
         self.press = Some(Press {
             origin: self.pointer,
             moved: false,
@@ -1232,6 +1277,9 @@ impl Host {
         let previous = self.pointer;
         self.pointer = [event.position.x.as_f32(), event.position.y.as_f32()];
         let Some(mut press) = self.press else {
+            if event.pressed_button.is_none() {
+                self.update_hover(cx);
+            }
             return;
         };
         if event.pressed_button.is_none() {
@@ -1256,6 +1304,10 @@ impl Host {
                 }
             }
             _ if !press.moved => return,
+            Drag::Box => {
+                cx.notify();
+                return;
+            }
             Drag::Right => next.pan_pixels(now[0] - before[0], now[1] - before[1], width, height),
             Drag::Left { carrying: None } => next.orbit(
                 (self.pointer[0] - previous[0]) * 0.01,
@@ -1284,6 +1336,10 @@ impl Host {
         let Some(press) = self.press.take() else {
             return;
         };
+        if matches!(press.drag, Drag::Box) {
+            self.shift_select(press, window, cx);
+            return;
+        }
         if matches!(press.drag, Drag::Left { .. })
             && !press.moved
             && let Some(camera) = self.camera
@@ -1298,6 +1354,55 @@ impl Host {
             );
             self.notice.clear();
             self.select(picked, window, cx);
+        }
+    }
+
+    /// Shift and the left button: a click adds or removes one box, a drag
+    /// adds the boxes inside its rectangle.
+    fn shift_select(&mut self, press: Press, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(camera) = self.camera else {
+            return;
+        };
+        let [width, height] = self.physical();
+        let now = self.pixel(self.pointer);
+        let links = if press.moved {
+            let from = self.pixel(press.origin);
+            let view = self.state.view();
+            let rectangle = [from[0], from[1], now[0], now[1]];
+            let inside = view.nodes_inside(&camera, rectangle, width, height);
+            if inside.is_empty() {
+                return;
+            }
+            let mut boxes = self.state.selected_boxes();
+            boxes.extend(inside);
+            self.state.select_group(&boxes)
+        } else {
+            let Some(node) = self.state.view().pick_node(&camera, now, width, height) else {
+                return;
+            };
+            self.state.toggle(node)
+        };
+        self.notice.clear();
+        self.selection_changed(links, window, cx);
+    }
+
+    /// Finds the box under the pointer, if the pointer is over the scene.
+    fn update_hover(&mut self, cx: &mut Context<Self>) {
+        let under_panel = (self.searching || self.picker.is_some() || self.state.has_selection())
+            && self.pointer[0] >= self.window.0[0] - PANEL_WIDTH - PANEL_MARGIN;
+        let blocked = self.menu.is_some()
+            || under_panel
+            || self.map().is_some_and(|map| map.contains(self.pointer));
+        let [width, height] = self.physical();
+        let hovered = self.camera.filter(|_| !blocked).and_then(|camera| {
+            self.state
+                .view()
+                .pick_node(&camera, self.pixel(self.pointer), width, height)
+        });
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            cx.notify();
         }
     }
 
@@ -1317,7 +1422,10 @@ impl Host {
             .state
             .view()
             .pick_node(&camera, self.pixel(self.pointer), width, height);
-        if let Some(node) = node {
+        // A member of a group gets its menu without ending the group.
+        if let Some(node) = node
+            && !self.state.is_grouped(node)
+        {
             self.select(Some(Selection::Node(node)), window, cx);
         }
         let menu = self.state.view().menu(node);
@@ -1333,6 +1441,7 @@ impl Host {
             camera.zoom_by(1.15_f32.powf(notches(event)));
             self.changed(window, cx);
         }
+        self.update_hover(cx);
     }
 
     /// Names for the boxes on screen, in logical pixels, clear of the map and
@@ -1341,7 +1450,7 @@ impl Host {
         let font = LABEL_FONT.map(|value| value * shown.scale);
         let [width, height] = shown.size.map(|value| value as f32);
         let map = self.map().map(|map| map.area());
-        let panel_left = (self.searching || self.state.selection().is_some())
+        let panel_left = (self.searching || self.state.has_selection())
             .then(|| self.window.0[0] - PANEL_WIDTH - PANEL_MARGIN);
         self.state
             .view()
@@ -1367,6 +1476,14 @@ impl Host {
 fn selection_event(state: &GraphState) -> Option<ViewerEvent> {
     let workflow = state.view().workflow()?;
     let path = |node: usize| Some(workflow.nodes.get(node)?.path.clone());
+    if !state.group().is_empty() {
+        let paths = state
+            .group()
+            .iter()
+            .filter_map(|&node| path(node))
+            .collect();
+        return Some(ViewerEvent::NodesSelected { paths });
+    }
     Some(match state.selection() {
         None => ViewerEvent::SelectionCleared,
         Some(Selection::Node(node)) => ViewerEvent::NodeSelected { path: path(node)? },
@@ -1408,6 +1525,10 @@ impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let building = Instant::now();
         let palette = self.palette();
+        // Nothing is under a pointer that has left the window.
+        if !window.is_window_hovered() {
+            self.hovered = None;
+        }
         // The first frame, and a new one after the window is resized.
         self.request_frame(window, cx);
         let [_, height] = self.window.0;
@@ -1479,8 +1600,46 @@ impl Render for Host {
             root = root.child(self.picker_element(cursor, above_help, cx));
         } else if self.searching {
             root = root.child(self.search_element(above_help, cx));
-        } else if self.state.selection().is_some() {
+        } else if self.state.has_selection() {
             root = root.child(self.inspector_element(above_help, cx));
+        }
+        if let Some(press) = self.press
+            && matches!(press.drag, Drag::Box)
+            && press.moved
+        {
+            let (from, to) = (press.origin, self.pointer);
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(from[0].min(to[0])))
+                    .top(px(from[1].min(to[1])))
+                    .w(px((from[0] - to[0]).abs()))
+                    .h(px((from[1] - to[1]).abs()))
+                    .border_1()
+                    .border_color(rgb(palette.accent))
+                    .bg(rgba((palette.accent << 8) | 0x22)),
+            );
+        }
+        // The whole name of the box under the pointer; those on the boxes are
+        // often cut short.
+        if let Some(name) = self.hovered.and_then(|node| self.state.view().label(node)) {
+            let [x, y] = self.pointer;
+            let wide = self.window.0[0];
+            let tip = div()
+                .absolute()
+                .top(px(y + 18.0))
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .whitespace_nowrap()
+                .bg(rgba(palette.backing))
+                .child(name.to_owned());
+            // Toward the middle, so that it stays inside the window.
+            root = root.child(if x < wide * 0.6 {
+                tip.left(px(x + 14.0))
+            } else {
+                tip.right(px(wide - x + 6.0))
+            });
         }
         let message = if self.status.is_empty() {
             &self.notice
@@ -1733,6 +1892,15 @@ mod tests {
             Some(ViewerEvent::ConnectionSelected {
                 from: path(&state, from),
                 to: path(&state, to)
+            })
+        );
+        state.select_group(&[from, to]);
+        let mut both = [from, to];
+        both.sort_unstable();
+        assert_eq!(
+            selection_event(&state),
+            Some(ViewerEvent::NodesSelected {
+                paths: both.map(|node| path(&state, node)).to_vec()
             })
         );
     }

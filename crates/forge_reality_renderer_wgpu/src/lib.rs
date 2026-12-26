@@ -334,12 +334,38 @@ impl GpuMeshRenderer {
     /// edges, and all others as usual. Objects past the end of `dimmed` are
     /// not dimmed. A new scene starts with none dimmed.
     pub fn set_dimmed_objects(&mut self, dimmed: &[bool]) -> Result<(), RenderError> {
-        self.scene
-            .as_mut()
-            .ok_or(RenderError::NoScene)?
-            .set_dimmed(&self.queue, |object| {
-                dimmed.get(object).copied().unwrap_or(false)
-            });
+        self.scene.as_mut().ok_or(RenderError::NoScene)?.set_flag(
+            &self.queue,
+            geometry::DIMMED,
+            |object| dimmed.get(object).copied().unwrap_or(false),
+        );
+        Ok(())
+    }
+
+    /// Draws one object a little brighter, as under the pointer, or none. A
+    /// new scene starts with none.
+    pub fn set_hovered_object(&mut self, hovered: Option<usize>) -> Result<(), RenderError> {
+        let scene = self.scene.as_mut().ok_or(RenderError::NoScene)?;
+        if let Some(index) = hovered.filter(|&index| index >= scene.object_count()) {
+            return Err(RenderError::UnknownObject(index));
+        }
+        scene.set_flag(&self.queue, geometry::HOVERED, |object| {
+            hovered == Some(object)
+        });
+        Ok(())
+    }
+
+    /// Tints these objects like the selected one, for selections of several;
+    /// an empty list removes that. A new scene starts with none.
+    pub fn set_marked_objects(&mut self, marked: &[usize]) -> Result<(), RenderError> {
+        let scene = self.scene.as_mut().ok_or(RenderError::NoScene)?;
+        let mut wanted = vec![false; scene.object_count()];
+        for &index in marked {
+            *wanted
+                .get_mut(index)
+                .ok_or(RenderError::UnknownObject(index))? = true;
+        }
+        scene.set_flag(&self.queue, geometry::MARKED, |object| wanted[object]);
         Ok(())
     }
 

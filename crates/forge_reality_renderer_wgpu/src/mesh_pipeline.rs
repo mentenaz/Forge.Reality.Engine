@@ -58,7 +58,8 @@ struct VertexOutput {
     // pixels, and the fragment shader compares it exactly.
     @location(1) @interpolate(flat) object_id: f32,
     @location(2) normal: vec3<f32>,
-    @location(3) @interpolate(flat) dimmed: f32,
+    // 1 dimmed, 2 under the pointer, 4 one of several selected.
+    @location(3) @interpolate(flat) flags: f32,
 };
 
 @vertex
@@ -86,7 +87,7 @@ fn vertex_main(input: VertexInput) -> VertexOutput {
     output.normal = normalize(rotate(input.rotation, input.normal * input.normal_scale.xyz));
     output.color = input.color;
     output.object_id = input.translation_id.w;
-    output.dimmed = input.normal_scale.w;
+    output.flags = input.normal_scale.w;
     return output;
 }
 
@@ -95,15 +96,18 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let light_direction = normalize(vec3<f32>(-0.45, 0.8, 0.55));
     let diffuse = max(dot(normalize(input.normal), light_direction), 0.0);
     let lighting = 0.28 + 0.72 * diffuse;
-    if input.object_id == camera.viewport.w {
-        return mix(input.color * lighting, camera.highlight, 0.72);
-    }
-    let lit = input.color.rgb * lighting;
-    if input.dimmed > 0.5 {
+    let flags = u32(input.flags + 0.5);
+    var color = vec4<f32>(input.color.rgb * lighting, input.color.a);
+    if input.object_id == camera.viewport.w || (flags & 4u) != 0u {
+        color = mix(input.color * lighting, camera.highlight, 0.72);
+    } else if (flags & 1u) != 0u {
         // Mostly background.
-        return vec4<f32>(mix(camera.background.rgb, lit, 0.3), input.color.a);
+        color = vec4<f32>(mix(camera.background.rgb, color.rgb, 0.3), color.a);
     }
-    return vec4<f32>(lit, input.color.a);
+    if (flags & 2u) != 0u {
+        color = vec4<f32>(mix(color.rgb, vec3<f32>(1.0), 0.28), color.a);
+    }
+    return color;
 }
 "#;
 
@@ -170,7 +174,7 @@ fn vertex_edge(input: VertexInput) -> @builtin(position) vec4<f32> {
     let size = max(abs(input.scale.x), abs(input.scale.z)) * 2.0;
     let pixels = size * camera.viewport.z * camera.zoom_distance.x
         * camera.zoom_distance.y / distance;
-    if pixels < MIN_EDGED_PIXELS || input.normal_scale.w > 0.5 {
+    if pixels < MIN_EDGED_PIXELS || (u32(input.normal_scale.w + 0.5) & 1u) != 0u {
         // Beyond the far plane: not drawn.
         return vec4<f32>(0.0, 0.0, 2.0, 1.0);
     }

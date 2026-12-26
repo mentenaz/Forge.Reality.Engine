@@ -429,6 +429,36 @@ impl GraphView {
         }
     }
 
+    /// The boxes wholly inside a rectangle of the screen, given as any two
+    /// opposite corners `[x0, y0, x1, y1]`: all of a box's corners must be in
+    /// it, so a container is only taken when it is enclosed with all it holds.
+    /// The branches of conditions are not steps and are left out.
+    pub fn nodes_inside(
+        &self,
+        camera: &Camera,
+        [x0, y0, x1, y1]: [f32; 4],
+        width: f32,
+        height: f32,
+    ) -> Vec<usize> {
+        let (across, down) = (x0.min(x1)..=x0.max(x1), y0.min(y1)..=y0.max(y1));
+        (0..self.node_count())
+            .filter(|&node| !self.is_lane(node))
+            .filter(|&node| {
+                let (Some(mesh), Some(transform)) = (self.mesh(node), self.transform(node)) else {
+                    return false;
+                };
+                mesh.vertices().iter().all(|&vertex| {
+                    let corner = transform.transform_point(vertex);
+                    if camera.is_behind_near_plane(corner) {
+                        return false;
+                    }
+                    let [x, y] = camera.project_point(corner, width, height);
+                    across.contains(&x) && down.contains(&y)
+                })
+            })
+            .collect()
+    }
+
     /// Whether `node` is `ancestor` or nested anywhere inside it.
     pub fn is_within(&self, node: usize, ancestor: usize) -> bool {
         match &self.source {

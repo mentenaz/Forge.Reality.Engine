@@ -51,6 +51,13 @@ pub struct GraphState {
     view: GraphView,
     batch: ConnectionBatch,
     selection: Option<Selection>,
+    /// Two or more boxes selected together, in order; then `selection` is
+    /// `None`.
+    group: Vec<usize>,
+    /// For each node, whether it is in the group or inside one that is, and
+    /// whether something inside it is.
+    grouped: Vec<bool>,
+    holds_group: Vec<bool>,
     /// The container zoomed into.
     scope: Option<usize>,
     /// The chosen search result and, for each node, whether it or something
@@ -83,6 +90,9 @@ impl GraphState {
             view,
             batch,
             selection: None,
+            group: Vec::new(),
+            grouped: Vec::new(),
+            holds_group: Vec::new(),
             scope: None,
             matches: None,
             dimmed,
@@ -118,6 +128,21 @@ impl GraphState {
         }
     }
 
+    /// The boxes selected together, two or more, or none.
+    pub fn group(&self) -> &[usize] {
+        &self.group
+    }
+
+    /// Whether anything is selected: one box, a connection or a group.
+    pub fn has_selection(&self) -> bool {
+        self.selection.is_some() || !self.group.is_empty()
+    }
+
+    /// Whether `node` is selected with the group, itself or by what holds it.
+    pub fn is_grouped(&self, node: usize) -> bool {
+        self.grouped.get(node).copied().unwrap_or(false)
+    }
+
     /// The container zoomed into.
     pub fn scope(&self) -> Option<usize> {
         self.scope
@@ -143,6 +168,9 @@ impl GraphState {
         }
         if let Some((current, found)) = &self.matches {
             return node != *current && !found.get(node).copied().unwrap_or(false);
+        }
+        if !self.group.is_empty() {
+            return !self.is_grouped(node) && !self.holds_group.get(node).copied().unwrap_or(false);
         }
         match self.selection {
             None => false,
@@ -177,6 +205,9 @@ impl GraphState {
         let Some((from, to)) = self.view.link(link) else {
             return plain;
         };
+        if self.is_grouped(from) && self.is_grouped(to) {
+            return self.theme.marked;
+        }
         match self.selection {
             Some(Selection::Node(node)) if from == node || to == node => self.theme.marked,
             _ if self.is_dimmed(from) || self.is_dimmed(to) => {
@@ -199,6 +230,7 @@ impl GraphState {
     /// Works out what is dimmed now and returns the connections whose color
     /// that changed, already recolored.
     fn restyle(&mut self) -> Vec<usize> {
+        self.mark_group();
         self.dimmed = (0..self.view.node_count())
             .map(|node| self.stands_back(node))
             .collect();
@@ -217,11 +249,86 @@ impl GraphState {
     /// Changes the selection and returns the connections recolored by it. A
     /// node or connection that does not exist selects nothing.
     pub fn select(&mut self, selection: Option<Selection>) -> Vec<usize> {
+        self.group.clear();
         self.selection = selection.filter(|&choice| match choice {
             Selection::Node(node) => node < self.view.node_count(),
             Selection::Link(link) => link < self.view.link_count(),
         });
         self.restyle()
+    }
+
+    /// Selects these boxes together and returns the connections recolored.
+    /// Unknown nodes and the branches of conditions are left out; one box
+    /// left is selected on its own, and none selects nothing.
+    pub fn select_group(&mut self, nodes: &[usize]) -> Vec<usize> {
+        let mut group: Vec<usize> = nodes
+            .iter()
+            .copied()
+            .filter(|&node| node < self.view.node_count() && !self.view.is_lane(node))
+            .collect();
+        group.sort_unstable();
+        group.dedup();
+        match group[..] {
+            [] => self.select(None),
+            [node] => self.select(Some(Selection::Node(node))),
+            _ => {
+                self.selection = None;
+                self.group = group;
+                self.restyle()
+            }
+        }
+    }
+
+    /// The boxes selected now, whether one or a group.
+    pub fn selected_boxes(&self) -> Vec<usize> {
+        match self.selected_node() {
+            Some(node) => vec![node],
+            None => self.group.clone(),
+        }
+    }
+
+    /// Adds a box to those selected, or takes it out, and returns the
+    /// connections recolored. A selected connection is dropped.
+    pub fn toggle(&mut self, node: usize) -> Vec<usize> {
+        let mut nodes = self.selected_boxes();
+        match nodes.iter().position(|&selected| selected == node) {
+            Some(at) => {
+                nodes.remove(at);
+            }
+            None => nodes.push(node),
+        }
+        self.select_group(&nodes)
+    }
+
+    fn mark_group(&mut self) {
+        let count = self.view.node_count();
+        let mut member = vec![false; count];
+        for &node in &self.group {
+            member[node] = true;
+        }
+        self.grouped = (0..count)
+            .map(|node| {
+                let mut at = Some(node);
+                while let Some(index) = at {
+                    if member[index] {
+                        return true;
+                    }
+                    at = self.view.parent(index);
+                }
+                false
+            })
+            .collect();
+        self.holds_group = vec![false; count];
+        for &node in &self.group {
+            // Up from each member, stopping where an earlier one has been.
+            let mut at = self.view.parent(node);
+            while let Some(index) = at {
+                if std::mem::replace(&mut self.holds_group[index], true) {
+                    break;
+                }
+                at = self.view.parent(index);
+            }
+        }
     }
 
     /// Zooms into a container, dimming all that is outside it, or leaves it.
@@ -305,6 +412,40 @@ impl GraphState {
         Some(moved)
     }
 
+    /// Moves every box of the group by `offset`; what is inside a member
+    /// that moves goes with it, once. `None` without a group, or for an offset
+    /// that is not finite.
+    pub fn move_group(&mut self, offset: [f32; 3]) -> Option<Moved> {
+        let outermost: Vec<usize> = self
+            .group
+            .iter()
+            .copied()
+            .filter(|&node| {
+                self.view
+                    .parent(node)
+                    .is_none_or(|parent| !self.is_grouped(parent))
+            })
+            .collect();
+        let mut all = Moved {
+            nodes: Vec::new(),
+            links: Vec::new(),
+        };
+        for node in outermost {
+            let moved = self.view.move_node(node, offset)?;
+            all.nodes.extend(moved.nodes);
+            all.links.extend(moved.links);
+        }
+        if all.nodes.is_empty() {
+            return None;
+        }
+        all.nodes.sort_unstable();
+        all.nodes.dedup();
+        all.links.sort_unstable();
+        all.links.dedup();
+        self.refresh(&all.links);
+        Some(all)
+    }
+
     /// Puts everything back where the layout put it. `None` if nothing had
     /// been moved.
     pub fn restore_layout(&mut self) -> Option<Moved> {
@@ -358,7 +499,26 @@ impl GraphState {
         camera
     }
 
+    fn group_corners(&self) -> Vec<[f32; 3]> {
+        self.group
+            .iter()
+            .filter_map(|&node| Some((self.view.mesh(node)?, self.view.transform(node)?)))
+            .flat_map(|(mesh, transform)| {
+                mesh.vertices()
+                    .iter()
+                    .map(move |&vertex| transform.transform_point(vertex))
+            })
+            .collect()
+    }
+
     fn point_of_interest(&self) -> Option<[f32; 3]> {
+        if !self.group.is_empty() {
+            let corners = self.group_corners().into_iter().map(Vec3::from);
+            let (low, high) = corners.fold((Vec3::MAX, Vec3::MIN), |(low, high), corner| {
+                (low.min(corner), high.max(corner))
+            });
+            return Some(((low + high) / 2.0).to_array());
+        }
         match self.selection? {
             Selection::Node(node) => Some(self.view.transform(node)?.translation),
             Selection::Link(link) => Some(self.view.link_path(link)?.point_at(0.5).to_array()),
@@ -381,6 +541,12 @@ impl GraphState {
     /// Like [`GraphState::centred`], and close enough to read the selection.
     pub fn focused(&self, camera: Camera, width: f32, height: f32, covered: f32) -> Option<Camera> {
         let free = (width - covered).max(1.0);
+        if !self.group.is_empty() {
+            let mut fitted = camera;
+            fitted.fit_to_points(&self.group_corners(), free, height, 0.12);
+            let zoom = fitted.zoom;
+            return self.centred(Camera { zoom, ..camera }, width, height, covered);
+        }
         let zoom = match self.selection? {
             Selection::Node(node) => self.view.focus_zoom(node, free, height)?,
             Selection::Link(link) if self.view.link(link).is_some_and(|(a, b)| a == b) => {
@@ -399,6 +565,23 @@ impl GraphState {
 
     /// What the inspector says about the selection.
     pub fn describe(&self) -> Vec<String> {
+        const NAMED: usize = 40;
+        if !self.group.is_empty() {
+            let mut lines = vec![
+                "SELECTION".to_owned(),
+                format!("{} boxes", self.group.len()),
+            ];
+            lines.extend(
+                self.group
+                    .iter()
+                    .take(NAMED)
+                    .filter_map(|&node| self.view.label(node).map(str::to_owned)),
+            );
+            if self.group.len() > NAMED {
+                lines.push(format!("and {} more", self.group.len() - NAMED));
+            }
+            return lines;
+        }
         match self.selection {
             Some(Selection::Node(node)) => self.view.describe_node(node),
             Some(Selection::Link(link)) => self.view.describe_link(link),
@@ -419,6 +602,98 @@ mod tests {
             None,
         ));
         GraphState::new(view).expect("state")
+    }
+
+    #[test]
+    fn a_group_keeps_its_members_and_what_holds_them() {
+        let mut state = state();
+        let (foreach, validate) = (
+            named(&state, "Foreach Line Item"),
+            named(&state, "Validate Order"),
+        );
+        let last = named(&state, "Log Completion");
+        state.select_group(&[validate, foreach, validate, usize::MAX]);
+        assert_eq!(state.group().len(), 2);
+        assert_eq!(state.selection(), None);
+        assert!(state.has_selection());
+        assert!(!state.is_dimmed(validate) && !state.is_dimmed(foreach));
+        assert!(state.is_dimmed(last));
+        // What a member holds is selected with it.
+        let inside = (0..state.view().node_count())
+            .find(|&node| state.view().parent(node) == Some(foreach))
+            .expect("a child");
+        assert!(state.is_grouped(inside) && !state.is_dimmed(inside));
+        assert_eq!(state.describe()[1], "2 boxes");
+
+        // One left is an ordinary selection, and none is no selection.
+        state.toggle(foreach);
+        assert_eq!(state.selected_node(), Some(validate));
+        assert!(state.group().is_empty() && !state.is_grouped(validate));
+        state.toggle(validate);
+        assert!(!state.has_selection());
+        assert!(state.dimmed().iter().all(|&dim| !dim));
+
+        // A plain selection replaces a group.
+        state.select_group(&[validate, last]);
+        state.select(Some(Selection::Node(last)));
+        assert!(state.group().is_empty());
+    }
+
+    #[test]
+    fn moving_a_group_moves_a_child_of_a_member_only_once() {
+        let mut state = state();
+        let foreach = named(&state, "Foreach Line Item");
+        let inside = (0..state.view().node_count())
+            .find(|&node| state.view().parent(node) == Some(foreach) && !state.view().is_lane(node))
+            .expect("a step inside");
+        let last = named(&state, "Log Completion");
+        let place =
+            |state: &GraphState, node| state.view().transform(node).expect("placed").translation;
+        let before = [foreach, inside, last].map(|node| place(&state, node));
+        assert!(state.move_group([1.0, 0.0, 0.0]).is_none());
+        state.select_group(&[foreach, inside, last]);
+        let moved = state.move_group([1.0, 0.0, 2.0]).expect("moved");
+        for (node, was) in [foreach, inside, last].into_iter().zip(before) {
+            let now = place(&state, node);
+            assert!((now[0] - was[0] - 1.0).abs() < 1e-4, "{node}");
+            assert!((now[2] - was[2] - 2.0).abs() < 1e-4, "{node}");
+        }
+        let mut unique = moved.nodes.clone();
+        unique.dedup();
+        assert_eq!(unique, moved.nodes);
+        assert!(state.move_group([f32::NAN, 0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn a_rectangle_takes_the_boxes_it_wholly_holds() {
+        let state = state();
+        let view = state.view();
+        let camera = state.fitted(Camera::top(), 1000.0, 800.0);
+        let everything = view.nodes_inside(&camera, [1000.0, 800.0, 0.0, 0.0], 1000.0, 800.0);
+        let steps = (0..view.node_count()).filter(|&node| !view.is_lane(node));
+        assert_eq!(everything, steps.collect::<Vec<_>>());
+        assert!(
+            view.nodes_inside(&camera, [0.0, 0.0, 1.0, 1.0], 1000.0, 800.0)
+                .is_empty()
+        );
+        // Around one child: that child, not the container it sits in.
+        let foreach = named(&state, "Foreach Line Item");
+        let child = (0..view.node_count())
+            .find(|&node| view.parent(node) == Some(foreach) && !view.is_lane(node))
+            .expect("a child");
+        let transform = view.transform(child).expect("placed");
+        let mut around = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for &vertex in view.mesh(child).expect("mesh").vertices() {
+            let [x, y] = camera.project_point(transform.transform_point(vertex), 1000.0, 800.0);
+            around = [
+                around[0].min(x - 0.5),
+                around[1].min(y - 0.5),
+                around[2].max(x + 0.5),
+                around[3].max(y + 0.5),
+            ];
+        }
+        let taken = view.nodes_inside(&camera, around, 1000.0, 800.0);
+        assert!(taken.contains(&child) && !taken.contains(&foreach));
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub(crate) struct Palette {
     /// Behind the key help and the cardinalities, with alpha.
     pub backing: u32,
     panel: u32,
-    accent: u32,
+    pub accent: u32,
     rim: u32,
     title: u32,
     chosen: u32,

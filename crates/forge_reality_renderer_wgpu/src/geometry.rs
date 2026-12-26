@@ -40,11 +40,24 @@ pub(crate) struct Instance {
     pub(crate) rotation: [f32; 4],
     pub(crate) scale: [f32; 4],
     /// What a mesh normal is multiplied by before it is rotated; the fourth
-    /// number is 1 for a dimmed object, else 0.
+    /// number holds the object's `DIMMED`, `HOVERED` and `MARKED` flags.
     pub(crate) normal_scale: [f32; 4],
 }
 
+/// What a record's flags can say about its object.
+pub(crate) const DIMMED: u32 = 1;
+pub(crate) const HOVERED: u32 = 2;
+pub(crate) const MARKED: u32 = 4;
+
 impl Instance {
+    /// Sets or clears one flag; whether that changed anything.
+    pub(crate) fn set_flag(&mut self, flag: u32, on: bool) -> bool {
+        let flags = self.normal_scale[3] as u32;
+        let next = if on { flags | flag } else { flags & !flag };
+        self.normal_scale[3] = next as f32;
+        next != flags
+    }
+
     fn new(
         object: usize,
         transform: &Transform,
