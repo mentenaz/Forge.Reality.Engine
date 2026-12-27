@@ -20,6 +20,11 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained; via GPUI's Linux desktop support" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained; via GPUI's Linux desktop support" },
     { id = "RUSTSEC-2024-0436", reason = "paste unmaintained; via gpui-component" },
+    # A real vulnerability, not a notice: one bad message can cut a Linux program
+    # off from D-Bus. zbus 6 is updated to the fixed 6.9; the pinned gpui-kit
+    # needs zbus 5, which has no fixed release. Revisit when the pin moves, or by
+    # 2027-03-01.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 via gpui-kit's ashpd; Linux only, no fixed 5.x" },
 ]
 
 [licenses]
