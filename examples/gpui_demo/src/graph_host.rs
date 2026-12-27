@@ -1315,7 +1315,7 @@ impl Host {
                 return;
             }
             Drag::Right => next.pan_pixels(now[0] - before[0], now[1] - before[1], width, height),
-            Drag::Left { carrying: None } => next.orbit(
+            Drag::Left { carrying: None } => next.orbit_above_floor(
                 (self.pointer[0] - previous[0]) * 0.01,
                 (self.pointer[1] - previous[1]) * 0.01,
             ),

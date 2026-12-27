@@ -21,6 +21,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- Dragging to turn the view in `forge-reality-graph-gpui` stops just above the floor, so the scene is
+  no longer seen from beneath. The engine gains `Camera::orbit_above_floor`.
 - The WGPU renderer returns its own `RenderError` instead of `anyhow::Error`, so a host can tell a
   missing adapter from a bad index. `?` still works in `anyhow` code; a function that returns a
   renderer call directly needs `Ok(…?)`.

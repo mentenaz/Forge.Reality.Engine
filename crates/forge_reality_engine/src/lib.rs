@@ -68,6 +68,8 @@ const PAN_PLANE_MAX_RATIO: f32 = 1.5;
 /// Smallest pitch (radians, about 20 degrees) at which a pan follows the
 /// ground plane; shallower views use the plain pan.
 const PAN_PLANE_MIN_PITCH: f32 = 0.35;
+/// The lowest pitch `Camera::orbit_above_floor` allows, in radians.
+const FLOOR_MIN_PITCH: f32 = 0.05;
 /// Normalised depth (0 = camera plane, 1 = far) at or below which a point
 /// counts as behind the near plane: its perspective projection flips.
 pub const NEAR_CULL_DEPTH: f32 = 0.02;
@@ -117,6 +119,13 @@ impl Camera {
     pub fn orbit(&mut self, horizontal_delta: f32, vertical_delta: f32) {
         self.yaw = (self.yaw + horizontal_delta).rem_euclid(2.0 * PI);
         self.pitch = (self.pitch + vertical_delta).clamp(-1.55, 1.55);
+    }
+
+    /// `orbit`, stopping just above level so the camera never swings under
+    /// the floor and shows the scene from beneath.
+    pub fn orbit_above_floor(&mut self, horizontal_delta: f32, vertical_delta: f32) {
+        self.orbit(horizontal_delta, vertical_delta);
+        self.pitch = self.pitch.max(FLOOR_MIN_PITCH);
     }
 
     pub fn zoom_by(&mut self, factor: f32) {
@@ -985,6 +994,17 @@ mod tests {
             result,
             Err(InvalidMeshFace::TooFewVertices { face_index: 0 })
         );
+    }
+
+    #[test]
+    fn orbit_above_floor_never_looks_from_beneath() {
+        let mut camera = Camera::isometric();
+        camera.orbit_above_floor(0.0, -10.0);
+        assert_eq!(camera.pitch, super::FLOOR_MIN_PITCH);
+        camera.orbit_above_floor(0.0, 0.5);
+        assert!((camera.pitch - (super::FLOOR_MIN_PITCH + 0.5)).abs() < 1e-6);
+        camera.orbit_above_floor(0.0, 10.0);
+        assert_eq!(camera.pitch, 1.55);
     }
 
     #[test]
