@@ -20,6 +20,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
   adapter so they need no graphics card and run in CI. The renderer gains `new_software`.
 - Layout tests (`tests/layout_determinism.rs`): the same input places every box the same way across
   repeated runs, thread counts and the order things are listed in.
+- Property tests for transforms and the camera (`tests/properties.rs`) and generated-input tests
+  for the four parsers (`tests/fuzz_parsers.rs`), using `proptest`. `PROPTEST_CASES` sets how many
+  cases each tries (256 by default); they are random, so a rare failure can show up in any run.
 
 ### Changed
 
@@ -56,6 +59,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Fixed
 
+- `math::quat_to_euler`, and so `Transform::from_matrix`, was off by up to a few tenths of a
+  degree for a pitch close to 90 degrees.
 - A relation from a table to itself is drawn, as a loop off a corner of the table. In the engine,
   `GraphView::link_path`.
 - The side panels of `forge-reality-graph-gpui` end above the key help, which covered their last

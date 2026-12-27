@@ -202,7 +202,9 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
   the renderer, determinism tests for layouts, benchmarks that fail CI on regressions.
   Golden images done 26 Dec 2026 (`tests/golden.rs`, Windows only; the window path and the inspector
   panel are not covered). Layout determinism tests done 27 Dec 2026
-  (`tests/layout_determinism.rs`). The other kinds are not started.
+  (`tests/layout_determinism.rs`). Property tests and
+  parser fuzzing done 27 Dec 2026 (`proptest`, in CI; not coverage-guided). Benchmarks that fail
+  CI are not started.
 
 ### M5: GPUI integration (unknown, high risk)
 

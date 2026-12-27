@@ -10,7 +10,7 @@
 //! The types come from [`glam`], re-exported from the crate root so every user
 //! of the engine shares one version.
 
-use glam::{EulerRot, Quat};
+use glam::{Mat3, Quat};
 
 /// The quaternion for `[pitch, yaw, roll]`, rotating exactly like the
 /// engine's Euler rotation does.
@@ -25,7 +25,16 @@ pub fn euler_to_quat([pitch, yaw, roll]: [f32; 3]) -> Quat {
 /// their sum. The rotation is always reproduced exactly; the three numbers
 /// are only guaranteed to match the originals away from that limit.
 pub fn quat_to_euler(rotation: Quat) -> [f32; 3] {
-    let (roll, pitch, yaw) = rotation.normalize().to_euler(EulerRot::ZXY);
+    let matrix = Mat3::from_quat(rotation.normalize());
+    let (top, middle, bottom) = (matrix.row(0), matrix.row(1), matrix.row(2));
+    let yaw = (-bottom.x).atan2(bottom.z);
+    let (sin, cos) = yaw.sin_cos();
+    // Undoing that yaw leaves roll after pitch, from which both read off
+    // accurately. Near gimbal lock the yaw itself is poorly known, but roll
+    // and pitch are then taken to match whichever one was picked. (An arc
+    // sine for the pitch would be wrong by a few tenths of a degree there.)
+    let roll = (middle.x * cos + middle.z * sin).atan2(top.x * cos + top.z * sin);
+    let pitch = bottom.y.atan2(bottom.z * cos - bottom.x * sin);
     [pitch, yaw, roll]
 }
 
@@ -122,6 +131,31 @@ pub(crate) mod tests {
                 for point in POINTS {
                     let expected = engine_rotate(point, original);
                     assert!((expected - rebuilt * Vec3::from(point)).length() < 1.0e-3);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn close_to_gimbal_lock_the_rotation_is_still_reproduced() {
+        let half_pi = std::f32::consts::FRAC_PI_2;
+        for short in [1.0e-2_f32, 1.0e-3, 1.0e-4, 5.0e-6, 1.0e-7] {
+            for pitch in [half_pi - short, short - half_pi] {
+                for yaw in ANGLES {
+                    for roll in ANGLES {
+                        let original = euler_to_quat([pitch, yaw, roll]);
+                        let rebuilt = euler_to_quat(quat_to_euler(original));
+                        let off = original.angle_between(rebuilt);
+                        // `angle_between` itself is only good to about 1e-3.
+                        let moved = POINTS.map(|point| {
+                            (original * Vec3::from(point) - rebuilt * Vec3::from(point)).length()
+                        });
+                        assert!(
+                            moved.iter().all(|&distance| distance < 1.0e-5),
+                            "{:?}: {off} rad, {moved:?}",
+                            [pitch, yaw, roll]
+                        );
+                    }
                 }
             }
         }
