@@ -614,10 +614,31 @@ fn layout_nodes(schema: &Schema, links: &[(usize, usize)]) -> Vec<SchemaNode> {
         .collect()
 }
 
+/// The `[x, z]` position of every table. The order of the tables and links
+/// does not matter: the layout runs on the tables in name order, because the
+/// force sums round differently in another order, and hundreds of iterations
+/// grow that into visible movement.
+fn layout_positions(names: &[&str], links: &[(usize, usize)]) -> Vec<[f32; 2]> {
+    let mut by_name: Vec<usize> = (0..names.len()).collect();
+    by_name.sort_by(|&left, &right| names[left].cmp(names[right]));
+    let mut rank = vec![0; names.len()];
+    for (place, &table) in by_name.iter().enumerate() {
+        rank[table] = place;
+    }
+    let sorted_names: Vec<&str> = by_name.iter().map(|&table| names[table]).collect();
+    let mut sorted_links: Vec<(usize, usize)> = links
+        .iter()
+        .map(|&(from, to)| (rank[from], rank[to]))
+        .collect();
+    sorted_links.sort_unstable();
+    let positions = pack_groups(&sorted_names, &sorted_links);
+    rank.iter().map(|&place| positions[place]).collect()
+}
+
 /// Lays out each connected group of tables on its own, then packs the groups
 /// into rows so unrelated groups sit close together instead of drifting
-/// apart. Order of the input tables does not matter.
-fn layout_positions(names: &[&str], links: &[(usize, usize)]) -> Vec<[f32; 2]> {
+/// apart.
+fn pack_groups(names: &[&str], links: &[(usize, usize)]) -> Vec<[f32; 2]> {
     let count = names.len();
     let mut components = connected_components(count, links);
     components.sort_by(|left, right| {

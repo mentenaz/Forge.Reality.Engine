@@ -18,9 +18,14 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 - Golden-image tests for the WGPU renderer (`tests/golden.rs`), drawn with Windows' software
   adapter so they need no graphics card and run in CI. The renderer gains `new_software`.
+- Layout tests (`tests/layout_determinism.rs`): the same input places every box the same way across
+  repeated runs, thread counts and the order things are listed in.
 
 ### Changed
 
+- A schema's layout no longer depends on the order its tables and relations are listed in: it is now
+  computed in table-name order. Schemas not already listed that way are arranged differently than
+  before.
 - Dragging to turn the view in `forge-reality-graph-gpui` stops just above the floor, so the scene is
   no longer seen from beneath. The engine gains `Camera::orbit_above_floor`.
 - The WGPU renderer returns its own `RenderError` instead of `anyhow::Error`, so a host can tell a
