@@ -214,6 +214,8 @@ struct Request {
     revision: usize,
     /// The box under the pointer.
     hovered: Option<usize>,
+    /// The connection under the pointer.
+    hovered_link: Option<usize>,
 }
 
 /// A frame's request with what must be applied first.
@@ -269,6 +271,7 @@ impl Gpu {
             .collect();
         self.renderer.set_selected_object(None)?;
         self.renderer.set_selected_connection(None)?;
+        self.renderer.set_hovered_connection(None)?;
         self.renderer.set_scene(&meshes)?;
         Ok(self.renderer.set_connections(&upload.batch)?)
     }
@@ -293,6 +296,8 @@ impl Gpu {
         self.renderer.set_hovered_object(job.request.hovered)?;
         self.renderer.set_selected_object(job.marks.node)?;
         self.renderer.set_selected_connection(job.marks.link)?;
+        self.renderer
+            .set_hovered_connection(job.request.hovered_link)?;
         self.renderer
             .set_connection_fade(job.marks.strength, Some(job.marks.theme.marked));
         self.renderer
@@ -399,6 +404,8 @@ struct Host {
     pointer: [f32; 2],
     /// The box under the pointer while no button is held.
     hovered: Option<usize>,
+    /// The connection under it then, when no box is.
+    hovered_link: Option<usize>,
     press: Option<Press>,
     search: SearchBox,
     searching: bool,
@@ -481,6 +488,7 @@ impl Host {
             flight: None,
             pointer: [0.0; 2],
             hovered: None,
+            hovered_link: None,
             press: None,
             search: SearchBox::new(),
             searching: false,
@@ -623,6 +631,7 @@ impl Host {
             scale: self.window.1,
             revision: self.revision,
             hovered: self.hovered,
+            hovered_link: self.hovered_link,
         };
         if self.shown == Some(request) {
             return;
@@ -1032,6 +1041,7 @@ impl Host {
                 self.flight = None;
                 self.press = None;
                 self.hovered = None;
+                self.hovered_link = None;
                 self.search = SearchBox::new();
                 self.searching = false;
                 self.matched = None;
@@ -1154,6 +1164,7 @@ impl Host {
         }
         // What the keys move may no longer be under the pointer.
         self.hovered = None;
+        self.hovered_link = None;
         match key {
             "f" if modifiers.control => self.open_search(window, cx),
             "/" => self.open_search(window, cx),
@@ -1231,6 +1242,7 @@ impl Host {
             return;
         }
         self.hovered = None;
+        self.hovered_link = None;
         if event.modifiers.shift {
             self.flight = None;
             self.press = Some(Press {
@@ -1393,7 +1405,8 @@ impl Host {
         self.selection_changed(links, window, cx);
     }
 
-    /// Finds the box under the pointer, if the pointer is over the scene.
+    /// Finds the box or connection under the pointer, if the pointer is over
+    /// the scene: what a click there would select.
     fn update_hover(&mut self, cx: &mut Context<Self>) {
         let under_panel = (self.searching || self.picker.is_some() || self.state.has_selection())
             && self.pointer[0] >= self.window.0[0] - PANEL_WIDTH - PANEL_MARGIN;
@@ -1401,13 +1414,19 @@ impl Host {
             || under_panel
             || self.map().is_some_and(|map| map.contains(self.pointer));
         let [width, height] = self.physical();
-        let hovered = self.camera.filter(|_| !blocked).and_then(|camera| {
+        let under = self.camera.filter(|_| !blocked).and_then(|camera| {
+            let reach = LINK_REACH * self.window.1;
             self.state
-                .view()
-                .pick_node(&camera, self.pixel(self.pointer), width, height)
+                .pick(&camera, self.pixel(self.pointer), width, height, reach)
         });
-        if hovered != self.hovered {
+        let (hovered, link) = match under {
+            Some(Selection::Node(node)) => (Some(node), None),
+            Some(Selection::Link(link)) => (None, Some(link)),
+            None => (None, None),
+        };
+        if (hovered, link) != (self.hovered, self.hovered_link) {
             self.hovered = hovered;
+            self.hovered_link = link;
             cx.notify();
         }
     }
@@ -1534,6 +1553,7 @@ impl Render for Host {
         // Nothing is under a pointer that has left the window.
         if !window.is_window_hovered() {
             self.hovered = None;
+            self.hovered_link = None;
         }
         // The first frame, and a new one after the window is resized.
         self.request_frame(window, cx);
@@ -1649,9 +1669,14 @@ impl Render for Host {
                 );
             }
         }
-        // The whole name of the box under the pointer; those on the boxes are
-        // often cut short.
-        if let Some(name) = self.hovered.and_then(|node| self.state.view().label(node)) {
+        // The whole name of the box under the pointer (those on the boxes are
+        // often cut short), or the two ends of the connection there.
+        let view = self.state.view();
+        let name = self
+            .hovered
+            .and_then(|node| view.label(node).map(str::to_owned))
+            .or_else(|| self.hovered_link.and_then(|link| view.link_title(link)));
+        if let Some(name) = name {
             let [x, y] = self.pointer;
             let wide = self.window.0[0];
             let tip = div()
@@ -1662,7 +1687,7 @@ impl Render for Host {
                 .rounded_sm()
                 .whitespace_nowrap()
                 .bg(rgba(palette.backing))
-                .child(name.to_owned());
+                .child(name);
             // Toward the middle, so that it stays inside the window.
             root = root.child(if x < wide * 0.6 {
                 tip.left(px(x + 14.0))

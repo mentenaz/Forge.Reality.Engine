@@ -68,10 +68,16 @@ fn clip_of(view: vec3<f32>) -> vec4<f32> {
     );
 }
 
-// Each segment is a rectangle on screen, `camera.focus.w` pixels wide.
+// Each segment is a rectangle on screen, `camera.focus.w` pixels wide, or
+// twice that for the connection under the pointer.
 @vertex
 fn vertex_main(segment: Segment, @builtin(vertex_index) corner: u32) -> VertexOutput {
-    return place(segment, corner);
+    return place(segment, corner, camera.focus.w);
+}
+
+@vertex
+fn vertex_hovered(segment: Segment, @builtin(vertex_index) corner: u32) -> VertexOutput {
+    return place(segment, corner, camera.focus.w * 2.0);
 }
 
 // The emphasized connections only, to draw them over the faded ones.
@@ -82,10 +88,10 @@ fn vertex_marked(segment: Segment, @builtin(vertex_index) corner: u32) -> Vertex
         nothing.position = vec4<f32>(0.0, 0.0, -1.0, 1.0);
         return nothing;
     }
-    return place(segment, corner);
+    return place(segment, corner, camera.focus.w);
 }
 
-fn place(segment: Segment, corner: u32) -> VertexOutput {
+fn place(segment: Segment, corner: u32, width: f32) -> VertexOutput {
     var ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
     var sides = array<f32, 6>(-1.0, -1.0, 1.0, -1.0, 1.0, 1.0);
     var output: VertexOutput;
@@ -113,7 +119,7 @@ fn place(segment: Segment, corner: u32) -> VertexOutput {
         along = normalize(across);
     }
     var end = ends[corner];
-    var half_width = camera.focus.w * 0.5;
+    var half_width = width * 0.5;
     // Half a width past each end closes the gaps where segments meet.
     let offset = vec2<f32>(-along.y, along.x) * sides[corner] * half_width
         + along * (end * 2.0 - 1.0) * half_width * 0.5;
@@ -125,7 +131,7 @@ fn place(segment: Segment, corner: u32) -> VertexOutput {
         // legible without ever growing large.
         let pixels = segment.head * camera.viewport.z * camera.zoom_distance.x
             * camera.zoom_distance.y / second.w;
-        let wide = min(pixels, camera.focus.w * 4.0 + 5.0);
+        let wide = min(pixels, width * 4.0 + 5.0);
         // Too small to read, or pointing straight at the camera: no head.
         // Only one of the two triangles is needed.
         if pixels < 3.0 || dot(across, across) <= 0.000001 || corner >= 3u {
@@ -201,10 +207,13 @@ pub(crate) struct ConnectionLayer {
     lines: wgpu::RenderPipeline,
     marked: wgpu::RenderPipeline,
     highlight: wgpu::RenderPipeline,
+    hover: wgpu::RenderPipeline,
     uploaded: Option<Uploaded>,
     /// Connections in the current batch, including ones without segments.
     count: usize,
     selected: Option<usize>,
+    /// The connection under the pointer.
+    hovered: Option<usize>,
 }
 
 impl ConnectionLayer {
@@ -295,9 +304,16 @@ impl ConnectionLayer {
                 "fragment_selected",
                 wgpu::CompareFunction::Always,
             ),
+            hover: pipeline(
+                "forge_reality_hovered_connection_pipeline",
+                "vertex_hovered",
+                "fragment_selected",
+                wgpu::CompareFunction::Always,
+            ),
             uploaded: None,
             count: 0,
             selected: None,
+            hovered: None,
         }
     }
 
@@ -315,6 +331,7 @@ impl ConnectionLayer {
             uploaded: self.uploaded.take(),
             count: self.count,
             selected: self.selected,
+            hovered: self.hovered,
             ..Self::new(device, color_format, layout, samples)
         };
     }
@@ -346,6 +363,7 @@ impl ConnectionLayer {
         });
         self.count = batch.len();
         self.selected = self.selected.filter(|&index| index < self.count);
+        self.hovered = self.hovered.filter(|&index| index < self.count);
         Ok(())
     }
 
@@ -401,6 +419,14 @@ impl ConnectionLayer {
         Ok(())
     }
 
+    pub(crate) fn hover(&mut self, hovered: Option<usize>) -> Result<(), RenderError> {
+        if let Some(index) = hovered.filter(|&index| index >= self.count) {
+            return Err(RenderError::UnknownConnection(index));
+        }
+        self.hovered = hovered;
+        Ok(())
+    }
+
     /// Draws into a pass that has the scene's color and depth targets and has
     /// the camera bound at group 0. Draw the scene first.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -412,11 +438,16 @@ impl ConnectionLayer {
         pass.draw(0..6, 0..uploaded.vertex_count / 2);
         pass.set_pipeline(&self.marked);
         pass.draw(0..6, 0..uploaded.vertex_count / 2);
-        if let Some(range) = self.selected.and_then(|index| uploaded.ranges.get(index))
-            && !range.is_empty()
-        {
-            pass.set_pipeline(&self.highlight);
-            pass.draw(0..6, range.start / 2..range.end / 2);
+        for (pipeline, index) in [
+            (&self.highlight, self.selected),
+            (&self.hover, self.hovered),
+        ] {
+            if let Some(range) = index.and_then(|index| uploaded.ranges.get(index))
+                && !range.is_empty()
+            {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..6, range.start / 2..range.end / 2);
+            }
         }
     }
 }

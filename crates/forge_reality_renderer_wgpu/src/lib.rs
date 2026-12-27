@@ -536,6 +536,12 @@ impl GpuMeshRenderer {
         self.connections.select(selected)
     }
 
+    /// Draws one connection of the current batch wider and in the highlight
+    /// color, visible even behind objects, as the one under the pointer.
+    pub fn set_hovered_connection(&mut self, hovered: Option<usize>) -> Result<(), RenderError> {
+        self.connections.hover(hovered)
+    }
+
     pub fn render_surface_texture(
         &mut self,
         surface_texture: wgpu::SurfaceTexture,

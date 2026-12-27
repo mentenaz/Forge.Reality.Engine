@@ -492,6 +492,28 @@ impl GraphView {
         self.workflow()?.nodes.get(node)?.parent
     }
 
+    /// Whether both ends of connection `link` are somewhere inside `node`, so
+    /// that the connection is drawn on top of it.
+    pub(crate) fn link_is_inside(&self, link: usize, node: usize) -> bool {
+        let inside = |mut at: usize| {
+            while let Some(parent) = self.parent(at) {
+                if parent == node {
+                    return true;
+                }
+                at = parent;
+            }
+            false
+        };
+        self.link(link)
+            .is_some_and(|(from, to)| inside(from) && inside(to))
+    }
+
+    /// The two ends of a connection, as `from → to`.
+    pub fn link_title(&self, link: usize) -> Option<String> {
+        let (from, to) = self.link(link)?;
+        Some(format!("{} → {}", self.label(from)?, self.label(to)?))
+    }
+
     /// Whether `node` is a branch of a condition, which is not a step.
     pub fn is_lane(&self, node: usize) -> bool {
         self.workflow()

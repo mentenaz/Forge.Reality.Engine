@@ -464,7 +464,9 @@ impl GraphState {
         }
     }
 
-    /// The node under a pixel, else a connection within `reach` pixels.
+    /// What is under a pixel: a node, or a connection within `reach` pixels.
+    /// A node wins, except over a connection drawn on it because both its ends
+    /// are inside it.
     pub fn pick(
         &self,
         camera: &Camera,
@@ -473,14 +475,15 @@ impl GraphState {
         height: f32,
         reach: f32,
     ) -> Option<Selection> {
-        self.view
-            .pick_node(camera, pixel, width, height)
-            .map(Selection::Node)
-            .or_else(|| {
-                self.batch
-                    .pick(camera, pixel, width, height, reach)
-                    .map(Selection::Link)
-            })
+        let node = self.view.pick_node(camera, pixel, width, height);
+        // Looking for a connection tries every one, so only do it when one
+        // could win.
+        let link = node
+            .is_none_or(|node| self.view.is_container(node))
+            .then(|| self.batch.pick(camera, pixel, width, height, reach))
+            .flatten()
+            .filter(|&link| node.is_none_or(|node| self.view.link_is_inside(link, node)));
+        link.map(Selection::Link).or(node.map(Selection::Node))
     }
 
     /// A camera that sees the whole graph from the direction `from` looks.
@@ -926,5 +929,36 @@ mod tests {
             Some(Selection::Node(leaf))
         );
         assert_eq!(state.pick(&camera, [1.0, 1.0], 1280.0, 800.0, 6.0), None);
+    }
+
+    #[test]
+    fn a_connection_inside_a_container_can_be_picked() {
+        let state = state();
+        let camera = state.fitted(Camera::top(), 1280.0, 800.0);
+        let view = state.view();
+        let (mut nested, mut picked) = (0, 0);
+        for link in 0..view.link_count() {
+            let (from, _) = view.link(link).expect("a connection");
+            if view.parent(from).is_none() {
+                continue;
+            }
+            nested += 1;
+            let middle = view.link_path(link).expect("a path").point_at(0.5);
+            let at = camera.project_point(middle.to_array(), 1280.0, 800.0);
+            // The box behind it, which used to take the pointer.
+            let behind = view.pick_node(&camera, at, 1280.0, 800.0);
+            if behind.is_some_and(|node| view.link_is_inside(link, node))
+                && state.pick(&camera, at, 1280.0, 800.0, 6.0) == Some(Selection::Link(link))
+            {
+                picked += 1;
+            }
+        }
+        assert!(
+            nested > 0 && picked == nested,
+            "{picked} of {nested} nested connections picked"
+        );
+        let title = view.link_title(0).expect("a title");
+        assert!(title.contains(" → "), "{title}");
+        assert_eq!(view.link_title(view.link_count()), None);
     }
 }

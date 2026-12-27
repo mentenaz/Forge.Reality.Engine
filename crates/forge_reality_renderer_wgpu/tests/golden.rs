@@ -212,7 +212,11 @@ fn wide_connections_with_arrows_behind_boxes() -> anyhow::Result<()> {
     // One selected, the rest faded but for those of a kept color.
     renderer.set_selected_connection(Some(1))?;
     renderer.set_connection_fade(0.3, Some(0x60d080));
-    check_scene("connections-selected", &renderer, &camera())
+    check_scene("connections-selected", &renderer, &camera())?;
+    // The one under the pointer is drawn wider.
+    renderer.set_selected_connection(None)?;
+    renderer.set_hovered_connection(Some(2))?;
+    check_scene("connections-hovered", &renderer, &camera())
 }
 
 #[test]

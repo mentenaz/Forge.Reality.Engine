@@ -23,6 +23,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- In `forge-reality-graph-gpui`, pointing at a connection draws it wider and names the two boxes it
+  joins. A connection inside a loop or condition can now be selected too; the box around it used to
+  take the click.
 - A schema's layout no longer depends on the order its tables and relations are listed in: it is now
   computed in table-name order. Schemas not already listed that way are arranged differently than
   before.
