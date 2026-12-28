@@ -26,6 +26,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Changed
 
+- The WGPU renderer lights faces from the sky above and the ground below as well as from the lamp,
+  with a faint sheen, so the sides of a box are easier to tell apart. Every picture it draws changes.
+- The renderer can draw a soft shadow under each object (`set_shadows_visible`, off by default), and
+  `forge-reality-graph-gpui` turns it on. They show best on the light theme.
 - In `forge-reality-graph-gpui`, pointing at a connection draws it wider and names the two boxes it
   joins. A connection inside a loop or condition can now be selected too; the box around it used to
   take the click.

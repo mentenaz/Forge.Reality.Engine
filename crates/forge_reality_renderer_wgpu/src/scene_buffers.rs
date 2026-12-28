@@ -5,12 +5,13 @@ use crate::RenderError;
 use forge_reality_engine::{Mesh, Transform};
 use wgpu::util::DeviceExt as _;
 
-use crate::geometry::{Instance, Layout, prepare};
+use crate::geometry::{Instance, Layout, SHADOW_VERTICES, prepare};
 
 pub(crate) struct SceneBuffers {
     vertices: Option<wgpu::Buffer>,
     edges: Option<wgpu::Buffer>,
     instances: Option<wgpu::Buffer>,
+    shadows: Option<wgpu::Buffer>,
     /// The records in the instance buffer, kept to change parts of them.
     records: Vec<Instance>,
     layout: Layout,
@@ -51,6 +52,11 @@ impl SceneBuffers {
                 "forge_reality_instances",
                 bytemuck::cast_slice(&prepared.instances),
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            )?,
+            shadows: buffer(
+                "forge_reality_shadow_quads",
+                bytemuck::cast_slice(&prepared.shadows),
+                wgpu::BufferUsages::VERTEX,
             )?,
             records: prepared.instances,
             layout: prepared.layout,
@@ -132,6 +138,22 @@ impl SceneBuffers {
             if !group.vertices.is_empty() {
                 pass.draw(group.vertices.clone(), group.instances.clone());
             }
+        }
+    }
+
+    /// Draws every object's shadow. The pipeline and camera must already be
+    /// bound.
+    pub(crate) fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let (Some(shadows), Some(instances)) = (&self.shadows, &self.instances) else {
+            return;
+        };
+        pass.set_vertex_buffer(0, shadows.slice(..));
+        pass.set_vertex_buffer(1, instances.slice(..));
+        for (first, group) in (0..)
+            .step_by(SHADOW_VERTICES as usize)
+            .zip(&self.layout.groups)
+        {
+            pass.draw(first..first + SHADOW_VERTICES, group.instances.clone());
         }
     }
 

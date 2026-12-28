@@ -232,6 +232,17 @@ fn a_light_background_with_smoothed_edges() -> anyhow::Result<()> {
     check_scene("light-smoothed", &renderer, &camera())
 }
 
+#[test]
+fn shadows_under_boxes_on_a_floor() -> anyhow::Result<()> {
+    let mut renderer = renderer()?;
+    renderer.set_theme_colors(GraphTheme::LIGHT.background, GraphTheme::LIGHT.marked);
+    renderer.set_shadows_visible(true);
+    renderer.set_smoothing(true);
+    upload(&mut renderer, &boxes())?;
+    renderer.set_dimmed_objects(&[false, false, false, false, true])?;
+    check_scene("shadows", &renderer, &camera())
+}
+
 /// The example workflow as the viewer draws it, with a step selected.
 #[test]
 fn the_example_workflow() -> anyhow::Result<()> {
@@ -247,6 +258,7 @@ fn the_example_workflow() -> anyhow::Result<()> {
     let camera = state.fitted(Camera::isometric(), width as f32, height as f32);
     let mut renderer = renderer()?;
     renderer.set_edges_visible(true);
+    renderer.set_shadows_visible(true);
     renderer.set_smoothing(true);
     let view = state.view();
     let meshes = (0..view.node_count())

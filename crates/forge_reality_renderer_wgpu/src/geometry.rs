@@ -29,6 +29,20 @@ pub(crate) struct EdgeVertex {
     pub(crate) position: [f32; 3],
 }
 
+/// One corner of the quad a mesh's shadow is drawn on.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct ShadowVertex {
+    /// Each axis -1 or 1.
+    pub(crate) corner: [f32; 2],
+    /// Centre and half extents of the mesh's bounds.
+    pub(crate) center: [f32; 3],
+    pub(crate) half: [f32; 3],
+}
+
+/// Corners of each shadow quad: two triangles.
+pub(crate) const SHADOW_VERTICES: u32 = 6;
+
 /// Where one object is. The shaders compute
 /// `rotate(rotation, position * scale) + translation`.
 #[repr(C)]
@@ -116,6 +130,8 @@ pub(crate) struct Group {
 pub(crate) struct Prepared {
     pub(crate) vertices: Vec<Vertex>,
     pub(crate) edges: Vec<EdgeVertex>,
+    /// `SHADOW_VERTICES` for each group, in group order.
+    pub(crate) shadows: Vec<ShadowVertex>,
     /// Ordered by group, not by object.
     pub(crate) instances: Vec<Instance>,
     pub(crate) layout: Layout,
@@ -230,11 +246,33 @@ pub(crate) fn prepare(meshes: &[(&Mesh, &Transform)]) -> Result<Prepared, Render
         instances[slot as usize] = Instance::new(index, transform, groups[group].bounds)?;
         objects.push((group, slot));
     }
+    let shadows = groups.iter().flat_map(shadow_quad).collect();
     Ok(Prepared {
         vertices,
         edges,
+        shadows,
         instances,
         layout: Layout { groups, objects },
+    })
+}
+
+/// The corners of a mesh's shadow; a mesh without bounds gets an empty one.
+fn shadow_quad(group: &Group) -> [ShadowVertex; SHADOW_VERTICES as usize] {
+    let (center, half) = group.bounds.map_or((Vec3::ZERO, Vec3::ZERO), |bounds| {
+        (bounds.center(), bounds.half_extents())
+    });
+    [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ]
+    .map(|corner| ShadowVertex {
+        corner,
+        center: center.to_array(),
+        half: half.to_array(),
     })
 }
 

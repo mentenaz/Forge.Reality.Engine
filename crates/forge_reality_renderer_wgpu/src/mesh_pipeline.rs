@@ -12,7 +12,7 @@ const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array!
     6 => Float32x4
 ];
 
-fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Instance>() as u64,
         step_mode: wgpu::VertexStepMode::Instance,
@@ -93,13 +93,27 @@ fn vertex_main(input: VertexInput) -> VertexOutput {
 
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let normal = normalize(input.normal);
     let light_direction = normalize(vec3<f32>(-0.45, 0.8, 0.55));
-    let diffuse = max(dot(normalize(input.normal), light_direction), 0.0);
-    let lighting = 0.28 + 0.72 * diffuse;
+    let diffuse = max(dot(normal, light_direction), 0.0);
+    // Light from all around: cool from the sky above, warm and weaker from
+    // the ground below, so faces turned from the lamp still differ.
+    let ambient = mix(
+        vec3<f32>(0.23, 0.18, 0.16),
+        vec3<f32>(0.38, 0.43, 0.52),
+        normal.y * 0.5 + 0.5,
+    );
+    let lighting = ambient + vec3<f32>(0.86, 0.80, 0.70) * diffuse;
+    // A faint sheen on faces that mirror the lamp toward the camera.
+    let toward_camera = rotate(
+        vec4<f32>(-camera.rotation.xyz, camera.rotation.w),
+        vec3<f32>(0.0, 0.0, 1.0),
+    );
+    let sheen = 0.16 * pow(max(dot(normal, normalize(light_direction + toward_camera)), 0.0), 24.0);
     let flags = u32(input.flags + 0.5);
-    var color = vec4<f32>(input.color.rgb * lighting, input.color.a);
+    var color = vec4<f32>(input.color.rgb * lighting + vec3<f32>(sheen), input.color.a);
     if input.object_id == camera.viewport.w || (flags & 4u) != 0u {
-        color = mix(input.color * lighting, camera.highlight, 0.72);
+        color = mix(vec4<f32>(input.color.rgb * lighting, input.color.a), camera.highlight, 0.72);
     } else if (flags & 1u) != 0u {
         // Mostly background.
         color = vec4<f32>(mix(camera.background.rgb, color.rgb, 0.3), color.a);

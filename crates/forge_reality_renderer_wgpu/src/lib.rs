@@ -6,6 +6,7 @@ mod geometry;
 mod inspector;
 mod mesh_pipeline;
 mod scene_buffers;
+mod shadows;
 mod timing;
 
 use std::sync::mpsc;
@@ -23,6 +24,7 @@ pub use crate::inspector::{INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH};
 use crate::inspector::{InspectorResources, create_inspector_resources, make_inspector_vertices};
 use crate::mesh_pipeline::{create_edge_pipeline, create_outline_pipeline, create_pipeline};
 use crate::scene_buffers::SceneBuffers;
+use crate::shadows::create_shadow_pipeline;
 use crate::timing::{
     TIMESTAMP_QUERY_COUNT, TimestampQueries, create_timestamp_queries, read_gpu_duration,
 };
@@ -96,6 +98,9 @@ pub struct GpuMeshRenderer {
     pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     edge_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
+    /// See `set_shadows_visible`.
+    shadows_visible: bool,
     /// Whether every object's edges are drawn, not just the selected one's.
     edges_visible: bool,
     /// Connection width in pixels.
@@ -258,6 +263,8 @@ impl GpuMeshRenderer {
             create_outline_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
         let edge_pipeline =
             create_edge_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
+        let shadow_pipeline =
+            create_shadow_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
         let connections = ConnectionLayer::new(&device, surface_format, &camera_pipeline_layout, 1);
         let inspector = create_inspector_resources(&device, &queue, surface_format)?;
         let (camera_buffer, camera_bind_group) =
@@ -271,6 +278,8 @@ impl GpuMeshRenderer {
             outline_pipeline,
             edge_pipeline,
             edges_visible: false,
+            shadow_pipeline,
+            shadows_visible: false,
             line_width: 1.0,
             fade: (1.0, None),
             background: camera::BACKGROUND,
@@ -410,6 +419,7 @@ impl GpuMeshRenderer {
         self.pipeline = create_pipeline(device, format, &layout, samples);
         self.outline_pipeline = create_outline_pipeline(device, format, &layout, samples);
         self.edge_pipeline = create_edge_pipeline(device, format, &layout, samples);
+        self.shadow_pipeline = create_shadow_pipeline(device, format, &layout, samples);
         self.connections
             .set_samples(device, format, &layout, samples);
         self.samples = samples;
@@ -455,6 +465,13 @@ impl GpuMeshRenderer {
     /// left plain. Off by default.
     pub fn set_edges_visible(&mut self, visible: bool) {
         self.edges_visible = visible;
+    }
+
+    /// Draws a soft shadow under every object of following frames, which
+    /// shows what each one stands on. Objects only a few pixels wide on screen
+    /// cast none. Off by default.
+    pub fn set_shadows_visible(&mut self, visible: bool) {
+        self.shadows_visible = visible;
     }
 
     /// How many pixels wide connections are drawn, from 1 (the default) to
@@ -856,6 +873,10 @@ impl GpuMeshRenderer {
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             if let Some(scene) = scene {
                 scene.draw_faces(&mut pass);
+                if self.shadows_visible {
+                    pass.set_pipeline(&self.shadow_pipeline);
+                    scene.draw_shadows(&mut pass);
+                }
                 if self.edges_visible {
                     pass.set_pipeline(&self.edge_pipeline);
                     scene.draw_edges(&mut pass);

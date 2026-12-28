@@ -253,6 +253,7 @@ impl Gpu {
     async fn new(upload: Upload) -> anyhow::Result<Self> {
         let mut renderer = GpuMeshRenderer::new_bgra().await?;
         renderer.set_edges_visible(true);
+        renderer.set_shadows_visible(true);
         renderer.set_smoothing(true);
         let mut gpu = Self {
             renderer,
