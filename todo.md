@@ -145,19 +145,21 @@ Effort is in focused working days for one developer. Tick an item here when it i
 - [x] A hands-on comparison, then the original viewers retired. (5 Dec 2026)
 - [x] Relations between the same two tables run side by side, with their cardinalities staggered.
   (5 Dec 2026)
-- [ ] A relation from a table to itself is not drawn (its two ends are the same point).
+- [x] A relation from a table to itself is drawn as a loop. (26 Dec 2026)
 
 ### M3: A richer engine (18 to 30 days)
 
 - [ ] Labels in 3D (decide D2 first).
-- [ ] Materials, transparency, level of detail.
-- [ ] Hover, box select, move, rotate and scale handles.
+- [x] Materials and transparency. (29 Dec 2026)
+- [ ] Level of detail.
+- [x] Hover, box select, move, rotate and scale handles, in `forge-reality-graph-gpui`. Handles are for one
+  selected box and turn round the upright axis only. (29 Dec 2026)
 
 ### M4: Hardening (8 to 13 days)
 
-- [ ] Typed errors in library crates; input limits on every parser; a versioned scene format.
-- [ ] Document every public item, then switch on `missing_docs = "warn"` in `[workspace.lints]`.
-- [ ] Property tests, parser fuzzing, golden-image tests, benchmarks that fail CI on regressions.
+- [x] Typed errors in library crates; input limits on every parser; a versioned scene format. (29 Dec 2026)
+- [x] Document every public item, then switch on `missing_docs = "warn"` in `[workspace.lints]`. (29 Dec 2026)
+- [x] Property tests, parser fuzzing, golden-image tests, benchmarks that fail CI on regressions. (29 Dec 2026)
 
 ### Last
 

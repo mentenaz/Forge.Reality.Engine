@@ -14,7 +14,7 @@ mod timing;
 
 use std::sync::mpsc;
 
-use forge_reality_engine::{Camera, ConnectionBatch, Mesh, Transform};
+use forge_reality_engine::{Camera, ConnectionBatch, Material, Mesh, Transform, glam::Quat};
 use wgpu::util::DeviceExt as _;
 
 use crate::camera::{
@@ -26,7 +26,9 @@ pub use crate::error::RenderError;
 use crate::floor::create_floor_pipeline;
 pub use crate::inspector::{INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH};
 use crate::inspector::{InspectorResources, create_inspector_resources, make_inspector_vertices};
-use crate::mesh_pipeline::{create_edge_pipeline, create_outline_pipeline, create_pipeline};
+use crate::mesh_pipeline::{
+    create_edge_pipeline, create_outline_pipeline, create_pipeline, create_transparent_pipeline,
+};
 use crate::scene_buffers::SceneBuffers;
 use crate::shadows::create_shadow_pipeline;
 use crate::timing::{
@@ -112,6 +114,9 @@ pub struct GpuMeshRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
+    /// For the far and then the near side of transparent objects.
+    far_side_pipeline: wgpu::RenderPipeline,
+    near_side_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     edge_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
@@ -280,6 +285,16 @@ impl GpuMeshRenderer {
         let camera_pipeline_layout =
             create_camera_pipeline_layout(&device, &camera_bind_group_layout);
         let pipeline = create_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
+        let [far_side_pipeline, near_side_pipeline] =
+            [wgpu::Face::Front, wgpu::Face::Back].map(|cull| {
+                create_transparent_pipeline(
+                    &device,
+                    surface_format,
+                    &camera_pipeline_layout,
+                    1,
+                    cull,
+                )
+            });
         let outline_pipeline =
             create_outline_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
         let edge_pipeline =
@@ -298,6 +313,8 @@ impl GpuMeshRenderer {
             device,
             queue,
             pipeline,
+            far_side_pipeline,
+            near_side_pipeline,
             outline_pipeline,
             edge_pipeline,
             edges_visible: false,
@@ -379,6 +396,27 @@ impl GpuMeshRenderer {
             .set_transform(&self.queue, object, transform)
     }
 
+    /// Changes what one object's surface is like, without rebuilding the
+    /// scene. A new scene starts with every object at
+    /// [`Material::DEFAULT`]. On error nothing changes.
+    ///
+    /// Transparent objects are drawn after the solid ones, farthest first, by
+    /// their centres: two that pass through each other, or one inside another,
+    /// can come out in the wrong order. Each takes two draw calls of its own.
+    pub fn set_object_material(
+        &mut self,
+        object: usize,
+        material: &Material,
+    ) -> Result<(), RenderError> {
+        if !material.is_valid() {
+            return Err(RenderError::InvalidMaterial);
+        }
+        self.scene
+            .as_mut()
+            .ok_or(RenderError::NoScene)?
+            .set_material(&self.queue, object, material)
+    }
+
     /// Draws the objects marked `true` faded into the background and without
     /// edges, and all others as usual. Objects past the end of `dimmed` are
     /// not dimmed. A new scene starts with none dimmed.
@@ -447,6 +485,8 @@ impl GpuMeshRenderer {
         let (device, format) = (&self.device, self.surface_format);
         let layout = create_camera_pipeline_layout(device, &self.camera_layout);
         self.pipeline = create_pipeline(device, format, &layout, samples);
+        [self.far_side_pipeline, self.near_side_pipeline] = [wgpu::Face::Front, wgpu::Face::Back]
+            .map(|cull| create_transparent_pipeline(device, format, &layout, samples, cull));
         self.outline_pipeline = create_outline_pipeline(device, format, &layout, samples);
         self.edge_pipeline = create_edge_pipeline(device, format, &layout, samples);
         self.shadow_pipeline = create_shadow_pipeline(device, format, &layout, samples);
@@ -714,6 +754,7 @@ impl GpuMeshRenderer {
             &color_view,
             depth_target,
             self.timestamp_queries.as_ref().filter(|_| measure_gpu),
+            Quat::from_array(uniform.rotation),
         );
         if let Some(inspector_lines) = inspector_lines {
             let vertices = make_inspector_vertices(inspector_lines, width, height, ui_scale);
@@ -877,6 +918,7 @@ impl GpuMeshRenderer {
         output: &wgpu::TextureView,
         targets: &DepthTarget,
         timestamps: Option<&TimestampQueries>,
+        view: Quat,
     ) {
         let (color, resolve) = match &targets.smooth {
             Some(smooth) => (smooth, Some(output)),
@@ -940,6 +982,16 @@ impl GpuMeshRenderer {
                 }
             }
             self.connections.draw(&mut pass);
+            // Last, so that everything behind them is there to show through.
+            if let Some(scene) = scene {
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                scene.draw_transparent(
+                    &mut pass,
+                    view,
+                    &self.far_side_pipeline,
+                    &self.near_side_pipeline,
+                );
+            }
         }
         if let (Some(scene), Some(selected)) = (scene, self.selected_object)
             && scene.has_outline(selected)
@@ -1108,6 +1160,7 @@ impl GpuMeshRenderer {
             &target.color_view,
             &target.targets,
             timestamp_queries,
+            Quat::from_array(uniform.rotation),
         );
 
         encoder.copy_texture_to_buffer(
@@ -1236,6 +1289,7 @@ mod tests {
         for (name, source) in [
             ("faces", crate::mesh_pipeline::SHADER),
             ("outline", crate::mesh_pipeline::OUTLINE_SHADER),
+            ("shadows", crate::shadows::SHADER),
             ("connections", crate::connections::SHADER),
             ("text", crate::inspector::INSPECTOR_SHADER),
         ] {

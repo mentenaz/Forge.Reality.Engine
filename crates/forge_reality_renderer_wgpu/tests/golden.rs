@@ -18,7 +18,7 @@ use anyhow::{Context as _, bail, ensure};
 use forge_reality_engine::glam::Vec3;
 use forge_reality_engine::{
     Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, GraphState, GraphTheme, GraphView,
-    Mesh, Projection, Selection, Transform, WorkflowScene, parse_workflow,
+    Material, Mesh, Projection, Selection, Transform, WorkflowScene, parse_workflow,
 };
 use forge_reality_renderer_wgpu::GpuMeshRenderer;
 use image::{Rgba, RgbaImage};
@@ -246,6 +246,102 @@ fn shadows_under_boxes_on_a_floor() -> anyhow::Result<()> {
     renderer.set_floor_visible(true);
     upload(&mut renderer, &boxes()[1..])?;
     check_scene("floor", &renderer, &camera())
+}
+
+/// A pane of glass in front of a metal and a glowing box, with a matte one.
+#[test]
+fn glass_metal_glow_and_matte() -> anyhow::Result<()> {
+    let mut renderer = renderer()?;
+    renderer.set_edges_visible(true);
+    renderer.set_shadows_visible(true);
+    renderer.set_floor_visible(true);
+    renderer.set_smoothing(true);
+    upload(&mut renderer, &boxes()[1..])?;
+    renderer.set_object_material(1, &Material::GLASS)?;
+    renderer.set_object_material(2, &Material::METAL)?;
+    renderer.set_object_material(0, &Material::GLOWING)?;
+    renderer.set_object_material(3, &Material::MATTE)?;
+    check_scene("materials", &renderer, &camera())
+}
+
+/// The middle pixel of a view from the front.
+fn middle(renderer: &GpuMeshRenderer) -> anyhow::Result<[u8; 3]> {
+    let pixels = renderer.render_scene_rgba(&Camera::front(), 65, 65)?;
+    let at = (32 * 65 + 32) * 4;
+    let pixel = pixels.get(at..at + 3).context("no middle pixel")?;
+    Ok(pixel.try_into()?)
+}
+
+/// Two boxes, one behind the other, as seen from the front. `near_first`
+/// chooses which of them is object 0.
+fn pair(near_first: bool) -> Vec<(Mesh, Transform)> {
+    let place = |z| Transform::new([0.0, 0.0, z], [0.0; 3], [0.5; 3]);
+    let near = (Mesh::cube(), place(0.8));
+    let far = (Mesh::pyramid(), place(-0.8));
+    if near_first {
+        vec![near, far]
+    } else {
+        vec![far, near]
+    }
+}
+
+#[test]
+fn what_is_behind_glass_shows_through_it() -> anyhow::Result<()> {
+    let mut renderer = renderer()?;
+    let both = pair(true);
+    upload(&mut renderer, &both)?;
+    let solid = middle(&renderer)?;
+    upload(&mut renderer, &both[..1])?;
+    renderer.set_object_material(0, &Material::GLASS)?;
+    let over_nothing = middle(&renderer)?;
+    upload(&mut renderer, &both)?;
+    renderer.set_object_material(0, &Material::GLASS)?;
+    let over_the_other = middle(&renderer)?;
+    assert_ne!(over_the_other, solid);
+    assert_ne!(over_the_other, over_nothing);
+    // Back to solid, the frame is as it was.
+    renderer.set_object_material(0, &Material::DEFAULT)?;
+    assert_eq!(middle(&renderer)?, solid);
+    Ok(())
+}
+
+#[test]
+fn glass_looks_the_same_whatever_order_the_objects_are_in() -> anyhow::Result<()> {
+    let mut renderer = renderer()?;
+    let mut frames = Vec::new();
+    for near_first in [true, false] {
+        upload(&mut renderer, &pair(near_first))?;
+        for object in 0..2 {
+            renderer.set_object_material(object, &Material::GLASS)?;
+        }
+        frames.push(renderer.render_scene_rgba(&Camera::front(), 65, 65)?);
+    }
+    assert!(
+        frames[0] == frames[1],
+        "the farther box must be drawn first"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_moved_object_keeps_its_material() -> anyhow::Result<()> {
+    let mut renderer = renderer()?;
+    let scene = pair(true);
+    upload(&mut renderer, &scene)?;
+    renderer.set_object_material(0, &Material::GLASS)?;
+    let before = renderer.render_scene_rgba(&Camera::front(), 65, 65)?;
+    let moved = Transform::new([2.0, 0.0, 0.8], [0.0; 3], [0.5; 3]);
+    renderer.set_object_transform(0, &moved)?;
+    renderer.set_object_transform(0, &scene[0].1)?;
+    assert!(renderer.render_scene_rgba(&Camera::front(), 65, 65)? == before);
+    let spoilt = Material {
+        opacity: 2.0,
+        ..Material::DEFAULT
+    };
+    assert!(renderer.set_object_material(0, &spoilt).is_err());
+    assert!(renderer.set_object_material(9, &Material::GLASS).is_err());
+    assert!(renderer.render_scene_rgba(&Camera::front(), 65, 65)? == before);
+    Ok(())
 }
 
 /// The example workflow as the viewer draws it, with a step selected.

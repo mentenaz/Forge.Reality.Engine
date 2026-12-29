@@ -5,11 +5,12 @@ use crate::DEPTH_FORMAT;
 use crate::geometry::{EdgeVertex, Instance, Vertex};
 
 /// Where the object records start among the shader inputs.
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     3 => Float32x4,
     4 => Float32x4,
     5 => Float32x4,
-    6 => Float32x4
+    6 => Float32x4,
+    7 => Float32x4
 ];
 
 pub(crate) fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -49,6 +50,8 @@ struct VertexInput {
     @location(4) rotation: vec4<f32>,
     @location(5) scale: vec4<f32>,
     @location(6) normal_scale: vec4<f32>,
+    // Opacity, shine, sharpness, metallic.
+    @location(7) material: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -60,10 +63,27 @@ struct VertexOutput {
     @location(2) normal: vec3<f32>,
     // 1 dimmed, 2 under the pointer, 4 one of several selected.
     @location(3) @interpolate(flat) flags: f32,
+    @location(4) @interpolate(flat) material: vec4<f32>,
+    @location(5) @interpolate(flat) glow: f32,
 };
 
+// Solid objects. Those that anything shows through are drawn afterwards.
 @vertex
 fn vertex_main(input: VertexInput) -> VertexOutput {
+    var output = corner(input);
+    if input.material.x < 1.0 {
+        // Beyond the far plane: not drawn.
+        output.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    }
+    return output;
+}
+
+@vertex
+fn vertex_clear(input: VertexInput) -> VertexOutput {
+    return corner(input);
+}
+
+fn corner(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     let zoom = camera.zoom_distance.x;
     let camera_distance = camera.zoom_distance.y;
@@ -88,11 +108,21 @@ fn vertex_main(input: VertexInput) -> VertexOutput {
     output.color = input.color;
     output.object_id = input.translation_id.w;
     output.flags = input.normal_scale.w;
+    output.material = input.material;
+    output.glow = input.scale.w;
     return output;
 }
 
-@fragment
-fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+// A face's color, and apart from it the reflection of the lamp, which stays
+// bright however clear the object is.
+struct Surface {
+    body: vec3<f32>,
+    sheen: vec3<f32>,
+    // Selected, or one of several selected.
+    tinted: bool,
+};
+
+fn surface(input: VertexOutput) -> Surface {
     let normal = normalize(input.normal);
     let light_direction = normalize(vec3<f32>(-0.45, 0.8, 0.55));
     let diffuse = max(dot(normal, light_direction), 0.0);
@@ -104,24 +134,58 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         normal.y * 0.5 + 0.5,
     );
     let lighting = ambient + vec3<f32>(0.86, 0.80, 0.70) * diffuse;
-    // A faint sheen on faces that mirror the lamp toward the camera.
+    // The reflection of the lamp on faces that mirror it toward the camera.
     let toward_camera = rotate(
         vec4<f32>(-camera.rotation.xyz, camera.rotation.w),
         vec3<f32>(0.0, 0.0, 1.0),
     );
-    let sheen = 0.16 * pow(max(dot(normal, normalize(light_direction + toward_camera)), 0.0), 24.0);
+    let shine = input.material.y;
+    let sharpness = input.material.z;
+    let metallic = input.material.w;
+    let base = input.color.rgb;
+    let mirrored = pow(max(dot(normal, normalize(light_direction + toward_camera)), 0.0), sharpness);
+    // A metal mirrors a bright sky and a dark ground, in a paler form of its
+    // own color, with a clear line between the two.
+    let around = mix(
+        vec3<f32>(0.10, 0.09, 0.09),
+        vec3<f32>(1.20, 1.30, 1.45),
+        smoothstep(-0.3, 0.7, reflect(-toward_camera, normal).y),
+    );
+    let pale = mix(base, vec3<f32>(1.0), 0.35);
+    let lit = mix(base * lighting, pale * (lighting * 0.25 + around), metallic);
+    var result: Surface;
+    result.body = mix(lit, mix(base, vec3<f32>(1.0), 0.3) * 1.25, input.glow);
+    result.sheen = shine * mirrored * mix(vec3<f32>(1.0), pale, metallic);
     let flags = u32(input.flags + 0.5);
-    var color = vec4<f32>(input.color.rgb * lighting + vec3<f32>(sheen), input.color.a);
-    if input.object_id == camera.viewport.w || (flags & 4u) != 0u {
-        color = mix(vec4<f32>(input.color.rgb * lighting, input.color.a), camera.highlight, 0.72);
+    result.tinted = input.object_id == camera.viewport.w || (flags & 4u) != 0u;
+    if result.tinted {
+        result.body = mix(result.body, camera.highlight.rgb, 0.72);
+        result.sheen = vec3<f32>(0.0);
     } else if (flags & 1u) != 0u {
         // Mostly background.
-        color = vec4<f32>(mix(camera.background.rgb, color.rgb, 0.3), color.a);
+        result.body = mix(camera.background.rgb, result.body + result.sheen, 0.3);
+        result.sheen = vec3<f32>(0.0);
     }
     if (flags & 2u) != 0u {
-        color = vec4<f32>(mix(color.rgb, vec3<f32>(1.0), 0.28), color.a);
+        result.body = mix(result.body + result.sheen, vec3<f32>(1.0), 0.28);
+        result.sheen = vec3<f32>(0.0);
     }
-    return color;
+    return result;
+}
+
+@fragment
+fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let face = surface(input);
+    return vec4<f32>(face.body + face.sheen, input.color.a);
+}
+
+// Blended over what is behind, with the color already scaled by the opacity.
+@fragment
+fn fragment_clear(input: VertexOutput) -> @location(0) vec4<f32> {
+    let face = surface(input);
+    // A selected object stays easy to find.
+    let opacity = select(input.material.x, max(input.material.x, 0.6), face.tinted);
+    return vec4<f32>(face.body * opacity + face.sheen, opacity);
 }
 "#;
 
@@ -258,6 +322,86 @@ pub(crate) fn create_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Draws one side of transparent objects, leaving out the faces `cull` names.
+/// It leaves no depth, so that nothing behind them is hidden.
+pub(crate) fn create_transparent_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+    samples: u32,
+    cull: wgpu::Face,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("forge_reality_clear_shader"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("forge_reality_transparent_pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex_clear"),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32x4
+                    ],
+                }),
+                Some(instance_layout()),
+            ],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fragment_clear"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                // Blends over what is there and leaves the frame opaque.
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(cull),
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),

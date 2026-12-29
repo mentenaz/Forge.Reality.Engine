@@ -183,7 +183,11 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 
 - [ ] **Labels in 3D** (6 to 10 days, high risk). Text must stay sharp and readable at distance.
   Decision D2.
-- [ ] **Materials, transparency and level of detail** (6 to 10 days).
+- [x] **Materials and transparency** (split from level of detail on 29 Dec 2026).
+  Done 29 Dec 2026 in the engine (`Material`), the WGPU renderer and the window viewer. Transparent
+  objects are ordered by their centres, so ones that intersect or contain each other can be drawn in
+  the wrong order. The GPUI viewers do not set materials.
+- [ ] **Level of detail.** Not started; worth doing when a scene is measured to need it.
 - [x] **Interaction**: hover, box select, move, rotate and scale handles (6 to 10 days).
   Hover and box select done 26 Dec 2026 in `forge-reality-graph-gpui`, with moving several boxes
   together. Connection hover done 27 Dec 2026. Handles done 29 Dec 2026, for one selected box;

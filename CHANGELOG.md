@@ -14,6 +14,16 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Materials
+
+- Each object can have a material (`Material`): opacity, shine, sharpness, metal and glow, with
+  ready-made glass, metal, glowing and matte ones. The default looks as objects did before.
+- The WGPU renderer draws transparent objects after the solid ones, farthest first
+  (`set_object_material`). Objects that pass through or sit inside one another can come out in the
+  wrong order, and each transparent object costs two draw calls.
+- `window_viewer`: `M` changes the selected object's material.
+- Scenes keep materials, which makes the scene format version 2; version 1 files still open.
+
 ### Scenes
 
 - A versioned scene format (`SceneFile`): shapes, nested objects, connections and the camera as JSON.

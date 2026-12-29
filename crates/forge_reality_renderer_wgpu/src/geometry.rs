@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use forge_reality_engine::{Aabb, Mesh, Transform, glam::Quat, glam::Vec3};
+use forge_reality_engine::{Aabb, Material, Mesh, Transform, glam::Quat, glam::Vec3};
 
 /// The largest object number the shader's `f32` selection test keeps exact.
 const MAX_OBJECTS: usize = 16_777_216;
@@ -52,10 +52,13 @@ pub(crate) struct Instance {
     pub(crate) translation_id: [f32; 4],
     /// Unit quaternion (x, y, z, w).
     pub(crate) rotation: [f32; 4],
+    /// Scale, then the material's glow.
     pub(crate) scale: [f32; 4],
     /// What a mesh normal is multiplied by before it is rotated; the fourth
     /// number holds the object's `DIMMED`, `HOVERED` and `MARKED` flags.
     pub(crate) normal_scale: [f32; 4],
+    /// The material's opacity, shine, sharpness and metallic.
+    pub(crate) material: [f32; 4],
 }
 
 /// What a record's flags can say about its object.
@@ -70,6 +73,27 @@ impl Instance {
         let next = if on { flags | flag } else { flags & !flag };
         self.normal_scale[3] = next as f32;
         next != flags
+    }
+
+    pub(crate) fn set_material(&mut self, material: &Material) {
+        self.scale[3] = material.glow;
+        self.material = [
+            material.opacity,
+            material.shine,
+            material.sharpness,
+            material.metallic,
+        ];
+    }
+
+    /// Takes over what belongs to the object rather than to where it is.
+    pub(crate) fn keep_look_of(&mut self, old: &Self) {
+        self.scale[3] = old.scale[3];
+        self.normal_scale[3] = old.normal_scale[3];
+        self.material = old.material;
+    }
+
+    pub(crate) fn is_transparent(&self) -> bool {
+        self.material[0] < 1.0
     }
 
     fn new(
@@ -107,12 +131,15 @@ impl Instance {
             Vec3::ZERO
         };
         let [tx, ty, tz] = transform.translation;
-        Ok(Self {
+        let mut instance = Self {
             translation_id: [tx, ty, tz, object as f32],
             rotation: transform.rotation_quat().to_array(),
             scale: [x, y, z, 0.0],
             normal_scale: normal_scale.extend(0.0).to_array(),
-        })
+            material: [0.0; 4],
+        };
+        instance.set_material(&Material::DEFAULT);
+        Ok(instance)
     }
 }
 
@@ -123,6 +150,13 @@ pub(crate) struct Group {
     pub(crate) edges: Range<u32>,
     pub(crate) instances: Range<u32>,
     bounds: Option<Aabb>,
+}
+
+impl Group {
+    /// The bounds of the mesh in its own coordinates.
+    pub(crate) fn bounds(&self) -> Option<Aabb> {
+        self.bounds
+    }
 }
 
 /// The level rectangle under a scene.

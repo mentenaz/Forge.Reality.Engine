@@ -11,8 +11,8 @@ use std::{
 
 use anyhow::Context as _;
 use forge_reality_engine::{
-    Arrow, Camera, CameraFlight, Connection, ConnectionBatch, ConnectionPath, Mesh, ObjectId,
-    SceneFile, SceneGraph, SceneObject, StressSceneObject, Transform, build_stress_scene,
+    Arrow, Camera, CameraFlight, Connection, ConnectionBatch, ConnectionPath, Material, Mesh,
+    ObjectId, SceneFile, SceneGraph, SceneObject, StressSceneObject, Transform, build_stress_scene,
     glam::Vec3, limits, parse_obj, pick_stress_scene, stress_scene_graph,
 };
 use forge_reality_renderer_wgpu::{
@@ -264,6 +264,32 @@ enum Input {
     Scene(PathBuf),
 }
 
+/// The materials `M` goes through.
+const MATERIALS: [(&str, Material); 5] = [
+    ("DEFAULT", Material::DEFAULT),
+    ("GLASS", Material::GLASS),
+    ("METAL", Material::METAL),
+    ("GLOWING", Material::GLOWING),
+    ("MATTE", Material::MATTE),
+];
+
+/// The name of one of `MATERIALS`; a file can hold others.
+fn material_name(material: Material) -> &'static str {
+    MATERIALS
+        .iter()
+        .find(|&&(_, known)| known == material)
+        .map_or("CUSTOM", |&(name, _)| name)
+}
+
+/// The material after this one; anything unknown starts over.
+fn next_material(material: Material) -> Material {
+    let next = MATERIALS
+        .iter()
+        .position(|&(_, known)| known == material)
+        .map_or(0, |index| (index + 1) % MATERIALS.len());
+    MATERIALS[next].1
+}
+
 /// Where `S` saves a scene that was not opened from a scene file.
 const SAVE_PATH: &str = "viewer.scene.json";
 
@@ -274,6 +300,8 @@ struct WindowState {
     configuration: wgpu::SurfaceConfiguration,
     renderer: GpuMeshRenderer,
     scene: Vec<StressSceneObject>,
+    /// The material of each object of `scene`.
+    materials: Vec<Material>,
     scene_build_upload_ms: f64,
     camera: Camera,
     paused: bool,
@@ -342,6 +370,7 @@ impl WindowState {
         let scene_started = Instant::now();
         let mut file_connections = None;
         let mut file_camera = None;
+        let mut file_materials = None;
         let mut save_path = PathBuf::from(SAVE_PATH);
         let scene = match input {
             Some(Input::Obj(path)) => load_obj_scene(path)?,
@@ -349,12 +378,17 @@ impl WindowState {
                 let opened = load_scene_file(path)?;
                 file_connections = Some(opened.connections);
                 file_camera = opened.camera;
+                file_materials = Some(opened.materials);
                 save_path = path.clone();
                 opened.objects
             }
             None => build_stress_scene(5)?,
         };
         renderer.set_scene(&scene_meshes(&scene))?;
+        let materials = file_materials.unwrap_or_else(|| vec![Material::DEFAULT; scene.len()]);
+        for (index, material) in materials.iter().enumerate() {
+            renderer.set_object_material(index, material)?;
+        }
         let selected_object = matches!(input, Some(Input::Obj(_))).then_some(0);
         renderer.set_selected_object(selected_object)?;
         let graph = stress_scene_graph(&scene);
@@ -388,6 +422,7 @@ impl WindowState {
             );
         }
 
+        println!("M: change the selected object's material");
         println!("S: save the scene and view to {}", save_path.display());
         let show_connections = file_connections
             .as_ref()
@@ -400,6 +435,7 @@ impl WindowState {
             configuration,
             renderer,
             scene,
+            materials,
             scene_build_upload_ms,
             camera: file_camera.unwrap_or_else(isometric_view),
             // A saved view is kept still.
@@ -436,7 +472,8 @@ impl WindowState {
             None => Ok(Vec::new()),
         };
         let saved = connections.and_then(|connections| {
-            write_scene(&self.save_path, &self.scene, connections, self.camera)
+            let file = scene_file(&self.scene, &self.materials, connections, self.camera);
+            write_scene(&self.save_path, &file)
         });
         match saved {
             Ok(()) => println!("Saved {}", self.save_path.display()),
@@ -450,6 +487,7 @@ impl WindowState {
         self.renderer.set_scene(&scene_meshes(&scene))?;
         self.renderer.set_selected_object(None)?;
         self.graph = stress_scene_graph(&scene);
+        self.materials = vec![Material::DEFAULT; scene.len()];
         self.scene = scene;
         self.selection = None;
         // No longer what was opened, so do not write over it.
@@ -564,6 +602,12 @@ impl WindowState {
             format!("SCALE Z {:.3}", object.transform.scale[2]),
             format!("VERTICES {}", object.mesh.vertices().len()),
             format!("FACES {}", object.mesh.faces().len()),
+            format!(
+                "MATERIAL {}",
+                self.materials
+                    .get(index)
+                    .map_or("", |&material| material_name(material))
+            ),
         ]
     }
 
@@ -586,6 +630,21 @@ impl WindowState {
             self.show_connections && self.file_connections.is_none() && index < count
         });
         Ok(self.renderer.set_selected_connection(selected)?)
+    }
+
+    /// Gives the selected object the next material.
+    fn change_material(&mut self) -> anyhow::Result<()> {
+        let Some(index) = self.selected_object() else {
+            println!("Select an object first, then press M");
+            return Ok(());
+        };
+        if let Some(material) = self.materials.get_mut(index) {
+            let next = next_material(*material);
+            self.renderer.set_object_material(index, &next)?;
+            *material = next;
+            self.window.request_redraw();
+        }
+        Ok(())
     }
 
     /// Raises or lowers the selected object, updating only that object on
@@ -774,6 +833,9 @@ impl WindowState {
                 self.refresh_connections()?;
             }
             Key::Character(character) if character.eq_ignore_ascii_case("s") => self.save_scene(),
+            Key::Character(character) if character.eq_ignore_ascii_case("m") => {
+                self.change_material()?
+            }
             Key::Character(character) if character == "1" => self.select_scene(5)?,
             Key::Character(character) if character == "2" => self.select_scene(10)?,
             Key::Character(character) if character == "3" => self.select_scene(20)?,
@@ -1058,6 +1120,8 @@ fn scene_connection_list(scene: &[StressSceneObject]) -> anyhow::Result<Vec<Conn
 /// A scene file as this viewer shows one.
 struct OpenedScene {
     objects: Vec<StressSceneObject>,
+    /// The material of each object.
+    materials: Vec<Material>,
     connections: Vec<Connection>,
     camera: Option<Camera>,
 }
@@ -1075,6 +1139,7 @@ fn load_scene_file(path: &Path) -> anyhow::Result<OpenedScene> {
 }
 
 fn opened_scene(file: SceneFile) -> anyhow::Result<OpenedScene> {
+    let materials = file.objects.iter().map(|object| object.material).collect();
     let objects = file
         .objects
         .into_iter()
@@ -1098,6 +1163,7 @@ fn opened_scene(file: SceneFile) -> anyhow::Result<OpenedScene> {
     anyhow::ensure!(!objects.is_empty(), "the scene has no objects");
     Ok(OpenedScene {
         objects,
+        materials,
         connections: file.connections,
         camera: file.camera,
     })
@@ -1106,13 +1172,15 @@ fn opened_scene(file: SceneFile) -> anyhow::Result<OpenedScene> {
 /// The objects as a scene file, with each different shape stored once.
 fn scene_file(
     scene: &[StressSceneObject],
+    materials: &[Material],
     connections: Vec<Connection>,
     camera: Camera,
 ) -> SceneFile {
     let mut meshes: Vec<Mesh> = Vec::new();
     let objects = scene
         .iter()
-        .map(|object| {
+        .enumerate()
+        .map(|(index, object)| {
             let mesh = meshes
                 .iter()
                 .position(|mesh| *mesh == object.mesh)
@@ -1125,6 +1193,7 @@ fn scene_file(
                 mesh: Some(mesh),
                 transform: object.transform,
                 parent: None,
+                material: materials.get(index).copied().unwrap_or_default(),
             }
         })
         .collect();
@@ -1136,13 +1205,8 @@ fn scene_file(
     }
 }
 
-fn write_scene(
-    path: &Path,
-    scene: &[StressSceneObject],
-    connections: Vec<Connection>,
-    camera: Camera,
-) -> anyhow::Result<()> {
-    let text = scene_file(scene, connections, camera).to_json()?;
+fn write_scene(path: &Path, file: &SceneFile) -> anyhow::Result<()> {
+    let text = file.to_json()?;
     let new = path.with_extension("new");
     fs::write(&new, text).with_context(|| format!("Could not write {}", new.display()))?;
     fs::rename(&new, path).with_context(|| format!("Could not write {}", path.display()))
@@ -1373,11 +1437,14 @@ mod tests {
         let scene = build_stress_scene(5).expect("valid scene");
         let connections = super::scene_connection_list(&scene).expect("finite scene");
         let camera = super::isometric_view();
-        let file = super::scene_file(&scene, connections.clone(), camera);
+        let mut materials = vec![super::Material::DEFAULT; scene.len()];
+        materials[3] = super::Material::GLASS;
+        let file = super::scene_file(&scene, &materials, connections.clone(), camera);
         assert!(file.meshes.len() < scene.len(), "shapes are shared");
         let text = file.to_json().expect("writes");
         let opened =
             super::opened_scene(super::SceneFile::parse(&text).expect("reads")).expect("shows");
+        assert_eq!(opened.materials, materials);
         assert_eq!(opened.connections, connections);
         assert_eq!(opened.camera, Some(camera));
         assert_eq!(opened.objects.len(), scene.len());
@@ -1386,6 +1453,17 @@ mod tests {
             assert_eq!(opened.mesh, object.mesh);
             assert_eq!(opened.transform, object.transform);
         }
+    }
+
+    #[test]
+    fn m_goes_through_every_material_and_back() {
+        let mut material = super::Material::DEFAULT;
+        let mut names = Vec::new();
+        for _ in 0..super::MATERIALS.len() {
+            material = super::next_material(material);
+            names.push(super::material_name(material));
+        }
+        assert_eq!(names, ["GLASS", "METAL", "GLOWING", "MATTE", "DEFAULT"]);
     }
 
     #[test]

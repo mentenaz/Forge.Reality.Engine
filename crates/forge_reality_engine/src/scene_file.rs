@@ -7,12 +7,15 @@
 //! refused rather than half understood.
 //!
 //! ```json
-//! {"format":"forge-reality-scene","version":1,
+//! {"format":"forge-reality-scene","version":2,
 //!  "meshes":[{"vertices":[[0,0,0],[1,0,0],[0,1,0]],
 //!             "faces":[{"vertices":[0,1,2],"color":1074321}]}],
 //!  "objects":[{"name":"a","mesh":0,"translation":[0,0,0],
-//!              "rotation":[0,0,0],"scale":[1,1,1]}]}
+//!              "rotation":[0,0,0],"scale":[1,1,1],
+//!              "material":{"opacity":0.5}}]}
 //! ```
+//!
+//! Version 2 added materials.
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -20,8 +23,8 @@ use serde_json::Value;
 
 use crate::limits::{self, LimitExceeded, check};
 use crate::{
-    Arrow, Camera, Connection, ConnectionPath, InvalidMeshFace, Mesh, MeshFace, Projection,
-    SceneError, SceneGraph, Transform,
+    Arrow, Camera, Connection, ConnectionPath, InvalidMeshFace, Material, Mesh, MeshFace,
+    Projection, SceneError, SceneGraph, Transform,
 };
 
 /// The version [`SceneFile::to_json`] writes and the newest one
@@ -34,7 +37,11 @@ const FORMAT: &str = "forge-reality-scene";
 /// into version 2, and so on. A change to the format that older files do not
 /// already satisfy adds a step here, which raises [`SCENE_VERSION`].
 type Upgrade = fn(&mut Value) -> Result<(), SceneFileError>;
-const UPGRADES: &[Upgrade] = &[];
+const UPGRADES: &[Upgrade] = &[
+    // 1 to 2: an object may have a material. One without has the default,
+    // which is how version 1 objects looked, so nothing needs rewriting.
+    |_| Ok(()),
+];
 
 /// A scene as it is saved.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,6 +66,8 @@ pub struct SceneObject {
     pub mesh: Option<usize>,
     /// Where it is, relative to its parent.
     pub transform: Transform,
+    /// What its surface is like.
+    pub material: Material,
     /// Index into [`SceneFile::objects`] of the object that holds this one.
     pub parent: Option<usize>,
 }
@@ -210,6 +219,9 @@ impl SceneFile {
             if ![translation, rotation, scale].into_iter().all(usable) {
                 return invalid(format!("object {index} is placed by unusable numbers"));
             }
+            if !object.material.is_valid() {
+                return invalid(format!("object {index} has a material that is not usable"));
+            }
         }
         for (index, connection) in self.connections.iter().enumerate() {
             let points = match connection.path {
@@ -329,6 +341,49 @@ struct ObjectEntry {
     scale: [f32; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    material: Option<MaterialEntry>,
+}
+
+/// A value left out is the default material's.
+#[derive(Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct MaterialEntry {
+    opacity: f32,
+    shine: f32,
+    sharpness: f32,
+    metallic: f32,
+    glow: f32,
+}
+
+impl Default for MaterialEntry {
+    fn default() -> Self {
+        Self::from(Material::DEFAULT)
+    }
+}
+
+impl From<Material> for MaterialEntry {
+    fn from(material: Material) -> Self {
+        Self {
+            opacity: material.opacity,
+            shine: material.shine,
+            sharpness: material.sharpness,
+            metallic: material.metallic,
+            glow: material.glow,
+        }
+    }
+}
+
+impl From<MaterialEntry> for Material {
+    fn from(entry: MaterialEntry) -> Self {
+        Self {
+            opacity: entry.opacity,
+            shine: entry.shine,
+            sharpness: entry.sharpness,
+            metallic: entry.metallic,
+            glow: entry.glow,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -406,6 +461,8 @@ impl From<&SceneFile> for Document {
                     rotation: object.transform.rotation,
                     scale: object.transform.scale,
                     parent: object.parent,
+                    material: (object.material != Material::DEFAULT)
+                        .then(|| object.material.into()),
                 })
                 .collect(),
             connections: scene
@@ -452,6 +509,7 @@ impl From<ObjectEntry> for SceneObject {
             mesh: entry.mesh,
             transform: Transform::new(entry.translation, entry.rotation, entry.scale),
             parent: entry.parent,
+            material: entry.material.map(Material::from).unwrap_or_default(),
         }
     }
 }
@@ -506,6 +564,11 @@ mod tests {
             mesh,
             transform: Transform::new([1.5, -0.25, 3.0], [0.1, 0.2, 0.3], [2.0, 1.0, -0.5]),
             parent,
+            material: Material::DEFAULT,
+        };
+        let glass = SceneObject {
+            material: Material::GLASS,
+            ..object("point", Some(1), None)
         };
         SceneFile {
             meshes: vec![Mesh::cube(), Mesh::pyramid()],
@@ -513,7 +576,7 @@ mod tests {
                 object("group", None, None),
                 object("inside", Some(0), Some(0)),
                 object("alone", Some(0), None),
-                object("point", Some(1), None),
+                glass,
             ],
             connections: vec![
                 Connection::new(
@@ -564,8 +627,24 @@ mod tests {
         assert_eq!(scene.objects.len(), 2);
         assert_eq!(scene.objects[1].parent, Some(0));
         assert_eq!(scene.meshes[0].faces()[0].color, 1074321);
+        assert_eq!(scene.objects[0].material, Material::DEFAULT);
         assert_eq!(scene.connections.len(), 1);
         assert!(scene.camera.is_some());
+    }
+
+    /// The same for version 2, which has materials.
+    #[test]
+    fn a_version_2_file_still_reads() {
+        let text = r#"{"format":"forge-reality-scene","version":2,
+            "objects":[{"name":"a","translation":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],
+                        "material":{"opacity":0.5,"metallic":1}}]}"#;
+        let scene = SceneFile::parse(text).expect("reads");
+        let expected = Material {
+            opacity: 0.5,
+            metallic: 1.0,
+            ..Material::DEFAULT
+        };
+        assert_eq!(scene.objects[0].material, expected);
     }
 
     #[test]
@@ -621,7 +700,8 @@ mod tests {
 
     #[test]
     fn broken_scenes_are_neither_read_nor_written() {
-        let broken: [fn(&mut SceneFile); 7] = [
+        let broken: [fn(&mut SceneFile); 8] = [
+            |scene| scene.objects[0].material.opacity = 2.0,
             |scene| scene.objects[1].mesh = Some(9),
             |scene| scene.objects[0].parent = Some(1),
             |scene| scene.objects[1].parent = Some(1),

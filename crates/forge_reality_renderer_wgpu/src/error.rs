@@ -37,6 +37,8 @@ pub enum RenderError {
     UnknownConnection(usize),
     /// A mesh or transform that cannot be drawn.
     InvalidGeometry(&'static str),
+    /// A material with a value outside its range.
+    InvalidMaterial,
     /// Frame dimensions or a format this renderer cannot draw to.
     InvalidTarget(&'static str),
     /// More than the GPU, or the renderer's numbering, can hold.
@@ -75,6 +77,7 @@ impl fmt::Display for RenderError {
                 formatter.write_str("The window surface has no supported color formats")
             }
             Self::NoScene => formatter.write_str("No scene has been uploaded"),
+            Self::InvalidMaterial => formatter.write_str("A material value is out of range"),
             Self::EmptyScene => formatter.write_str("Scene must contain at least one face"),
             Self::UnknownObject(index) => {
                 write!(formatter, "Object {index} is outside the current scene")

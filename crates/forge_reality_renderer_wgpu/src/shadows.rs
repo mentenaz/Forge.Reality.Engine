@@ -10,7 +10,7 @@ use crate::DEPTH_FORMAT;
 use crate::geometry::ShadowVertex;
 use crate::mesh_pipeline::instance_layout;
 
-const SHADER: &str = r#"
+pub(crate) const SHADER: &str = r#"
 struct Camera {
     rotation: vec4<f32>,
     zoom_distance: vec4<f32>,
@@ -49,6 +49,8 @@ struct VertexInput {
     @location(4) rotation: vec4<f32>,
     @location(5) scale: vec4<f32>,
     @location(6) normal_scale: vec4<f32>,
+    // The first number is the material's opacity.
+    @location(7) material: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -86,7 +88,9 @@ fn vertex_main(input: VertexInput) -> VertexOutput {
     output.local = local;
     output.half = half.xz;
     output.softness = softness;
-    output.strength = select(STRENGTH, DIMMED_STRENGTH, (u32(input.normal_scale.w + 0.5) & 1u) != 0u);
+    // The clearer the object, the fainter its shadow.
+    output.strength = select(STRENGTH, DIMMED_STRENGTH, (u32(input.normal_scale.w + 0.5) & 1u) != 0u)
+        * input.material.x;
 
     let view = rotate(camera.rotation, world - camera.focus.xyz);
     let distance = camera.zoom_distance.y - view.z;

@@ -2,9 +2,13 @@
 //! A scene on the GPU: shared mesh geometry plus one record per object.
 
 use crate::RenderError;
-use forge_reality_engine::{Mesh, Transform};
+use forge_reality_engine::{
+    Aabb, Material, Mesh, Transform,
+    glam::{Quat, Vec3},
+};
 use wgpu::util::DeviceExt as _;
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use crate::geometry::{Floor, Instance, Layout, SHADOW_VERTICES, floor_under, prepare};
@@ -17,6 +21,8 @@ pub(crate) struct SceneBuffers {
     /// The records in the instance buffer, kept to change parts of them.
     records: Vec<Instance>,
     layout: Layout,
+    /// The objects that anything shows through.
+    transparent: BTreeSet<usize>,
     /// Worked out when first asked for, and again after an object moves.
     floor: OnceLock<Option<Floor>>,
 }
@@ -64,6 +70,7 @@ impl SceneBuffers {
             )?,
             records: prepared.instances,
             layout: prepared.layout,
+            transparent: BTreeSet::new(),
             floor: OnceLock::new(),
         })
     }
@@ -89,9 +96,9 @@ impl SceneBuffers {
         transform: &Transform,
     ) -> Result<(), RenderError> {
         let (slot, mut instance) = self.layout.place(object, transform)?;
-        // Moving an object does not undim it.
+        // Moving an object does not undim it or change its material.
         if let Some(record) = self.records.get_mut(slot as usize) {
-            instance.normal_scale[3] = record.normal_scale[3];
+            instance.keep_look_of(record);
             *record = instance;
         }
         self.floor = OnceLock::new();
@@ -102,6 +109,79 @@ impl SceneBuffers {
         let offset = u64::from(slot) * std::mem::size_of::<Instance>() as u64;
         queue.write_buffer(buffer, offset, bytemuck::bytes_of(&instance));
         Ok(())
+    }
+
+    /// Changes what one object's surface is like.
+    pub(crate) fn set_material(
+        &mut self,
+        queue: &wgpu::Queue,
+        object: usize,
+        material: &Material,
+    ) -> Result<(), RenderError> {
+        let unknown = RenderError::UnknownObject(object);
+        let (_, slot) = self.layout.object(object).ok_or(unknown)?;
+        let (Some(record), Some(buffer)) = (self.records.get_mut(slot as usize), &self.instances)
+        else {
+            return Err(RenderError::Internal("The scene has no objects"));
+        };
+        record.set_material(material);
+        if record.is_transparent() {
+            self.transparent.insert(object);
+        } else {
+            self.transparent.remove(&object);
+        }
+        let offset = u64::from(slot) * std::mem::size_of::<Instance>() as u64;
+        queue.write_buffer(buffer, offset, bytemuck::bytes_of(record));
+        Ok(())
+    }
+
+    /// Draws the transparent objects from the farthest to the nearest, each
+    /// one's far side before its near side, so that what is behind shows
+    /// through what is in front. `view` turns the world as the camera sees it.
+    /// The camera must already be bound.
+    ///
+    /// Objects are ordered by their centres, so two that pass through each
+    /// other, or one inside another, can come out in the wrong order.
+    pub(crate) fn draw_transparent(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        view: Quat,
+        far_side: &wgpu::RenderPipeline,
+        near_side: &wgpu::RenderPipeline,
+    ) {
+        let (Some(vertices), Some(instances)) = (&self.vertices, &self.instances) else {
+            return;
+        };
+        let mut order: Vec<_> = self
+            .transparent
+            .iter()
+            .filter_map(|&object| {
+                let (group, slot) = self.layout.object(object)?;
+                let record = self.records.get(slot as usize)?;
+                let center = center_of(record, group.bounds()?);
+                Some(((view * center).z, group, slot, record))
+            })
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        // The camera looks down -z, so the smallest is the farthest.
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_vertex_buffer(1, instances.slice(..));
+        for (_, group, slot, record) in order {
+            // A mirrored object has its faces wound the other way round.
+            let [x, y, z, _] = record.scale;
+            let sides = if x * y * z < 0.0 {
+                [near_side, far_side]
+            } else {
+                [far_side, near_side]
+            };
+            for side in sides {
+                pass.set_pipeline(side);
+                pass.draw(group.vertices.clone(), slot..slot + 1);
+            }
+        }
     }
 
     /// Gives the flag to exactly the objects `on` names, uploading only what
@@ -205,4 +285,12 @@ impl SceneBuffers {
             pass.draw(group.edges.clone(), slot..slot + 1);
         }
     }
+}
+
+/// The middle of an object's mesh, where the object is.
+fn center_of(record: &Instance, bounds: Aabb) -> Vec3 {
+    let [x, y, z, _] = record.scale;
+    let [tx, ty, tz, _] = record.translation_id;
+    Quat::from_array(record.rotation) * (bounds.center() * Vec3::new(x, y, z))
+        + Vec3::new(tx, ty, tz)
 }
