@@ -34,6 +34,7 @@ pub const MAX_OBJ_COORDINATE: f32 = 1.0e12;
 pub struct LimitExceeded {
     /// What there was too much of.
     pub what: &'static str,
+    /// The most allowed.
     pub limit: usize,
 }
 

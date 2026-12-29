@@ -7,10 +7,14 @@ const WORLD_SCALE: f32 = 5.0;
 const SHAPES_HALF: f32 = 10.0;
 const COLORS: [u32; 6] = [0x146c91, 0x204c91, 0x542a83, 0x942f72, 0xc34f69, 0x116c78];
 
+/// One object of a stress scene.
 #[derive(Clone, Debug)]
 pub struct StressSceneObject {
+    /// A name for the object.
     pub name: String,
+    /// Its shape.
     pub mesh: Mesh,
+    /// Where it is.
     pub transform: Transform,
 }
 
@@ -43,9 +47,15 @@ pub fn pick_stress_scene(
     graph.get(hit.id).copied()
 }
 
+/// Why a stress scene could not be built.
 #[derive(Debug)]
 pub enum StressSceneError {
-    GridTooSmall { side_length: usize },
+    /// Fewer than two objects along a side.
+    GridTooSmall {
+        /// The number asked for.
+        side_length: usize,
+    },
+    /// A shape of the scene is not a valid mesh.
     InvalidMesh(InvalidMeshFace),
 }
 
@@ -71,6 +81,7 @@ impl From<InvalidMeshFace> for StressSceneError {
     }
 }
 
+/// A grid of `per_side` by `per_side` mixed shapes, the same every time, for tests and timings.
 pub fn build_stress_scene(per_side: usize) -> Result<Vec<StressSceneObject>, StressSceneError> {
     if per_side < 2 {
         return Err(StressSceneError::GridTooSmall {

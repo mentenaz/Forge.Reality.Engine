@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! Draws Forge Reality meshes and connections with WGPU, to a window or offscreen.
+
 mod camera;
 mod connections;
 mod error;
@@ -58,10 +60,12 @@ pub struct FrameTarget {
 }
 
 impl FrameTarget {
+    /// Width in pixels.
     pub fn width(&self) -> u32 {
         self.targets.width
     }
 
+    /// Height in pixels.
     pub fn height(&self) -> u32 {
         self.targets.height
     }
@@ -81,19 +85,29 @@ fn window_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat>
         .copied()
 }
 
+/// An offscreen frame with its timings.
 pub struct RenderMeasurement {
+    /// The pixels, four bytes each, row by row from the top.
     pub pixels: Vec<u8>,
+    /// Time on the CPU until the work was handed to the GPU.
     pub cpu_render_submit: std::time::Duration,
+    /// Time the GPU spent drawing, where the adapter can measure it.
     pub gpu_render: Option<std::time::Duration>,
+    /// Time for the whole call, including getting the result back.
     pub end_to_end: std::time::Duration,
 }
 
+/// Timings of a frame drawn to a window.
 pub struct SurfaceFrameMeasurement {
+    /// Time on the CPU until the work was handed to the GPU.
     pub cpu_render_submit: std::time::Duration,
+    /// Time the GPU spent drawing, when measured and the adapter can.
     pub gpu_render: Option<std::time::Duration>,
+    /// Time for the whole call.
     pub end_to_end: std::time::Duration,
 }
 
+/// Draws meshes with the GPU, to a window or offscreen into memory.
 pub struct GpuMeshRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -133,6 +147,7 @@ pub struct GpuMeshRenderer {
 }
 
 impl GpuMeshRenderer {
+    /// An offscreen renderer on the high-performance adapter, writing RGBA pixels.
     pub async fn new() -> Result<Self, RenderError> {
         Self::new_offscreen(COLOR_FORMAT, false).await
     }
@@ -202,6 +217,7 @@ impl GpuMeshRenderer {
         )
     }
 
+    /// A renderer that can present to `surface`.
     pub async fn new_for_surface(
         instance: &wgpu::Instance,
         surface: &wgpu::Surface<'_>,
@@ -309,18 +325,22 @@ impl GpuMeshRenderer {
         })
     }
 
+    /// The name of the graphics adapter in use.
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name
     }
 
+    /// The color format window surfaces must be configured with.
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_format
     }
 
+    /// `true` when the adapter can time its own work.
     pub fn supports_gpu_timestamps(&self) -> bool {
         self.timestamp_queries.is_some()
     }
 
+    /// Configures a window surface to be drawn by this renderer's device.
     pub fn configure_surface(
         &self,
         surface: &wgpu::Surface<'_>,
@@ -403,6 +423,7 @@ impl GpuMeshRenderer {
         self.scene.as_ref().map_or(0, SceneBuffers::mesh_count)
     }
 
+    /// Outlines an object of the uploaded scene, or none.
     pub fn set_selected_object(
         &mut self,
         selected_object: Option<usize>,
@@ -581,6 +602,7 @@ impl GpuMeshRenderer {
         self.connections.hover(hovered)
     }
 
+    /// Draws the uploaded scene to a window surface texture and presents it.
     pub fn render_surface_texture(
         &mut self,
         surface_texture: wgpu::SurfaceTexture,
@@ -600,6 +622,8 @@ impl GpuMeshRenderer {
         .map(|_| ())
     }
 
+    /// Like [`GpuMeshRenderer::render_surface_texture`], with a text panel of `inspector_lines`
+    /// over the picture.
     pub fn render_surface_texture_with_inspector(
         &mut self,
         surface_texture: wgpu::SurfaceTexture,
@@ -621,6 +645,8 @@ impl GpuMeshRenderer {
         .map(|_| ())
     }
 
+    /// Like [`GpuMeshRenderer::render_surface_texture`], also returning timings. Waits for the GPU
+    /// when it can time itself.
     pub fn render_surface_texture_measured(
         &mut self,
         surface_texture: wgpu::SurfaceTexture,
@@ -778,6 +804,8 @@ impl GpuMeshRenderer {
         })
     }
 
+    /// Draws the given meshes offscreen and returns RGBA pixels, `width * height * 4` bytes. The
+    /// geometry is built and uploaded on every call.
     pub fn render_rgba(
         &self,
         meshes: &[(&Mesh, &Transform)],
@@ -790,6 +818,7 @@ impl GpuMeshRenderer {
             .pixels)
     }
 
+    /// Like [`GpuMeshRenderer::render_rgba`], also returning timings.
     pub fn render_rgba_measured(
         &self,
         meshes: &[(&Mesh, &Transform)],

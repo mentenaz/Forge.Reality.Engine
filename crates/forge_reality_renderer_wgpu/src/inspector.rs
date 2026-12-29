@@ -11,8 +11,10 @@ pub(crate) const FONT_ATLAS_HEIGHT: u32 = 64;
 
 pub(crate) const INSPECTOR_GLYPH_SIZE: f32 = 2.0;
 
+/// Width of the inspector panel in pixels, at a UI scale of 1.
 pub const INSPECTOR_PANEL_WIDTH: u32 = 320;
 
+/// Space between the inspector panel and the frame's edges in pixels, at a UI scale of 1.
 pub const INSPECTOR_PANEL_MARGIN: u32 = 12;
 
 pub(crate) const INSPECTOR_SHADER: &str = r#"

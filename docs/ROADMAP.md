@@ -83,14 +83,14 @@ Make the project safe to change. Do this first.
 - [x] `deny.toml` (licences compatible with GPL-3.0-or-later, advisories, duplicate versions, the git
   sources for `wgpu` and GPUI explicitly allowed).
 - [x] `CHANGELOG.md`, `SECURITY.md` and a short versioning note.
-- [ ] `#![warn(missing_docs)]` on the library crates. Moved to M4 (1 Dec 2026): about 210 public
-  items have no doc comment and CI denies warnings. The lint is in `[workspace.lints]`, commented out.
+- [x] `#![warn(missing_docs)]` on the library crates. Moved to M4 (1 Dec 2026) and done there on
+  29 Dec 2026.
 - [x] GPU tests: no test needs a GPU or a window, so all tests run on every runner; GPU and window
   examples are compiled but not run (decided 1 Dec 2026).
 
 Done when: every push runs the checks and they pass; the lint policy is in force.
 
-**Status (1 Dec 2026):** done except `missing_docs`, which moved to M4. CI is green on Windows
+**Status (1 Dec 2026):** done except `missing_docs`, which moved to M4 (done 29 Dec 2026). CI is green on Windows
 and Linux; `cargo deny check` passes (five "unmaintained" notices for GPUI's transitive crates are
 ignored in `deny.toml`, with reasons).
 
@@ -198,7 +198,8 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
   Input limits done 26 Dec 2026 (`limits`, `tests/hostile_input.rs`; nesting depth is the 128 levels
   `serde_json` allows). Damaged files were tested for panics, which is not a proof that library code
   has none. The versioned scene format is not started.
-- [ ] Documentation of every public item, then switch on `missing_docs` in `[workspace.lints]`.
+- [x] Documentation of every public item, then switch on `missing_docs` in `[workspace.lints]`.
+  Done 29 Dec 2026, for every crate in the workspace.
 - [ ] Property tests for transforms and projection, fuzzing for the parsers, golden-image tests for
   the renderer, determinism tests for layouts, benchmarks that fail CI on regressions.
   Golden images done 26 Dec 2026 (`tests/golden.rs`, Windows only; the window path and the inspector

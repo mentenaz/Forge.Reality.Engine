@@ -31,15 +31,22 @@ const MAX_SUBDIVISION: u32 = 16;
 /// The route a connection takes through space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ConnectionPath {
+    /// A straight line.
     Line {
+        /// Where the line starts.
         from: Vec3,
+        /// Where the line ends.
         to: Vec3,
     },
     /// A cubic Bezier curve.
     Cubic {
+        /// Where the curve starts.
         from: Vec3,
+        /// Pulls the curve as it leaves `from`.
         control1: Vec3,
+        /// Pulls the curve as it arrives at `to`.
         control2: Vec3,
+        /// Where the curve ends.
         to: Vec3,
     },
 }
@@ -154,9 +161,11 @@ pub struct Arrow {
 /// One connection to draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Connection {
+    /// The way the connection goes.
     pub path: ConnectionPath,
     /// 0xRRGGBB.
     pub color: u32,
+    /// The arrowhead at the far end, if any.
     pub arrow: Option<Arrow>,
 }
 
@@ -170,6 +179,7 @@ impl Connection {
         }
     }
 
+    /// The same connection with an arrowhead.
     pub fn with_arrow(self, arrow: Arrow) -> Self {
         Self {
             arrow: Some(arrow),
@@ -181,6 +191,7 @@ impl Connection {
 /// One end of a line segment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineVertex {
+    /// Where the vertex is, in world space.
     pub position: [f32; 3],
     /// 0xRRGGBB.
     pub color: u32,
@@ -200,6 +211,7 @@ pub struct ConnectionBatch {
 }
 
 impl ConnectionBatch {
+    /// A batch with no connections.
     pub fn new() -> Self {
         Self::default()
     }
@@ -336,10 +348,12 @@ impl ConnectionBatch {
         self.ranges.len()
     }
 
+    /// `true` when the batch holds no connections.
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
     }
 
+    /// How many line segments there are in all.
     pub fn segment_count(&self) -> usize {
         self.vertices.len() / 2
     }

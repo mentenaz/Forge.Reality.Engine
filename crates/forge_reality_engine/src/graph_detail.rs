@@ -55,6 +55,7 @@ fn push_value(lines: &mut Vec<String>, indent: usize, name: &str, value: &Value,
 /// A box's name, placed on screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeLabel {
+    /// The node being named.
     pub node: usize,
     /// Shortened to fit the box.
     pub text: String,

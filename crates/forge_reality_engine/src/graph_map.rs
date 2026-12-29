@@ -42,10 +42,12 @@ impl GraphView {
 }
 
 impl GraphMap {
+    /// The screen rectangle the map is drawn in, as `[left, top, right, bottom]`.
     pub fn area(&self) -> [f32; 4] {
         self.area
     }
 
+    /// `true` when the screen pixel is on the map.
     pub fn contains(&self, [x, y]: [f32; 2]) -> bool {
         let [left, top, right, bottom] = self.area;
         (left..right).contains(&x) && (top..bottom).contains(&y)

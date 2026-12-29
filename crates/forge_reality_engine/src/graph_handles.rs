@@ -31,7 +31,9 @@ pub enum Handle {
 /// One handle as drawn: a line, a knob, or an arrow with both.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HandleShape {
+    /// Which handle this is.
     pub handle: Handle,
+    /// The points of the handle's line on screen, in order.
     pub line: Vec<[f32; 2]>,
     /// The arrow's tip or the knob.
     pub tip: Option<[f32; 2]>,
@@ -40,6 +42,7 @@ pub struct HandleShape {
 /// What a drag asks of the box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HandleChange {
+    /// Put the box's middle here.
     MoveTo([f32; 3]),
     /// The angle round the upright axis, in radians.
     TurnTo(f32),
@@ -218,6 +221,7 @@ impl HandleDrag {
         })
     }
 
+    /// The handle being dragged.
     pub fn handle(&self) -> Handle {
         self.handle
     }

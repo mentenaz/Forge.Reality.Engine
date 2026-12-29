@@ -60,6 +60,7 @@ impl Ray {
         Self::new(from, to - from)
     }
 
+    /// Where the ray starts.
     pub fn origin(&self) -> Vec3 {
         self.origin
     }

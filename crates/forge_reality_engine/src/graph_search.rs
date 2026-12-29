@@ -16,6 +16,7 @@ const MAX_QUERY: usize = 80;
 /// One node a search found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
+    /// The node that was found.
     pub node: usize,
     /// The name, with what matched or what kind of node it is.
     pub text: String,
@@ -68,14 +69,17 @@ pub struct SearchBox {
 }
 
 impl SearchBox {
+    /// An empty search.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// What has been typed so far.
     pub fn query(&self) -> &str {
         &self.query
     }
 
+    /// The nodes that match, best first.
     pub fn hits(&self) -> &[SearchHit] {
         &self.hits
     }
@@ -111,6 +115,7 @@ impl SearchBox {
         }
     }
 
+    /// Removes the last character typed and searches again.
     pub fn backspace(&mut self, view: &GraphView) {
         if self.query.pop().is_some() {
             self.refresh(view);

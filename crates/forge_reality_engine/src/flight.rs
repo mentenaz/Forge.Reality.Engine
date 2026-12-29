@@ -56,6 +56,7 @@ impl CameraFlight {
         }
     }
 
+    /// `true` once the flight has run its whole duration.
     pub fn is_finished(&self) -> bool {
         self.elapsed >= self.duration
     }

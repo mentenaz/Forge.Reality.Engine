@@ -14,6 +14,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Documentation
+
+- Every public item has a doc comment, and the `missing_docs` lint is on for the whole workspace,
+  so CI fails when a new public item has none.
+
 ### Testing
 
 - Speed checks: CI times the engine's parsing, layout, picking, search and similar work before and

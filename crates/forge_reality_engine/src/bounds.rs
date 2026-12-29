@@ -56,14 +56,17 @@ impl Aabb {
         Some(Self { min, max })
     }
 
+    /// The corner with the smallest coordinate on every axis.
     pub fn min(&self) -> Vec3 {
         self.min
     }
 
+    /// The corner with the largest coordinate on every axis.
     pub fn max(&self) -> Vec3 {
         self.max
     }
 
+    /// The middle of the box.
     pub fn center(&self) -> Vec3 {
         (self.min + self.max) * 0.5
     }
@@ -190,10 +193,12 @@ impl BoundingSphere {
         }
     }
 
+    /// The middle of the sphere.
     pub fn center(&self) -> Vec3 {
         self.center
     }
 
+    /// The distance from the middle to the surface.
     pub fn radius(&self) -> f32 {
         self.radius
     }

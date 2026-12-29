@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! The engine behind Forge Reality: cameras, meshes, transforms, scene graphs, picking, and the
+//! layout of database schemas and workflows. It does not depend on any UI or graphics library.
+
 use std::collections::BTreeSet;
 use std::f32::consts::PI;
 
@@ -79,11 +82,17 @@ const FLOOR_MIN_PITCH: f32 = 0.05;
 pub const NEAR_CULL_DEPTH: f32 = 0.02;
 const FACE_VISIBILITY_EPSILON: f32 = 0.00001;
 
+/// An orbiting camera: it looks at `target` from a direction given by three angles, and magnifies
+/// by `zoom`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
+    /// Turn round the upright axis, in radians.
     pub yaw: f32,
+    /// Tilt in radians; positive looks down on the scene.
     pub pitch: f32,
+    /// Lean round the viewing direction, in radians.
     pub roll: f32,
+    /// Magnification; 1 is the unzoomed view.
     pub zoom: f32,
     /// World-space point the camera looks at and orbits around.
     pub target: [f32; 3],
@@ -92,6 +101,7 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// Looking straight at the front, unzoomed, at the origin.
     pub fn front() -> Self {
         Self {
             yaw: 0.0,
@@ -120,6 +130,8 @@ impl Camera {
         }
     }
 
+    /// Turns the camera by the two angles, in radians. The tilt stops just short of straight up and
+    /// straight down.
     pub fn orbit(&mut self, horizontal_delta: f32, vertical_delta: f32) {
         self.yaw = (self.yaw + horizontal_delta).rem_euclid(2.0 * PI);
         self.pitch = (self.pitch + vertical_delta).clamp(-1.55, 1.55);
@@ -132,6 +144,8 @@ impl Camera {
         self.pitch = self.pitch.max(FLOOR_MIN_PITCH);
     }
 
+    /// Multiplies the zoom by `factor`, within the zoom limits. A factor that is not
+    /// finite and positive does nothing.
     pub fn zoom_by(&mut self, factor: f32) {
         if factor.is_finite() && factor > 0.0 {
             self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
@@ -432,6 +446,8 @@ impl Camera {
         false
     }
 
+    /// Where a world point appears, in pixels of a `width` by `height` view with the origin at the
+    /// top left.
     pub fn project_point(&self, point: [f32; 3], width: f32, height: f32) -> [f32; 2] {
         let view_point = self.rotate_point(point);
         self.project_view_point(view_point, width, height)
@@ -455,6 +471,8 @@ impl Camera {
         }
     }
 
+    /// A world point as `[x, y, depth]` for a GPU: `x` and `y` run from -1 to 1 with `y` up, and
+    /// `depth` from 0 (nearest) to 1.
     pub fn project_point_with_depth(&self, point: [f32; 3], width: f32, height: f32) -> [f32; 3] {
         let [x, y, z] = self.rotate_point(point);
         let [screen_x, screen_y] = self.project_view_point([x, y, z], width, height);
@@ -529,14 +547,19 @@ impl Default for Camera {
     }
 }
 
+/// Where an object is: it is scaled, then rotated, then moved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
+    /// The object's position.
     pub translation: [f32; 3],
+    /// Rotation in radians about the x, y and z axes.
     pub rotation: [f32; 3],
+    /// Size factor along each of the object's own axes.
     pub scale: [f32; 3],
 }
 
 impl Transform {
+    /// A transform from its three parts.
     pub fn new(translation: [f32; 3], rotation: [f32; 3], scale: [f32; 3]) -> Self {
         Self {
             translation,
@@ -545,6 +568,7 @@ impl Transform {
         }
     }
 
+    /// A point of the object, in world space.
     pub fn transform_point(self, [x, y, z]: [f32; 3]) -> [f32; 3] {
         let mut point = glam::Vec3::new(x, y, z) * glam::Vec3::from(self.scale);
         // Most boxes are not rotated: skip building the quaternion for them.
@@ -608,9 +632,12 @@ impl Default for Transform {
     }
 }
 
+/// One flat polygon of a mesh.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshFace {
+    /// Indices into the mesh's vertices, counterclockwise seen from outside.
     pub vertices: Vec<usize>,
+    /// The face's color (0xRRGGBB).
     pub color: u32,
 }
 
@@ -625,19 +652,26 @@ impl MeshFace {
     }
 }
 
+/// A solid made of vertices and flat faces, checked when built.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mesh {
     vertices: Vec<[f32; 3]>,
     faces: Vec<MeshFace>,
 }
 
+/// Why [`Mesh::new`] refused a face.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InvalidMeshFace {
+    /// A face has fewer than three vertices.
     TooFewVertices {
+        /// Index of the face.
         face_index: usize,
     },
+    /// A face names a vertex the mesh does not have.
     MissingVertex {
+        /// Index of the face.
         face_index: usize,
+        /// The vertex index that does not exist.
         vertex_index: usize,
     },
 }
@@ -665,6 +699,8 @@ impl std::fmt::Display for InvalidMeshFace {
 impl std::error::Error for InvalidMeshFace {}
 
 impl Mesh {
+    /// A mesh from vertices and faces. Fails if a face has too few vertices or names one that does
+    /// not exist.
     pub fn new(vertices: Vec<[f32; 3]>, faces: Vec<MeshFace>) -> Result<Self, InvalidMeshFace> {
         for (face_index, face) in faces.iter().enumerate() {
             if face.vertices.len() < 3 {
@@ -692,6 +728,7 @@ impl Mesh {
         mesh
     }
 
+    /// A cube from -1 to 1 on every axis.
     pub fn cube() -> Self {
         Self {
             vertices: vec![
@@ -715,6 +752,7 @@ impl Mesh {
         }
     }
 
+    /// A square-based pyramid from -1 to 1 on every axis, point upward.
     pub fn pyramid() -> Self {
         Self {
             vertices: vec![
@@ -734,6 +772,7 @@ impl Mesh {
         }
     }
 
+    /// The vertex positions, in the mesh's own space.
     pub fn vertices(&self) -> &[[f32; 3]] {
         &self.vertices
     }
@@ -755,10 +794,13 @@ impl Mesh {
         BoundingSphere::from_points(&points)
     }
 
+    /// The faces.
     pub fn faces(&self) -> &[MeshFace] {
         &self.faces
     }
 
+    /// The mesh as seen by the camera on a `width` by `height` screen, with faces ordered farthest
+    /// first.
     pub fn project(
         &self,
         camera: &Camera,
@@ -827,19 +869,29 @@ impl Mesh {
     }
 }
 
+/// A face after projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedFace {
+    /// Indices into the projected vertices.
     pub vertices: Vec<usize>,
+    /// The corners on screen, in pixels.
     pub points: Vec<[f32; 2]>,
+    /// How near the face's middle is in view space; larger is nearer.
     pub depth: f32,
+    /// The face's color (0xRRGGBB).
     pub color: u32,
+    /// `true` when the face is turned toward the camera.
     pub visible: bool,
 }
 
+/// A mesh after projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedMesh {
+    /// Every vertex on screen, in pixels.
     pub vertices: Vec<[f32; 2]>,
+    /// The faces, farthest first.
     pub faces: Vec<ProjectedFace>,
+    /// The outlines of the visible faces, each edge once, as pairs of vertex indices.
     pub edges: Vec<[usize; 2]>,
 }
 

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! Renders a small depth-buffered scene to an image file.
+
 use std::fs::File;
 use std::io::{BufWriter, Write};
 

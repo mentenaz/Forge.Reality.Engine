@@ -30,25 +30,37 @@ const HALF_HEIGHT_PER_COLUMN: f32 = 0.028;
 const HALF_WIDTH: f32 = 0.5;
 const HALF_DEPTH: f32 = 0.32;
 
+/// A column of a table.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Column {
+    /// The column's name.
     pub name: String,
+    /// The column's type, as written.
     #[serde(rename = "type")]
     pub data_type: String,
 }
 
+/// A table of the schema.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Table {
+    /// The table's name.
     pub name: String,
+    /// The columns, in order.
     pub columns: Vec<Column>,
 }
 
+/// A link between a column of one table and a column of another.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Relation {
+    /// The table on the `from` (the "1") side.
     pub from_table: String,
+    /// The column on the `from` side.
     pub from_column: String,
+    /// The table on the `to` side.
     pub to_table: String,
+    /// The column on the `to` side.
     pub to_column: String,
+    /// How many rows relate to how many, such as `1:N`.
     #[serde(default = "default_cardinality")]
     pub cardinality: String,
 }
@@ -57,25 +69,39 @@ fn default_cardinality() -> String {
     "1:N".to_string()
 }
 
+/// A database schema.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Schema {
+    /// The tables.
     pub tables: Vec<Table>,
+    /// How the tables are related.
     #[serde(default)]
     pub relations: Vec<Relation>,
 }
 
+/// Why a schema could not be read.
 #[derive(Debug)]
 pub enum SchemaError {
+    /// The text is not JSON of the expected shape.
     Parse(String),
+    /// The input is bigger than a limit.
     TooLarge(LimitExceeded),
+    /// Two tables have this name.
     DuplicateTable(String),
+    /// A relation names a table that does not exist.
     UnknownTable {
+        /// Which relation, counting from 0.
         relation_index: usize,
+        /// The name it gave.
         table: String,
     },
+    /// A relation names a column its table does not have.
     UnknownColumn {
+        /// Which relation, counting from 0.
         relation_index: usize,
+        /// The table it named.
         table: String,
+        /// The column that table does not have.
         column: String,
     },
 }
@@ -181,8 +207,11 @@ impl Schema {
 pub struct ColumnLink {
     /// Column on the table being inspected.
     pub column: String,
+    /// The table at the other end.
     pub other_table: String,
+    /// The column at the other end.
     pub other_column: String,
+    /// The relation's cardinality, such as `1:N`.
     pub cardinality: String,
     /// `true` when the inspected column is the `from` (the "1") side.
     pub outgoing: bool,
@@ -192,8 +221,11 @@ pub struct ColumnLink {
 /// best (when a column, not the table name, was what matched).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaMatch {
+    /// Index of the table in the schema.
     pub table: usize,
+    /// How good the match is; higher ranks first.
     pub score: u32,
+    /// The column that matched best, when the table's name alone did not match.
     pub column: Option<String>,
 }
 
@@ -264,7 +296,9 @@ impl Schema {
 /// A table placed in world space as a box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SchemaNode {
+    /// Index of the table in the schema.
     pub table_index: usize,
+    /// Where the box is and its half extents.
     pub transform: Transform,
 }
 
@@ -284,6 +318,7 @@ pub struct SchemaScene {
 }
 
 impl SchemaScene {
+    /// Lays the tables out, keeping related ones close.
     pub fn new(schema: Schema) -> Self {
         let index_by_name: HashMap<&str, usize> = schema
             .tables
@@ -334,10 +369,12 @@ impl SchemaScene {
         self.ids.get(table).copied().flatten()
     }
 
+    /// The schema that was laid out.
     pub fn schema(&self) -> &Schema {
         &self.schema
     }
 
+    /// The boxes, one for each table.
     pub fn nodes(&self) -> &[SchemaNode] {
         &self.nodes
     }
@@ -438,6 +475,7 @@ impl SchemaScene {
         &self.links
     }
 
+    /// The middle of a table's box.
     pub fn node_center(&self, table_index: usize) -> Option<[f32; 3]> {
         self.nodes
             .get(table_index)

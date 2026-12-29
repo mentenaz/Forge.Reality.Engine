@@ -15,11 +15,14 @@ pub enum RenderError {
     NoAdapter {
         /// Which request found none.
         what: &'static str,
+        /// What the GPU layer reported.
         source: wgpu::RequestAdapterError,
     },
     /// The adapter refused to give a device.
     NoDevice {
+        /// Which request was refused.
         what: &'static str,
+        /// What the GPU layer reported.
         source: wgpu::RequestDeviceError,
     },
     /// The window surface offers no color format to draw in.
@@ -40,7 +43,9 @@ pub enum RenderError {
     TooLarge(&'static str),
     /// The GPU did not finish the work or hand back its results.
     Gpu {
+        /// What was being done.
         what: &'static str,
+        /// What the GPU layer or the system reported, if anything.
         source: Option<Source>,
     },
     /// A state the renderer should never reach; a bug.

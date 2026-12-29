@@ -24,12 +24,16 @@ pub struct Projection {
 /// The values in force at one zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lens {
+    /// How far the camera is from its target.
     pub distance: f32,
+    /// Nothing nearer than this is drawn.
     pub near: f32,
+    /// Nothing farther than this is drawn.
     pub far: f32,
 }
 
 impl Projection {
+    /// The settings used unless others are given; suits a scene a few units across.
     pub const DEFAULT: Self = Self {
         distance: 4.5,
         near: 0.1,

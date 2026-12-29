@@ -4,11 +4,21 @@ use crate::{InvalidMeshFace, Mesh, MeshFace};
 
 const DEFAULT_FACE_COLOR: u32 = 0x5b85bb;
 
+/// Why an OBJ file could not be imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ObjParseError {
-    InvalidLine { line: usize, message: &'static str },
+    /// A line could not be understood.
+    InvalidLine {
+        /// The line number, counting from 1.
+        line: usize,
+        /// What was wrong with it.
+        message: &'static str,
+    },
+    /// The faces do not make a valid mesh.
     InvalidMesh(InvalidMeshFace),
+    /// The file has no faces.
     NoFaces,
+    /// The input is bigger than a limit.
     TooLarge(LimitExceeded),
 }
 
@@ -33,6 +43,7 @@ impl From<LimitExceeded> for ObjParseError {
     }
 }
 
+/// Reads a Wavefront OBJ file's positions and faces, returning its name and mesh.
 pub fn parse_obj(source: &str) -> Result<(String, Mesh), ObjParseError> {
     let mut name = "Imported OBJ".to_owned();
     let mut vertices = Vec::new();

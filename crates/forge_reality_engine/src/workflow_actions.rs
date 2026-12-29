@@ -22,12 +22,17 @@ pub enum NodeAction {
     ZoomInto,
     /// Select another node (a step before or after this one).
     GoTo(usize),
+    /// Copy the node's path.
     CopyPath,
+    /// Copy the node's name (its key).
     CopyId,
+    /// Copy the node's inputs.
     CopyInputs,
     /// Requests for the host application; a read-only viewer cannot do these.
     OpenScript,
+    /// Ask the host to edit the node's HTTP body.
     EditBody,
+    /// Ask the host to show the node in its canvas.
     ShowInCanvas,
 }
 
@@ -48,7 +53,14 @@ impl NodeAction {
 /// One row of a context menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuEntry {
-    Item { label: String, action: NodeAction },
+    /// Something that can be chosen.
+    Item {
+        /// The text of the row.
+        label: String,
+        /// What choosing it does.
+        action: NodeAction,
+    },
+    /// A dividing line.
     Separator,
 }
 
@@ -58,26 +70,41 @@ pub enum MenuEntry {
 pub enum ViewerEvent {
     /// Several steps were selected together.
     NodesSelected {
+        /// Their paths.
         paths: Vec<String>,
     },
+    /// One step was selected.
     NodeSelected {
+        /// Its path.
         path: String,
     },
+    /// A connection was selected.
     ConnectionSelected {
+        /// Path of the step that runs first.
         from: String,
+        /// Path of the step that runs after it.
         to: String,
     },
+    /// Nothing is selected any more.
     SelectionCleared,
+    /// A node's context menu was opened.
     NodeContextMenu {
+        /// The node's path.
         path: String,
     },
+    /// The user asked to open the step's script.
     OpenScript {
+        /// The step's path.
         path: String,
     },
+    /// The user asked to edit the step's HTTP body.
     EditBody {
+        /// The step's path.
         path: String,
     },
+    /// The user asked to see the step in the host's canvas.
     ShowInCanvas {
+        /// The step's path.
         path: String,
     },
 }

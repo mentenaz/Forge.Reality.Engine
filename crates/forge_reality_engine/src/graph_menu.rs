@@ -20,14 +20,20 @@ pub enum MenuAction {
     GoTo(usize),
     /// Put `text` on the clipboard; `what` names it for the user.
     Copy {
+        /// What is being copied, to tell the user.
         what: &'static str,
+        /// The text for the clipboard.
         text: String,
     },
     /// A request only the hosting application can carry out.
     Host(ViewerEvent),
+    /// Fit the whole graph in the view.
     WholeGraph,
+    /// Look from the front.
     FrontView,
+    /// Look from above.
     TopView,
+    /// Look from the isometric angle.
     IsometricView,
 }
 
@@ -54,6 +60,7 @@ impl Menu {
         Self { rows, cursor }
     }
 
+    /// `true` when the menu has no rows.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }

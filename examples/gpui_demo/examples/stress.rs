@@ -19,14 +19,23 @@ use gpui_platform::application;
 actions!(
     stress_demo,
     [
+        /// Start or stop the automatic rotation.
         ToggleRotation,
+        /// Look from the front.
         FrontView,
+        /// Look from above.
         TopView,
+        /// Look from the isometric angle.
         IsometricView,
+        /// Show or hide the grid.
         ToggleGrid,
+        /// Put the view back as it started.
         ResetView,
+        /// Show 25 objects.
         Small,
+        /// Show 100 objects.
         Medium,
+        /// Show 400 objects.
         Large
     ]
 );

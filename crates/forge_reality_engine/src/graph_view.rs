@@ -135,12 +135,14 @@ fn node_color(kind: NodeKind, action_type: &str) -> u32 {
 }
 
 impl GraphView {
+    /// The graph of a database schema: tables are nodes, relations are links.
     pub fn from_schema(scene: SchemaScene) -> Self {
         let links = scene.links().to_vec();
         let colors = vec![TABLE; scene.nodes().len()];
         Self::build(Source::Schema(scene), links, &colors)
     }
 
+    /// The graph of a workflow: steps and containers are nodes, `runAfter` dependencies are links.
     pub fn from_workflow(scene: WorkflowScene) -> Self {
         let links = scene
             .workflow()
@@ -212,10 +214,12 @@ impl GraphView {
         view
     }
 
+    /// How many nodes there are.
     pub fn node_count(&self) -> usize {
         self.mesh_of.len()
     }
 
+    /// How many links there are.
     pub fn link_count(&self) -> usize {
         self.links.len()
     }
@@ -251,6 +255,7 @@ impl GraphView {
         self.meshes.get(*self.mesh_of.get(node)?)
     }
 
+    /// Where `node` is, how it is turned and its half extents.
     pub fn transform(&self, node: usize) -> Option<Transform> {
         match &self.source {
             Source::Schema(scene) => scene.nodes().get(node).map(|node| node.transform),

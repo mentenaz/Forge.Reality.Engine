@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! A window for looking around a scene, with picking, an inspector and benchmarks.
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{

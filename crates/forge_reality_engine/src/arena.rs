@@ -114,6 +114,7 @@ impl<T> Default for ObjectArena<T> {
 }
 
 impl<T> ObjectArena<T> {
+    /// An empty arena.
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
@@ -122,6 +123,7 @@ impl<T> ObjectArena<T> {
         }
     }
 
+    /// An empty arena with room for `capacity` values before it has to grow.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             slots: Vec::with_capacity(capacity),
@@ -135,6 +137,7 @@ impl<T> ObjectArena<T> {
         self.len
     }
 
+    /// `true` when the arena holds no values.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -183,6 +186,7 @@ impl<T> ObjectArena<T> {
         Some(value)
     }
 
+    /// The value named by `id`, or `None` if it has been removed.
     pub fn get(&self, id: ObjectId) -> Option<&T> {
         let slot = self.slots.get(id.index as usize)?;
         if slot.generation == id.generation.get() {
@@ -192,6 +196,7 @@ impl<T> ObjectArena<T> {
         }
     }
 
+    /// Like [`ObjectArena::get`], for changing the value.
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut T> {
         let slot = self.slots.get_mut(id.index as usize)?;
         if slot.generation == id.generation.get() {

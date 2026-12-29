@@ -45,12 +45,15 @@ pub enum FlowDirection {
 /// node is `node_width` wide). Positions from a layout file are never changed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkflowLayoutConfig {
+    /// Width of a node along the ground.
     pub node_width: f32,
     /// Footprint depth of a node (its extent along the other ground axis).
     pub node_depth: f32,
     /// Half the box height of an action, container and lane (world units).
     pub action_half_height: f32,
+    /// Half the box height of a container (world units).
     pub container_half_height: f32,
+    /// Half the box height of a branch lane (world units).
     pub lane_half_height: f32,
     /// Space between a container's edge and what it holds.
     pub group_padding: f32,
@@ -61,6 +64,7 @@ pub struct WorkflowLayoutConfig {
     pub sibling_gap: f32,
     /// Gap between the branches of an If / Try.
     pub branch_gap: f32,
+    /// Which way the steps run.
     pub direction: FlowDirection,
 }
 
@@ -84,19 +88,29 @@ const ACTION_HALF_HEIGHT: f32 = 0.045;
 const CONTAINER_HALF_HEIGHT: f32 = 0.02;
 const LANE_HALF_HEIGHT: f32 = 0.012;
 
+/// A step that holds other steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContainerKind {
+    /// Repeats its steps for each item.
     Foreach,
+    /// Repeats its steps until a condition holds.
     Until,
+    /// Has a `Then` and an `Else` branch.
     If,
+    /// Has a `Try` and a `Catch` branch.
     Try,
 }
 
+/// One branch of an `If` or a `Try`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaneKind {
+    /// Run when an `If` condition holds.
     Then,
+    /// Run when an `If` condition does not hold.
     Else,
+    /// The steps a `Try` attempts.
     Try,
+    /// Run when the `Try` steps fail.
     Catch,
 }
 
@@ -120,24 +134,34 @@ impl LaneKind {
     }
 }
 
+/// What a node of a workflow is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
+    /// A single step.
     Action,
+    /// A step that holds others.
     Container(ContainerKind),
     /// A branch of an `If` or `Try` container.
     Lane(LaneKind),
 }
 
+/// How a step can end, as named in `runAfter`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// It worked.
     Succeeded,
+    /// It failed.
     Failed,
+    /// It was not run.
     Skipped,
+    /// It took too long.
     TimedOut,
+    /// Any other name.
     Other(String),
 }
 
 impl Outcome {
+    /// The name as written in `runAfter`.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Succeeded => "Succeeded",
@@ -149,25 +173,35 @@ impl Outcome {
     }
 }
 
+/// A step, container or branch of a workflow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkflowNode {
     /// Slash-separated path, identical to the layout file key.
     pub path: String,
+    /// The name the step has in its `actions` object.
     pub key: String,
+    /// The name to show.
     pub label: String,
     /// The `type` field as written (for lanes: `"lane"`).
     pub action_type: String,
+    /// Whether it is a step, a container or a branch.
     pub kind: NodeKind,
+    /// Index of the node that holds this one, if any.
     pub parent: Option<usize>,
+    /// How many nodes hold this one.
     pub depth: usize,
+    /// The step's `inputs`, if it has any.
     pub inputs: Option<Value>,
 }
 
 /// `to` runs after `from`, when `from` finishes with one of `outcomes`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkflowEdge {
+    /// Index of the node that runs first.
     pub from: usize,
+    /// Index of the node that runs after it.
     pub to: usize,
+    /// The endings of `from` that lead on to `to`.
     pub outcomes: Vec<Outcome>,
 }
 
@@ -182,18 +216,25 @@ impl WorkflowEdge {
     }
 }
 
+/// A parsed workflow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Workflow {
+    /// The workflow's `id`.
     pub id: String,
+    /// The workflow's name.
     pub name: String,
+    /// Every step, container and branch.
     pub nodes: Vec<WorkflowNode>,
+    /// Which node runs after which.
     pub edges: Vec<WorkflowEdge>,
 }
 
 /// A search hit: higher scores rank first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchMatch {
+    /// Index of the node found.
     pub node: usize,
+    /// How good the match is.
     pub score: u32,
 }
 
@@ -285,13 +326,33 @@ pub(crate) fn field_score(field: &str, term: &str, [exact, prefix, contains]: [u
     }
 }
 
+/// Why a workflow or layout could not be read.
 #[derive(Debug)]
 pub enum WorkflowError {
+    /// The text is not JSON of the expected shape.
     Parse(String),
+    /// The input is bigger than a limit.
     TooLarge(LimitExceeded),
-    InvalidAction { path: String, reason: String },
-    UnknownRunAfter { path: String, missing: String },
-    CyclicRunAfter { scope: String },
+    /// An action is not usable.
+    InvalidAction {
+        /// Where the action is.
+        path: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// A `runAfter` names a step that does not exist.
+    UnknownRunAfter {
+        /// The action with the `runAfter`.
+        path: String,
+        /// The name that was not found.
+        missing: String,
+    },
+    /// The `runAfter` entries of a scope go round in a circle.
+    CyclicRunAfter {
+        /// Where the circle is.
+        scope: String,
+    },
+    /// The layout file is not usable.
     InvalidLayout(String),
 }
 
@@ -602,18 +663,22 @@ pub struct WorkflowLayout {
 }
 
 impl WorkflowLayout {
+    /// The hand-arranged position of the node at `path`, in layout pixels.
     pub fn position(&self, path: &str) -> Option<[f32; 2]> {
         self.positions.get(path).copied()
     }
 
+    /// How many nodes have a position.
     pub fn len(&self) -> usize {
         self.positions.len()
     }
 
+    /// `true` when no node has a position.
     pub fn is_empty(&self) -> bool {
         self.positions.is_empty()
     }
 
+    /// The paths that have a position.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.positions.keys().map(String::as_str)
     }
@@ -656,7 +721,9 @@ pub fn parse_workflow_layout(json: &str) -> Result<WorkflowLayout, WorkflowError
 /// A node placed in world space as a box (scale holds the half extents).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
+    /// Index of the node in the workflow.
     pub node: usize,
+    /// Where the box is and its half extents.
     pub transform: Transform,
 }
 
@@ -675,6 +742,7 @@ pub struct WorkflowScene {
 }
 
 impl WorkflowScene {
+    /// Places the workflow with the default rules, using positions from `layout` where it has them.
     pub fn new(workflow: Workflow, layout: Option<&WorkflowLayout>) -> Self {
         Self::with_config(workflow, layout, &WorkflowLayoutConfig::default())
     }
@@ -839,10 +907,12 @@ impl WorkflowScene {
         self.ids.get(node).copied().flatten()
     }
 
+    /// The workflow that was placed.
     pub fn workflow(&self) -> &Workflow {
         &self.workflow
     }
 
+    /// The boxes, one for each node.
     pub fn placements(&self) -> &[Placement] {
         &self.placements
     }

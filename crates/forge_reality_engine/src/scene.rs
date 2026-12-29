@@ -73,6 +73,7 @@ impl From<ArenaFull> for SceneError {
 /// A ray hit on a node of a [`SceneGraph`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RayHit {
+    /// The node that was hit.
     pub id: ObjectId,
     /// Distance along the ray, in world units.
     pub distance: f32,
@@ -107,6 +108,7 @@ impl<T> Default for SceneGraph<T> {
 }
 
 impl<T> SceneGraph<T> {
+    /// A graph with no nodes.
     pub fn new() -> Self {
         Self {
             nodes: ObjectArena::new(),
@@ -119,6 +121,7 @@ impl<T> SceneGraph<T> {
         self.nodes.len()
     }
 
+    /// `true` when the graph has no nodes.
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
@@ -169,14 +172,17 @@ impl<T> SceneGraph<T> {
         Ok(id)
     }
 
+    /// The data stored on a node, or `None` if it has been removed.
     pub fn get(&self, id: ObjectId) -> Option<&T> {
         self.nodes.get(id).map(|node| &node.data)
     }
 
+    /// Like [`SceneGraph::get`], for changing the data.
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut T> {
         self.nodes.get_mut(id).map(|node| &mut node.data)
     }
 
+    /// The node's parent; `None` for a root or a removed node.
     pub fn parent(&self, id: ObjectId) -> Option<ObjectId> {
         self.nodes.get(id)?.parent
     }

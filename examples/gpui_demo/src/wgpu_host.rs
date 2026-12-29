@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! Shows frames from the WGPU renderer inside a GPUI window.
+
 mod bounded_read;
 #[path = "gpu_frames.rs"]
 mod gpu_frames;
@@ -31,14 +33,23 @@ const MAX_ROTATION_SPEED: f32 = 2.0;
 actions!(
     wgpu_host,
     [
+        /// Pause or resume the animation.
         TogglePause,
+        /// Turn the view left.
         RotateLeft,
+        /// Turn the view right.
         RotateRight,
+        /// Rotate faster.
         IncreaseRotationSpeed,
+        /// Rotate more slowly.
         DecreaseRotationSpeed,
+        /// Put the view back as it started.
         ResetView,
+        /// Look from the front.
         FrontView,
+        /// Look from above.
         TopView,
+        /// Look from the isometric angle.
         IsometricView
     ]
 );

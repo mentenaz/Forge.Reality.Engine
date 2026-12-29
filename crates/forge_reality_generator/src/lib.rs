@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 /// Gap between copies in the grid, in layout pixels, unless overridden.
 pub const DEFAULT_CELL_GAP: f32 = 400.0;
 
+/// Why something could not be generated, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerateError(pub String);
 
@@ -61,10 +62,13 @@ impl Default for WorkflowOptions {
 /// The generated files, as JSON values ready to be written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeneratedWorkflow {
+    /// The `*.flow.json` contents.
     pub workflow: Value,
     /// Present when the source had a layout file.
     pub layout: Option<Value>,
+    /// How many nodes the workflow has.
     pub nodes: usize,
+    /// How many connections it has.
     pub edges: usize,
 }
 

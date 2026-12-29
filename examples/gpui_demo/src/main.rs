@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! The CPU-projected GPUI demo.
+
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -14,15 +16,25 @@ use gpui_platform::application;
 actions!(
     cube_demo,
     [
+        /// Start or stop the automatic rotation.
         ToggleRotation,
+        /// Turn the view left.
         RotateLeft,
+        /// Turn the view right.
         RotateRight,
+        /// Rotate faster.
         IncreaseRotationSpeed,
+        /// Rotate more slowly.
         DecreaseRotationSpeed,
+        /// Put the view back as it started.
         ResetCube,
+        /// Look from the front.
         FrontView,
+        /// Look from above.
         TopView,
+        /// Look from the isometric angle.
         IsometricView,
+        /// Show or hide the grid.
         ToggleGrid
     ]
 );

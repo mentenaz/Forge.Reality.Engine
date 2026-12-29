@@ -17,6 +17,8 @@ pub const ARRANGEMENT_VERSION: u32 = 1;
 /// Differences smaller than this are rounding, not changes.
 const SLIGHT: f32 = 1.0e-4;
 
+/// The changes a user made to a graph's layout: which boxes were moved, turned or resized, and by
+/// how much, so they can be saved and put back.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Arrangement {
     version: u32,
@@ -44,11 +46,13 @@ fn unchanged() -> [f32; 3] {
 /// Why a saved arrangement could not be read.
 #[derive(Debug)]
 pub enum ArrangementError {
+    /// The text is not JSON of the expected shape.
     Json(serde_json::Error),
     /// Written by a different version of the format.
     Version(u32),
     /// A number that is not finite or is absurdly large.
     Value(String),
+    /// More text, or more boxes, than the limits allow.
     TooLarge(LimitExceeded),
 }
 
@@ -74,10 +78,13 @@ impl Arrangement {
         self.boxes.is_empty()
     }
 
+    /// The arrangement as JSON, ready to save.
     pub fn to_json(&self) -> Result<String, ArrangementError> {
         serde_json::to_string_pretty(self).map_err(ArrangementError::Json)
     }
 
+    /// Reads what [`Arrangement::to_json`] wrote, refusing other versions, oversized input and
+    /// numbers that are not usable.
     pub fn parse(text: &str) -> Result<Self, ArrangementError> {
         check(text.len(), limits::MAX_JSON_BYTES, "bytes of arrangement")
             .map_err(ArrangementError::TooLarge)?;

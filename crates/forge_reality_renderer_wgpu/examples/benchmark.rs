@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! Times offscreen rendering of the stress scenes.
+
 use std::hint::black_box;
 use std::time::Duration;
 

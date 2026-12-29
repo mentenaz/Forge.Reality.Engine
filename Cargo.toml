@@ -14,8 +14,7 @@ version = "0.1.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
-# missing_docs = "warn"  # switch on in roadmap M4, once every public item has
-#                         # a doc comment (about 210 are missing today).
+missing_docs = "warn"
 
 [workspace.lints.clippy]
 dbg_macro = "warn"

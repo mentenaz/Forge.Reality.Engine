@@ -28,11 +28,13 @@ pub struct GraphTheme {
 }
 
 impl GraphTheme {
+    /// Colors for a dark background.
     pub const DARK: Self = Self {
         background: 0x07111f,
         marked: MARKED_LINK_COLOR,
         link_shade: 1.0,
     };
+    /// Colors for a light background.
     pub const LIGHT: Self = Self {
         background: 0xe9eef5,
         marked: 0xd9720a,
@@ -43,10 +45,14 @@ impl GraphTheme {
 /// What is selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selection {
+    /// A box, by its number in the graph.
     Node(usize),
+    /// A connection, by its number in the graph.
     Link(usize),
 }
 
+/// A graph being looked at: its view plus what the user has selected, searched for and zoomed into,
+/// and the colors that follow from that.
 pub struct GraphState {
     view: GraphView,
     batch: ConnectionBatch,
@@ -100,6 +106,7 @@ impl GraphState {
         })
     }
 
+    /// The graph itself.
     pub fn view(&self) -> &GraphView {
         &self.view
     }
@@ -110,10 +117,12 @@ impl GraphState {
         &self.batch
     }
 
+    /// The single box or connection selected, if any.
     pub fn selection(&self) -> Option<Selection> {
         self.selection
     }
 
+    /// The selected box, when the selection is one box.
     pub fn selected_node(&self) -> Option<usize> {
         match self.selection {
             Some(Selection::Node(node)) => Some(node),
@@ -121,6 +130,7 @@ impl GraphState {
         }
     }
 
+    /// The selected connection, when the selection is one.
     pub fn selected_link(&self) -> Option<usize> {
         match self.selection {
             Some(Selection::Link(link)) => Some(link),
@@ -153,6 +163,7 @@ impl GraphState {
         &self.dimmed
     }
 
+    /// `true` when the node is drawn faded because it is outside what is being looked for or at.
     pub fn is_dimmed(&self, node: usize) -> bool {
         self.dimmed.get(node).copied().unwrap_or(false)
     }
@@ -189,6 +200,7 @@ impl GraphState {
         }
     }
 
+    /// The colors in use.
     pub fn theme(&self) -> GraphTheme {
         self.theme
     }
