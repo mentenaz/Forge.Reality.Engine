@@ -64,20 +64,23 @@ struct VertexOutput {
 fn vertex_main(input: VertexInput) -> VertexOutput {
     let center = rotate(input.rotation, input.center * input.scale.xyz) + input.translation_id.xyz;
     let own = input.half * abs(input.scale.xyz);
-    // Half extents of the turned box's bounds in the world.
-    let half = abs(rotate(input.rotation, vec3<f32>(own.x, 0.0, 0.0)))
+    // A box only turned round the upright axis has a shadow that turns with
+    // it. A tilted one gets the shadow of its bounds in the world.
+    let upright = input.rotation.x == 0.0 && input.rotation.z == 0.0;
+    let bounds = abs(rotate(input.rotation, vec3<f32>(own.x, 0.0, 0.0)))
         + abs(rotate(input.rotation, vec3<f32>(0.0, own.y, 0.0)))
         + abs(rotate(input.rotation, vec3<f32>(0.0, 0.0, own.z)));
+    let half = select(bounds, own, upright);
     let footprint = min(half.x, half.z);
     // Flat things, such as containers, get a narrow rim; tall ones a wide one.
     let softness = max(min(0.8 * footprint, 1.6 * half.y + 0.09 * footprint), 0.00001);
     let offset = -LIGHT.xz / LIGHT.y * min(2.0 * half.y, footprint) * 0.35;
     let local = input.corner * (half.xz + vec2<f32>(softness));
-    let world = vec3<f32>(
-        center.x + offset.x + local.x,
-        center.y - half.y,
-        center.z + offset.y + local.y,
-    );
+    var across = vec3<f32>(local.x, 0.0, local.y);
+    if upright {
+        across = rotate(input.rotation, across);
+    }
+    let world = vec3<f32>(center.x + offset.x, center.y - half.y, center.z + offset.y) + across;
 
     var output: VertexOutput;
     output.local = local;

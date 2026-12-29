@@ -7,6 +7,7 @@ mod bounds;
 mod connection;
 mod flight;
 mod graph_detail;
+mod graph_handles;
 mod graph_map;
 mod graph_menu;
 mod graph_search;
@@ -33,6 +34,7 @@ pub use connection::{Arrow, Connection, ConnectionBatch, ConnectionPath, LineVer
 pub use flight::CameraFlight;
 pub use glam;
 pub use graph_detail::NodeLabel;
+pub use graph_handles::{Handle, HandleChange, HandleDrag, HandleShape, handle_at, handle_shapes};
 pub use graph_map::GraphMap;
 pub use graph_menu::{Menu, MenuAction};
 pub use graph_search::{SearchBox, SearchHit};

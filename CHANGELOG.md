@@ -30,6 +30,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
   with a faint sheen, so the sides of a box are easier to tell apart. Every picture it draws changes.
 - The renderer can draw a soft shadow under each object (`set_shadows_visible`, off by default), and
   `forge-reality-graph-gpui` turns it on.
+- A box selected in `forge-reality-graph-gpui` has handles: arrows move it along one direction, a ring
+  turns it, and square knobs resize it. A container takes what it holds with it, and Shift+Backspace
+  puts everything back. The engine gains `GraphView::turn_node` and `resize_node`, and the handle
+  shapes and drag sums (`handle_shapes`, `handle_at`, `HandleDrag`).
+- Shadows of turned boxes turn with them.
 - In workflows, connections now join a box halfway up its side instead of at its top edge.
 - The renderer can draw a floor under the scene (`set_floor_visible`, off by default), level with the
   lowest object and fading into the background, with faint grid lines whose spacing follows the zoom. The viewer turns it on, so that shadows show on the

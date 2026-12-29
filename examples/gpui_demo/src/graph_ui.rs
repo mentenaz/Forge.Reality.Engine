@@ -2,7 +2,9 @@
 //! The GPUI parts drawn over the rendered picture: names, inspector, search,
 //! map and menu.
 
-use forge_reality_engine::{Camera, GraphTheme, MARKED_LINK_COLOR, Menu, MenuAction};
+use forge_reality_engine::{
+    Camera, GraphTheme, Handle, HandleShape, MARKED_LINK_COLOR, Menu, MenuAction,
+};
 use gpui::{
     AnyElement, Context, DismissEvent, Entity, Focusable as _, IntoElement, MouseButton,
     PathBuilder, Pixels, Point, Subscription, Window, anchored, canvas, deferred, div, point,
@@ -20,6 +22,10 @@ use gpui_component::{
 };
 
 use crate::Host;
+
+/// The handles of the x, y and z axes, and the ring that turns.
+const AXIS_COLORS: [u32; 3] = [0xe5484d, 0x46a758, 0x3b82f6];
+const TURN_COLOR: u32 = 0xf5a524;
 
 /// Everything the viewer colors itself; the gpui-kit parts follow the kit's
 /// own theme.
@@ -171,6 +177,85 @@ pub(crate) fn map_overlay(view: MapView, palette: Palette) -> impl IntoElement {
             }
             let rim = [[left, top], [right, top], [right, bottom], [left, bottom]];
             line(&rim, true, palette.rim);
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The handles of the selected box, `scale` being the picture's pixels in one
+/// of the window's. The one under the pointer, or being dragged, is white.
+pub(crate) fn handle_overlay(
+    shapes: Vec<HandleShape>,
+    active: Option<Handle>,
+    scale: f32,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let origin = bounds.origin;
+            let at = |[x, y]: [f32; 2]| point(origin.x + px(x / scale), origin.y + px(y / scale));
+            for shape in &shapes {
+                let axis = match shape.handle {
+                    Handle::Move(axis) | Handle::Size(axis) => Some(axis),
+                    Handle::Turn => None,
+                };
+                let color = if active == Some(shape.handle) {
+                    0xffffff
+                } else {
+                    axis.and_then(|axis| AXIS_COLORS.get(axis))
+                        .copied()
+                        .unwrap_or(TURN_COLOR)
+                };
+                if let Some((first, rest)) = shape.line.split_first() {
+                    let width = if axis.is_some() { 3.0 } else { 2.0 };
+                    let mut path = PathBuilder::stroke(px(width));
+                    path.move_to(at(*first));
+                    for &next in rest {
+                        path.line_to(at(next));
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, rgb(color));
+                    }
+                }
+                let Some([x, y]) = shape.tip else {
+                    continue;
+                };
+                // An arrowhead pointing along its line, or a square knob.
+                let corners = match (shape.handle, shape.line.first()) {
+                    (Handle::Move(_), Some(&[from_x, from_y])) => {
+                        let (dx, dy) = (x - from_x, y - from_y);
+                        let length = dx.hypot(dy).max(1.0);
+                        let (dx, dy) = (dx / length * scale, dy / length * scale);
+                        vec![
+                            [x + dx * 6.0, y + dy * 6.0],
+                            [x - dx * 6.0 - dy * 6.0, y - dy * 6.0 + dx * 6.0],
+                            [x - dx * 6.0 + dy * 6.0, y - dy * 6.0 - dx * 6.0],
+                        ]
+                    }
+                    _ => {
+                        let half = 5.0 * scale;
+                        vec![
+                            [x - half, y - half],
+                            [x + half, y - half],
+                            [x + half, y + half],
+                            [x - half, y + half],
+                        ]
+                    }
+                };
+                let mut path = PathBuilder::fill();
+                let mut corners = corners.into_iter();
+                if let Some(first) = corners.next() {
+                    path.move_to(at(first));
+                    for next in corners {
+                        path.line_to(at(next));
+                    }
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, rgb(color));
+                    }
+                }
+            }
         },
     )
     .absolute()

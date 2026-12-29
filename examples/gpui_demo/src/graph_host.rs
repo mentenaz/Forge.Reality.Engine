@@ -39,9 +39,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, ensure};
 use flows::{FlowEntry, layout_config, offer};
 use forge_reality_engine::{
-    Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphTheme, GraphView, MenuAction,
-    Mesh, SchemaScene, SearchBox, Selection, Transform, ViewerEvent, WorkflowScene, limits,
-    parse_schema, parse_workflow, parse_workflow_layout,
+    Camera, CameraFlight, ConnectionBatch, GraphMap, GraphState, GraphTheme, GraphView, Handle,
+    HandleDrag, HandleShape, MenuAction, Mesh, Moved, SchemaScene, SearchBox, Selection, Transform,
+    ViewerEvent, WorkflowScene, handle_at, handle_shapes, limits, parse_schema, parse_workflow,
+    parse_workflow_layout,
 };
 use forge_reality_renderer_wgpu::{FrameTarget, GpuMeshRenderer};
 use gpu_frames::Frames;
@@ -58,7 +59,7 @@ use gpui_component::{
 use gpui_platform::application;
 use graph_ui::{
     LINE_HEIGHT, MAP_PADDING, MAP_SIZE, MapView, OpenMenu, PANEL_MARGIN, PANEL_WIDTH, Palette,
-    caption_element, label_element, map_overlay, map_pixels, view_of,
+    caption_element, handle_overlay, label_element, map_overlay, map_pixels, view_of,
 };
 use image::{Frame, RgbaImage};
 use preview::load_preview;
@@ -71,6 +72,8 @@ const LINK_REACH: f32 = 6.0;
 const LABEL_FONT: [f32; 2] = [7.0, 16.0];
 const MAX_LABELS: usize = 150;
 const CLICK_SLOP: f32 = 4.0;
+/// How near, in logical pixels, the pointer must be to take hold of a handle.
+const HANDLE_REACH: f32 = 8.0;
 /// A hovered box narrower and shorter than this on screen, in logical pixels,
 /// gets a ring: brightening alone is hardly seen on it.
 const RING_BELOW: f32 = 40.0;
@@ -358,6 +361,11 @@ enum Drag {
     Left {
         carrying: Option<usize>,
     },
+    /// Left button on a handle of the selected node.
+    Handle {
+        node: usize,
+        drag: HandleDrag,
+    },
     /// Left button with Shift: a rectangle to select what it holds.
     Box,
     Map,
@@ -408,6 +416,8 @@ struct Host {
     hovered: Option<usize>,
     /// The connection under it then, when no box is.
     hovered_link: Option<usize>,
+    /// The handle under the pointer.
+    grip: Option<Handle>,
     press: Option<Press>,
     search: SearchBox,
     searching: bool,
@@ -491,6 +501,7 @@ impl Host {
             pointer: [0.0; 2],
             hovered: None,
             hovered_link: None,
+            grip: None,
             press: None,
             search: SearchBox::new(),
             searching: false,
@@ -983,9 +994,13 @@ impl Host {
             Some(node) => self.state.move_node(node, offset),
             None => self.state.move_group(offset),
         };
-        let Some(moved) = moved else {
-            return;
-        };
+        if let Some(moved) = moved {
+            self.apply(moved, window, cx);
+        }
+    }
+
+    /// Has the renderer draw what a change to the boxes did.
+    fn apply(&mut self, moved: Moved, window: &mut Window, cx: &mut Context<Self>) {
         for node in moved.nodes {
             if let Some(transform) = self.state.view().transform(node) {
                 self.pending.nodes.push((node, transform));
@@ -994,6 +1009,40 @@ impl Host {
         self.pending.links.extend(moved.links);
         self.revision += 1;
         self.changed(window, cx);
+    }
+
+    /// The handles of the selected box, as `camera` shows them in a picture of
+    /// this many pixels.
+    fn handles(&self, camera: &Camera, [width, height]: [f32; 2], scale: f32) -> Vec<HandleShape> {
+        self.state
+            .selected_node()
+            .and_then(|node| self.state.view().transform(node))
+            .map_or_else(Vec::new, |transform| {
+                handle_shapes(transform, camera, width, height, scale)
+            })
+    }
+
+    /// The handle under the pointer.
+    fn handle_under(&self) -> Option<Handle> {
+        let camera = self.camera?;
+        let shapes = self.handles(&camera, self.physical(), self.window.1);
+        handle_at(
+            &shapes,
+            self.pixel(self.pointer),
+            HANDLE_REACH * self.window.1,
+        )
+    }
+
+    /// Takes hold of the handle under the pointer, if there is one.
+    fn take_handle(&self) -> Option<(usize, HandleDrag)> {
+        let handle = self.handle_under()?;
+        let node = self.state.selected_node()?;
+        let transform = self.state.view().transform(node)?;
+        let camera = self.camera?;
+        let [width, height] = self.physical();
+        let at = self.pixel(self.pointer);
+        let drag = HandleDrag::new(handle, transform, &camera, at, width, height)?;
+        Some((node, drag))
     }
 
     fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1044,6 +1093,7 @@ impl Host {
                 self.press = None;
                 self.hovered = None;
                 self.hovered_link = None;
+                self.grip = None;
                 self.search = SearchBox::new();
                 self.searching = false;
                 self.matched = None;
@@ -1167,6 +1217,7 @@ impl Host {
         // What the keys move may no longer be under the pointer.
         self.hovered = None;
         self.hovered_link = None;
+        self.grip = None;
         match key {
             "f" if modifiers.control => self.open_search(window, cx),
             "/" => self.open_search(window, cx),
@@ -1245,6 +1296,18 @@ impl Host {
         }
         self.hovered = None;
         self.hovered_link = None;
+        self.grip = None;
+        // The handles lie over everything, so they are tried first.
+        if let Some((node, drag)) = self.take_handle() {
+            self.flight = None;
+            self.press = Some(Press {
+                origin: self.pointer,
+                moved: false,
+                drag: Drag::Handle { node, drag },
+            });
+            cx.notify();
+            return;
+        }
         if event.modifiers.shift {
             self.flight = None;
             self.press = Some(Press {
@@ -1347,6 +1410,14 @@ impl Host {
                 }
                 return;
             }
+            Drag::Handle { node, drag } => {
+                if let Some(change) = drag.change(&camera, now, width, height)
+                    && let Some(moved) = self.state.drag_handle(node, change)
+                {
+                    self.apply(moved, window, cx);
+                }
+                return;
+            }
         }
         self.camera = Some(next);
         self.changed(window, cx);
@@ -1421,6 +1492,13 @@ impl Host {
             self.state
                 .pick(&camera, self.pixel(self.pointer), width, height, reach)
         });
+        // A handle under the pointer is what a press would take.
+        let grip = (!blocked).then(|| self.handle_under()).flatten();
+        if grip != self.grip {
+            self.grip = grip;
+            cx.notify();
+        }
+        let under = under.filter(|_| grip.is_none());
         let (hovered, link) = match under {
             Some(Selection::Node(node)) => (Some(node), None),
             Some(Selection::Link(link)) => (None, Some(link)),
@@ -1556,6 +1634,7 @@ impl Render for Host {
         if !window.is_window_hovered() {
             self.hovered = None;
             self.hovered_link = None;
+            self.grip = None;
         }
         // The first frame, and a new one after the window is resized.
         self.request_frame(window, cx);
@@ -1590,6 +1669,15 @@ impl Render for Host {
                     .w(px(wide))
                     .h(px(tall)),
             );
+            let size = shown.size.map(|value| value as f32);
+            let shapes = self.handles(&shown.camera, size, shown.scale);
+            if !shapes.is_empty() {
+                let active = match self.press.map(|press| press.drag) {
+                    Some(Drag::Handle { drag, .. }) => Some(drag.handle()),
+                    _ => self.grip,
+                };
+                root = root.child(handle_overlay(shapes, active, shown.scale));
+            }
             // Names are GPUI text over the picture, sharp at any distance.
             if self.show_names {
                 root = root.children(self.labels(&shown).into_iter().map(

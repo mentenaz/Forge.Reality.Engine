@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::{
     Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, ContainerKind, LaneKind, Mesh,
@@ -85,9 +85,15 @@ fn strands(links: &[(usize, usize)]) -> Vec<Strand> {
         .collect()
 }
 
+/// How much smaller and larger than the layout made it a box can be made.
+const SIZES: [f32; 2] = [0.25, 8.0];
+
 /// Where a line leaves a box's footprint, starting `from` inside it and going
 /// `toward`, both horizontal and relative to the box's centre.
 fn leaving(transform: Transform, from: Vec3, toward: Vec3) -> Vec3 {
+    // Worked out as the box sees it, turned or not.
+    let back = Quat::from_rotation_y(-transform.rotation[1]);
+    let (own_from, own_toward) = (back * from, back * toward);
     let reach = |from: f32, toward: f32, half: f32| {
         if toward.abs() > 1.0e-6 {
             (half.abs().copysign(toward) - from) / toward
@@ -95,9 +101,9 @@ fn leaving(transform: Transform, from: Vec3, toward: Vec3) -> Vec3 {
             f32::INFINITY
         }
     };
-    let along = reach(from.x, toward.x, transform.scale[0]).min(reach(
-        from.z,
-        toward.z,
+    let along = reach(own_from.x, own_toward.x, transform.scale[0]).min(reach(
+        own_from.z,
+        own_toward.z,
         transform.scale[2],
     ));
     let along = if along.is_finite() { along } else { 0.0 };
@@ -325,13 +331,16 @@ impl GraphView {
         let outward = (strand.index + 1) as f32 / strand.count as f32;
         let reach = half_x.min(half_z) * (LOOP_REACH[0] + LOOP_REACH[1] * outward);
         let height = self.link_height(transform);
-        let from = Vec3::new(centre.x + half_x, height, centre.z + half_z * inset);
-        let to = Vec3::new(centre.x + half_x * inset, height, centre.z + half_z);
+        let turned = Quat::from_rotation_y(transform.rotation[1]);
+        let place = |x: f32, z: f32| {
+            let offset = turned * Vec3::new(x, 0.0, z);
+            Vec3::new(centre.x, height, centre.z) + offset
+        };
         Some(ConnectionPath::Cubic {
-            from,
-            control1: from + Vec3::X * reach,
-            control2: to + Vec3::Z * reach,
-            to,
+            from: place(half_x, half_z * inset),
+            control1: place(half_x + reach, half_z * inset),
+            control2: place(half_x * inset, half_z + reach),
+            to: place(half_x * inset, half_z),
         })
     }
 
@@ -591,6 +600,42 @@ impl GraphView {
         let links = self.links_touching(&nodes);
         Some(Moved { nodes, links })
     }
+
+    /// Turns a node to `yaw` radians round the upright axis, with everything it
+    /// contains, and reports what changed. `None`, changing nothing, for an
+    /// unknown node or an angle that is not finite.
+    pub fn turn_node(&mut self, node: usize, yaw: f32) -> Option<Moved> {
+        let half = self.transform(node)?.scale;
+        yaw.is_finite().then(|| self.shape(node, yaw, half))?
+    }
+
+    /// Gives a node the half extents `half`, kept between a quarter and eight
+    /// times what the layout made it. Its base stays where it is, and what it
+    /// contains stays on its top. `None`, changing nothing, for an unknown
+    /// node or a size that is not finite.
+    pub fn resize_node(&mut self, node: usize, half: [f32; 3]) -> Option<Moved> {
+        let yaw = self.transform(node)?.rotation[1];
+        let laid_out = match &self.source {
+            Source::Schema(scene) => scene.laid_out_half(node)?,
+            Source::Workflow(scene) => scene.laid_out_half(node)?,
+        };
+        if !half.iter().all(|value| value.is_finite()) {
+            return None;
+        }
+        let half = std::array::from_fn(|axis| {
+            half[axis].clamp(laid_out[axis] * SIZES[0], laid_out[axis] * SIZES[1])
+        });
+        self.shape(node, yaw, half)
+    }
+
+    fn shape(&mut self, node: usize, yaw: f32, half: [f32; 3]) -> Option<Moved> {
+        let shaped = match &mut self.source {
+            Source::Schema(scene) => scene.shape_table(node, yaw, half),
+            Source::Workflow(scene) => scene.shape_node(node, yaw, half),
+        };
+        // Moving by nothing reports the node, all it holds and their lines.
+        shaped.then(|| self.move_node(node, [0.0; 3]))?
+    }
 }
 
 #[cfg(test)]
@@ -812,6 +857,93 @@ mod tests {
                     assert!((point.z - t.translation[2]).abs() <= t.scale[2] + 1.0e-4);
                 }
             }
+        }
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        Vec3::from(a).distance(Vec3::from(b)) < 1.0e-4
+    }
+
+    #[test]
+    fn turning_a_container_turns_its_contents_and_keeps_connections_on_the_sides() {
+        let mut view = workflow();
+        let container = (0..view.node_count())
+            .find(|&node| view.parent(node).is_none() && view.is_container(node))
+            .expect("container");
+        let child = (0..view.node_count())
+            .find(|&node| view.parent(node) == Some(container))
+            .expect("child");
+        let at = |view: &GraphView, node: usize| view.transform(node).expect("node");
+        let (middle, before) = (at(&view, container), at(&view, child));
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let moved = view.turn_node(container, quarter).expect("turned");
+        assert!(moved.nodes.contains(&child));
+        let after = at(&view, child);
+        let offset = Vec3::from(before.translation) - Vec3::from(middle.translation);
+        let turned = Vec3::from(middle.translation) + Quat::from_rotation_y(quarter) * offset;
+        assert!(close(after.translation, turned.to_array()), "{after:?}");
+        assert!((after.rotation[1] - quarter).abs() < 1.0e-4);
+        // A move is still the world's, inside a turned container.
+        view.move_node(child, [0.5, 0.0, 0.0]).expect("moved");
+        let shifted = [turned.x + 0.5, turned.y, turned.z];
+        assert!(close(at(&view, child).translation, shifted));
+        // Every end is on its box's side, as the box now stands.
+        for link in 0..view.link_count() {
+            let (from, to) = view.link(link).expect("link");
+            let (start, end) = view.link_ends(link).expect("ends");
+            for (point, node) in [(start, from), (end, to)] {
+                let t = at(&view, node);
+                let own =
+                    Quat::from_rotation_y(-t.rotation[1]) * (point - Vec3::from(t.translation));
+                let out = (own.x.abs() / t.scale[0]).max(own.z.abs() / t.scale[2]);
+                assert!((out - 1.0).abs() < 1.0e-3, "{out}");
+            }
+        }
+    }
+
+    #[test]
+    fn resizing_keeps_the_base_and_what_stands_on_top() {
+        let mut view = workflow();
+        let container = (0..view.node_count())
+            .find(|&node| view.parent(node).is_none() && view.is_container(node))
+            .expect("container");
+        let child = (0..view.node_count())
+            .find(|&node| view.parent(node) == Some(container))
+            .expect("child");
+        let at = |view: &GraphView, node: usize| view.transform(node).expect("node");
+        let (old, held) = (at(&view, container), at(&view, child));
+        let [x, y, z] = old.scale;
+        view.resize_node(container, [x * 2.0, y * 3.0, z])
+            .expect("resized");
+        let new = at(&view, container);
+        assert_eq!(new.scale, [x * 2.0, y * 3.0, z]);
+        let base = |t: Transform| t.translation[1] - t.scale[1];
+        assert!((base(new) - base(old)).abs() < 1.0e-5);
+        let gap = |parent: Transform, child: Transform| {
+            base(child) - (parent.translation[1] + parent.scale[1])
+        };
+        assert!((gap(new, at(&view, child)) - gap(old, held)).abs() < 1.0e-5);
+        // Sizes stay sensible.
+        view.resize_node(container, [0.0, -1.0, 1.0e9])
+            .expect("clamped");
+        let small = at(&view, container).scale;
+        assert_eq!(small, [x * SIZES[0], y * SIZES[0], z * SIZES[1]]);
+        assert!(view.resize_node(container, [f32::NAN, 1.0, 1.0]).is_none());
+        assert!(view.turn_node(view.node_count(), 1.0).is_none());
+    }
+
+    #[test]
+    fn restoring_undoes_turning_and_resizing() {
+        for mut view in [schema(), workflow()] {
+            let original: Vec<_> = (0..view.node_count()).map(|n| view.transform(n)).collect();
+            view.turn_node(0, 1.0).expect("turned");
+            let [x, y, z] = view.transform(0).expect("node").scale;
+            view.resize_node(0, [x * 2.0, y * 2.0, z]).expect("resized");
+            view.restore_layout().expect("something had changed");
+            for (node, before) in original.iter().enumerate() {
+                assert_eq!(view.transform(node), *before);
+            }
+            assert_eq!(view.restore_layout(), None);
         }
     }
 

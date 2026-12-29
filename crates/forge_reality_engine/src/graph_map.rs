@@ -2,6 +2,7 @@
 //! The overview map of a [`GraphView`]: the whole graph seen from above in a
 //! corner of the window, with the part the camera sees outlined on it.
 
+use crate::schema::footprint_half;
 use crate::{Camera, GraphView, Minimap};
 
 /// Boxes never shrink below this many pixels on the map.
@@ -62,7 +63,7 @@ impl GraphMap {
     pub fn footprint(&self, view: &GraphView, node: usize, smallest: f32) -> Option<[f32; 4]> {
         let transform = view.transform(node)?;
         let [x, _, z] = transform.translation;
-        let [sx, _, sz] = transform.scale.map(f32::abs);
+        let [sx, sz] = footprint_half(transform);
         let [x0, y0] = self.to_window([x - sx, z - sz]);
         let [x1, y1] = self.to_window([x + sx, z + sz]);
         let smallest = smallest.max(MIN_BOX);

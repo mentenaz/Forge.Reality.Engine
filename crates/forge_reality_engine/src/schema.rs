@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
-use crate::glam::Vec3;
+use crate::glam::{Quat, Vec3};
 use crate::limits::{self, LimitExceeded, check};
 use crate::screen_index::bounds_with;
 use crate::workflow::field_score;
@@ -362,6 +362,33 @@ impl SchemaScene {
         true
     }
 
+    /// Sets a table's angle round the upright axis and its half extents.
+    /// `false`, changing nothing, for an unknown table.
+    pub(crate) fn shape_table(&mut self, table: usize, yaw: f32, half: [f32; 3]) -> bool {
+        let (Some(id), Some(node)) = (self.object_id(table), self.nodes.get_mut(table)) else {
+            return false;
+        };
+        let Some(mut local) = self.graph.local(id).copied() else {
+            return false;
+        };
+        // The base stays where it is.
+        node.transform.translation[1] += half[1] - node.transform.scale[1];
+        node.transform.rotation = [0.0, yaw, 0.0];
+        node.transform.scale = half;
+        local.translation = node.transform.translation;
+        local.rotation = node.transform.rotation;
+        self.graph.set_local(id, local);
+        let half = Vec3::from(half);
+        self.graph.set_bounds(id, Aabb::new(-half, half));
+        self.graph.update();
+        true
+    }
+
+    /// The half extents the layout gave a table.
+    pub(crate) fn laid_out_half(&self, table: usize) -> Option<[f32; 3]> {
+        self.laid_out.get(table).map(|node| node.transform.scale)
+    }
+
     /// Whether any table is away from where the layout put it.
     pub fn is_moved(&self) -> bool {
         self.nodes != self.laid_out
@@ -375,7 +402,10 @@ impl SchemaScene {
                 && let Some(mut local) = self.graph.local(id).copied()
             {
                 local.translation = node.transform.translation;
+                local.rotation = node.transform.rotation;
                 self.graph.set_local(id, local);
+                let half = Vec3::from(node.transform.scale).abs();
+                self.graph.set_bounds(id, Aabb::new(-half, half));
             }
         }
         self.graph.update();
@@ -394,9 +424,10 @@ impl SchemaScene {
         let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
         for node in &self.nodes {
             let t = node.transform;
+            let half = footprint_half(t);
             for (axis, source) in [(0, 0), (1, 2)] {
-                min[axis] = min[axis].min(t.translation[source] - t.scale[source]);
-                max[axis] = max[axis].max(t.translation[source] + t.scale[source]);
+                min[axis] = min[axis].min(t.translation[source] - half[axis]);
+                max[axis] = max[axis].max(t.translation[source] + half[axis]);
             }
         }
         Some((min, max))
@@ -954,19 +985,29 @@ fn remove_overlaps(positions: &mut [[f32; 2]]) {
     }
 }
 
+/// Half the width (x) and depth (z) a box takes up on the ground, turned or
+/// not.
+pub(crate) fn footprint_half(transform: Transform) -> [f32; 2] {
+    let (sin, cos) = transform.rotation[1].sin_cos();
+    let [x, _, z] = transform.scale.map(f32::abs);
+    [x * cos.abs() + z * sin.abs(), x * sin.abs() + z * cos.abs()]
+}
+
 /// Point where the line from a box's centre toward `toward` leaves the box
 /// footprint, at the box's mid-height.
 pub(crate) fn footprint_exit(transform: Transform, toward: [f32; 3]) -> [f32; 3] {
     let center = transform.translation;
     let dx = toward[0] - center[0];
     let dz = toward[2] - center[2];
-    let scale_x = if dx.abs() > 1.0e-6 {
-        transform.scale[0] / dx.abs()
+    // The same direction as the box sees it, turned or not.
+    let own = Quat::from_rotation_y(-transform.rotation[1]) * Vec3::new(dx, 0.0, dz);
+    let scale_x = if own.x.abs() > 1.0e-6 {
+        transform.scale[0] / own.x.abs()
     } else {
         f32::INFINITY
     };
-    let scale_z = if dz.abs() > 1.0e-6 {
-        transform.scale[2] / dz.abs()
+    let scale_z = if own.z.abs() > 1.0e-6 {
+        transform.scale[2] / own.z.abs()
     } else {
         f32::INFINITY
     };

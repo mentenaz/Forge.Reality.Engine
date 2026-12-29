@@ -15,9 +15,9 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use crate::glam::Vec3;
+use crate::glam::{Quat, Vec3};
 use crate::limits::{self, LimitExceeded, check};
-use crate::schema::footprint_exit;
+use crate::schema::{footprint_exit, footprint_half};
 use crate::screen_index::bounds_with;
 use crate::{Aabb, Camera, Cull, Mesh, ObjectId, Ray, SceneGraph, ScreenIndex, Transform};
 
@@ -726,7 +726,18 @@ impl WorkflowScene {
         let Some(mut local) = self.graph.local(id).copied() else {
             return false;
         };
-        let moved = Vec3::from(local.translation) + Vec3::from(offset);
+        // The offset is the world's; inside a turned container the node's
+        // position is measured along the container's own sides.
+        let turned = self.workflow.nodes[node]
+            .parent
+            .and_then(|parent| self.placements.get(parent))
+            .map_or(0.0, |parent| parent.transform.rotation[1]);
+        let offset = if turned == 0.0 {
+            Vec3::from(offset)
+        } else {
+            Quat::from_rotation_y(-turned) * Vec3::from(offset)
+        };
+        let moved = Vec3::from(local.translation) + offset;
         if !moved.is_finite() {
             return false;
         }
@@ -735,6 +746,45 @@ impl WorkflowScene {
         self.graph.update();
         self.follow_graph(id);
         true
+    }
+
+    /// Turns a node to `yaw` radians round the upright axis, taking what it
+    /// holds with it, and gives it the half extents `half`, keeping its base
+    /// where it is and what it holds on its top. `false`, changing nothing,
+    /// for an unknown node.
+    pub(crate) fn shape_node(&mut self, node: usize, yaw: f32, half: [f32; 3]) -> bool {
+        let (Some(id), Some(placement)) = (self.object_id(node), self.placements.get(node)) else {
+            return false;
+        };
+        let now = placement.transform;
+        let Some(mut local) = self.graph.local(id).copied() else {
+            return false;
+        };
+        let taller = half[1] - now.scale[1];
+        local.translation[1] += taller;
+        local.rotation[1] += yaw - now.rotation[1];
+        self.graph.set_local(id, local);
+        for child in self.graph.children(id).to_vec() {
+            if let Some(mut local) = self.graph.local(child).copied() {
+                local.translation[1] += taller;
+                self.graph.set_local(child, local);
+            }
+        }
+        let extent = Vec3::from(half);
+        self.graph.set_bounds(id, Aabb::new(-extent, extent));
+        if let Some(placement) = self.placements.get_mut(node) {
+            placement.transform.scale = half;
+        }
+        self.graph.update();
+        self.follow_graph(id);
+        true
+    }
+
+    /// The half extents the layout gave a node.
+    pub(crate) fn laid_out_half(&self, node: usize) -> Option<[f32; 3]> {
+        self.laid_out
+            .get(node)
+            .map(|placement| placement.transform.scale)
     }
 
     /// Puts every node back where the layout placed it. Graph ids are kept.
@@ -750,6 +800,8 @@ impl WorkflowScene {
             let offset = Vec3::from(placement.transform.translation) - origin;
             self.graph
                 .set_local(id, Transform::new(offset.to_array(), [0.0; 3], [1.0; 3]));
+            let half = Vec3::from(placement.transform.scale).abs();
+            self.graph.set_bounds(id, Aabb::new(-half, half));
         }
         self.graph.update();
         self.placements.clone_from(&self.laid_out);
@@ -769,6 +821,9 @@ impl WorkflowScene {
                 && let Some(placement) = self.placements.get_mut(node)
             {
                 placement.transform.translation = world.w_axis.truncate().to_array();
+                // Nodes only ever turn round the upright axis.
+                let yaw = (-world.x_axis.z).atan2(world.x_axis.x);
+                placement.transform.rotation = [0.0, yaw, 0.0];
             }
             stack.extend_from_slice(self.graph.children(current));
         }
@@ -807,10 +862,11 @@ impl WorkflowScene {
         let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
         for placement in &self.placements {
             let t = placement.transform;
-            for (axis, scale_axis) in [(0, 0), (1, 2)] {
+            let half = footprint_half(t);
+            for axis in 0..2 {
                 let center = t.translation[if axis == 0 { 0 } else { 2 }];
-                min[axis] = min[axis].min(center - t.scale[scale_axis]);
-                max[axis] = max[axis].max(center + t.scale[scale_axis]);
+                min[axis] = min[axis].min(center - half[axis]);
+                max[axis] = max[axis].max(center + half[axis]);
             }
         }
         Some((min, max))

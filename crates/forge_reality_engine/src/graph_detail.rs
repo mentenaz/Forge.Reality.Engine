@@ -117,14 +117,15 @@ impl GraphView {
                 continue;
             };
             let [x, y, z] = transform.translation;
-            let [sx, sy, sz] = transform.scale.map(f32::abs);
+            let sy = transform.scale[1].abs();
             let top = y + sy;
             if camera.is_behind_near_plane([x, top, z]) {
                 continue;
             }
             // The top face on screen.
-            let corners = [[-sx, -sz], [sx, -sz], [sx, sz], [-sx, sz]]
-                .map(|[dx, dz]| camera.project_point([x + dx, top, z + dz], width, height));
+            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[dx, dz]| {
+                camera.project_point(transform.transform_point([dx, 1.0, dz]), width, height)
+            });
             let low = |axis: usize| corners.iter().map(|c| c[axis]).fold(f32::MAX, f32::min);
             let high = |axis: usize| corners.iter().map(|c| c[axis]).fold(f32::MIN, f32::max);
             let (left, right, up, down) = (low(0), high(0), low(1), high(1));

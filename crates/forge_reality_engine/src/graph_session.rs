@@ -5,7 +5,7 @@
 
 use glam::Vec3;
 
-use crate::{Camera, ConnectionBatch, GraphView, Moved, Projection};
+use crate::{Camera, ConnectionBatch, GraphView, HandleChange, Moved, Projection};
 
 /// The color of connections that belong to the selected node.
 pub const MARKED_LINK_COLOR: u32 = 0xffc71f;
@@ -408,6 +408,22 @@ impl GraphState {
     /// Moves a node with all it contains, keeping the connections attached.
     pub fn move_node(&mut self, node: usize, offset: [f32; 3]) -> Option<Moved> {
         let moved = self.view.move_node(node, offset)?;
+        self.refresh(&moved.links);
+        Some(moved)
+    }
+
+    /// Does what dragging a handle of `node` asks, keeping the connections
+    /// attached.
+    pub fn drag_handle(&mut self, node: usize, change: HandleChange) -> Option<Moved> {
+        let moved = match change {
+            HandleChange::MoveTo(to) => {
+                let from = self.view.transform(node)?.translation;
+                let offset = std::array::from_fn(|axis| to[axis] - from[axis]);
+                self.view.move_node(node, offset)?
+            }
+            HandleChange::TurnTo(yaw) => self.view.turn_node(node, yaw)?,
+            HandleChange::SizeTo(half) => self.view.resize_node(node, half)?,
+        };
         self.refresh(&moved.links);
         Some(moved)
     }

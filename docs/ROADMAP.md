@@ -184,9 +184,10 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 - [ ] **Labels in 3D** (6 to 10 days, high risk). Text must stay sharp and readable at distance.
   Decision D2.
 - [ ] **Materials, transparency and level of detail** (6 to 10 days).
-- [ ] **Interaction**: hover, box select, move, rotate and scale handles (6 to 10 days).
+- [x] **Interaction**: hover, box select, move, rotate and scale handles (6 to 10 days).
   Hover and box select done 26 Dec 2026 in `forge-reality-graph-gpui`, with moving several boxes
-  together. Connection hover done 27 Dec 2026. There are no handles.
+  together. Connection hover done 27 Dec 2026. Handles done 29 Dec 2026, for one selected box;
+  turning is round the upright axis only.
 
 ### M4: Hardening (about 8 to 13 days, low to medium risk)
 
