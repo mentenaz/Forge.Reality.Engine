@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::f32::consts::PI;
 
 mod arena;
+mod arrangement;
 mod bounds;
 mod connection;
 mod flight;
@@ -29,6 +30,7 @@ mod workflow_actions;
 /// The math library behind the engine's quaternions and matrices, re-exported
 /// so every user of the engine shares one version.
 pub use arena::{ArenaFull, ObjectArena, ObjectId};
+pub use arrangement::{ARRANGEMENT_VERSION, Arrangement, ArrangementError};
 pub use bounds::{Aabb, BoundingSphere};
 pub use connection::{Arrow, Connection, ConnectionBatch, ConnectionPath, LineVertex};
 pub use flight::CameraFlight;

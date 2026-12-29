@@ -780,11 +780,9 @@ impl WorkflowScene {
         true
     }
 
-    /// The half extents the layout gave a node.
-    pub(crate) fn laid_out_half(&self, node: usize) -> Option<[f32; 3]> {
-        self.laid_out
-            .get(node)
-            .map(|placement| placement.transform.scale)
+    /// Where the layout put a node.
+    pub(crate) fn laid_out(&self, node: usize) -> Option<Transform> {
+        self.laid_out.get(node).map(|placement| placement.transform)
     }
 
     /// Puts every node back where the layout placed it. Graph ids are kept.

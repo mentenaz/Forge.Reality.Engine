@@ -17,6 +17,9 @@ __pycache__/
 .venv/
 venv/
 
+# Arrangements the viewer saves beside what it opens
+*.arrangement.json
+
 # Logs
 *.log
 

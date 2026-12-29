@@ -384,9 +384,9 @@ impl SchemaScene {
         true
     }
 
-    /// The half extents the layout gave a table.
-    pub(crate) fn laid_out_half(&self, table: usize) -> Option<[f32; 3]> {
-        self.laid_out.get(table).map(|node| node.transform.scale)
+    /// Where the layout put a table.
+    pub(crate) fn laid_out(&self, table: usize) -> Option<Transform> {
+        self.laid_out.get(table).map(|node| node.transform)
     }
 
     /// Whether any table is away from where the layout put it.

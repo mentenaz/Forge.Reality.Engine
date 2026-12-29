@@ -19,6 +19,8 @@
 //! light and dark themes, and the choice is remembered. `--light` and `--dark`
 //! set the theme for one run without changing what is remembered.
 
+#[path = "arrangement_file.rs"]
+mod arrangement_file;
 #[path = "bounded_read.rs"]
 mod bounded_read;
 #[path = "flows.rs"]
@@ -119,6 +121,23 @@ fn load(path: &Path) -> anyhow::Result<GraphState> {
         None => GraphView::from_schema(SchemaScene::new(parse_schema(&text)?)),
     };
     GraphState::new(view).context("There is nothing that can be shown")
+}
+
+/// Puts the boxes as they were last left. Returns what to tell the user, and
+/// whether the saved arrangement must be left alone: one that cannot be read
+/// is not to be written over.
+fn arrange(state: &mut GraphState, path: &Path) -> (String, bool) {
+    match arrangement_file::read(path) {
+        Ok(None) => (String::new(), false),
+        Ok(Some(saved)) => {
+            let notice = match state.arrange(&saved) {
+                0 => String::new(),
+                gone => format!("{gone} arranged boxes are no longer here"),
+            };
+            (notice, false)
+        }
+        Err(error) => (format!("{error:#}. Changes will not be saved."), true),
+    }
 }
 
 /// The graph to show first, and the workflows that can be switched to.
@@ -434,6 +453,10 @@ struct Host {
     map_drawn: Option<(usize, [u32; 2])>,
     show_names: bool,
     notice: String,
+    /// Boxes have changed since the arrangement was last saved.
+    unsaved: bool,
+    /// The saved arrangement could not be read, so it is not written over.
+    keep_saved: bool,
     status: String,
     measurement: Option<Measurement>,
 }
@@ -442,10 +465,11 @@ impl Host {
     fn new(opened: Opened, measure: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Opened {
             path,
-            state,
+            mut state,
             flows,
             current,
         } = opened;
+        let (notice, keep_saved) = arrange(&mut state, &path);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let query_input =
@@ -513,7 +537,9 @@ impl Host {
             map_images: Frames::default(),
             map_drawn: None,
             show_names: true,
-            notice: String::new(),
+            notice,
+            unsaved: false,
+            keep_saved,
             status: "Starting the renderer...".to_owned(),
             measurement: measure.then(Measurement::default),
         }
@@ -1008,7 +1034,22 @@ impl Host {
         }
         self.pending.links.extend(moved.links);
         self.revision += 1;
+        self.unsaved = true;
+        // A drag is saved when the button is let go.
+        if self.press.is_none() {
+            self.save_arrangement();
+        }
         self.changed(window, cx);
+    }
+
+    /// Writes down how the boxes have been rearranged, if that has changed.
+    fn save_arrangement(&mut self) {
+        if !std::mem::take(&mut self.unsaved) || self.keep_saved || self.measurement.is_some() {
+            return;
+        }
+        if let Err(error) = arrangement_file::write(&self.path, &self.state.view().arrangement()) {
+            self.notice = format!("{error:#}");
+        }
     }
 
     /// The handles of the selected box, as `camera` shows them in a picture of
@@ -1058,6 +1099,8 @@ impl Host {
         self.pending.links.extend(moved.links);
         self.revision += 1;
         self.notice = "Layout restored".to_owned();
+        self.unsaved = true;
+        self.save_arrangement();
         self.changed(window, cx);
     }
 
@@ -1072,12 +1115,14 @@ impl Host {
         self.attempted = index;
         // Colored for the theme before the renderer is given it.
         let theme = self.palette().graph;
+        self.save_arrangement();
         let loaded = load(&path).and_then(|mut state| {
             state.set_theme(theme);
-            Ok((Upload::of(&state)?, state))
+            let arranged = arrange(&mut state, &path);
+            Ok((Upload::of(&state)?, state, arranged))
         });
         match loaded {
-            Ok((upload, state)) => {
+            Ok((upload, state, (notice, keep_saved))) => {
                 self.state = state;
                 self.path = path;
                 self.current = index;
@@ -1098,7 +1143,8 @@ impl Host {
                 self.searching = false;
                 self.matched = None;
                 self.menu = None;
-                self.notice.clear();
+                self.notice = notice;
+                self.keep_saved = keep_saved;
             }
             Err(error) => self.notice = format!("{error:#}"),
         }
@@ -1367,6 +1413,7 @@ impl Host {
         };
         if event.pressed_button.is_none() {
             self.press = None;
+            self.save_arrangement();
             return;
         }
         press.moved |= (self.pointer[0] - press.origin[0]).hypot(self.pointer[1] - press.origin[1])
@@ -1427,6 +1474,7 @@ impl Host {
         let Some(press) = self.press.take() else {
             return;
         };
+        self.save_arrangement();
         if matches!(press.drag, Drag::Box) {
             self.shift_select(press, window, cx);
             return;

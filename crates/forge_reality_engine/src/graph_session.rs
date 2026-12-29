@@ -5,7 +5,7 @@
 
 use glam::Vec3;
 
-use crate::{Camera, ConnectionBatch, GraphView, HandleChange, Moved, Projection};
+use crate::{Arrangement, Camera, ConnectionBatch, GraphView, HandleChange, Moved, Projection};
 
 /// The color of connections that belong to the selected node.
 pub const MARKED_LINK_COLOR: u32 = 0xffc71f;
@@ -426,6 +426,15 @@ impl GraphState {
         };
         self.refresh(&moved.links);
         Some(moved)
+    }
+
+    /// Applies a saved arrangement (see [`GraphView::arrange`]), keeping the
+    /// connections attached, and says how many of its boxes are gone.
+    pub fn arrange(&mut self, arrangement: &Arrangement) -> usize {
+        let gone = self.view.arrange(arrangement);
+        let links: Vec<usize> = (0..self.view.link_count()).collect();
+        self.refresh(&links);
+        gone
     }
 
     /// Moves every box of the group by `offset`; what is inside a member

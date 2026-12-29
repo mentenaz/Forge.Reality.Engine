@@ -261,6 +261,14 @@ impl GraphView {
         }
     }
 
+    /// Where the layout put a box.
+    pub(crate) fn laid_out(&self, node: usize) -> Option<Transform> {
+        match &self.source {
+            Source::Schema(scene) => scene.laid_out(node),
+            Source::Workflow(scene) => scene.laid_out(node),
+        }
+    }
+
     /// The corners of every box, for fitting the camera.
     pub fn corners(&self) -> Vec<[f32; 3]> {
         (0..self.node_count())
@@ -616,8 +624,8 @@ impl GraphView {
     pub fn resize_node(&mut self, node: usize, half: [f32; 3]) -> Option<Moved> {
         let yaw = self.transform(node)?.rotation[1];
         let laid_out = match &self.source {
-            Source::Schema(scene) => scene.laid_out_half(node)?,
-            Source::Workflow(scene) => scene.laid_out_half(node)?,
+            Source::Schema(scene) => scene.laid_out(node)?.scale,
+            Source::Workflow(scene) => scene.laid_out(node)?.scale,
         };
         if !half.iter().all(|value| value.is_finite()) {
             return None;
