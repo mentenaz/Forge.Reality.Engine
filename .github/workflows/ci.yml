@@ -75,6 +75,34 @@ jobs:
           -p forge-reality-generator
           -p forge-reality-renderer-wgpu
 
+  # Times the engine's CPU work before and after the change, on the same
+  # runner. On main the "before" is the previous push; on a branch it is where
+  # the branch left main.
+  speed:
+    name: Speed (engine, against the older code)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          # The older code is built with today's timing cases, so a warning
+          # there must not count as a failure.
+          rustflags: ""
+      - name: Compare
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            base=$BEFORE
+          else
+            base=$(git merge-base origin/main HEAD)
+          fi
+          # A first or forced push names no commit that is still here.
+          git cat-file -e "$base^{commit}" 2>/dev/null || base=$(git rev-parse HEAD~1)
+          bash .github/speed.sh "$base"
+
   deny:
     name: Dependencies (cargo-deny)
     runs-on: ubuntu-latest

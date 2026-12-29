@@ -16,6 +16,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### Testing
 
+- Speed checks: CI times the engine's parsing, layout, picking, search and similar work before and
+  after a change on the same runner, and fails if a case is more than 1.5 times slower
+  (`.github/speed.sh`; `[slower]` in a commit message allows an intended one).
 - Golden-image tests for the WGPU renderer (`tests/golden.rs`), drawn with Windows' software
   adapter so they need no graphics card and run in CI. The renderer gains `new_software`.
 - Layout tests (`tests/layout_determinism.rs`): the same input places every box the same way across

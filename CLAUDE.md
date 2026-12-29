@@ -22,6 +22,7 @@ cargo check -p forge-reality-renderer-wgpu --example window_viewer -j 8
 cargo test -p forge-reality-renderer-wgpu --example window_viewer -j 8
 cargo test -p forge-reality-renderer-wgpu --example benchmark -j 8
 cargo run --release -p forge-reality-renderer-wgpu --example benchmark -- --smoke
+bash .github/speed.sh main                               # fails if engine CPU work got slower than at `main`
 ```
 
 Single test: `cargo test -p forge-reality-engine <test_name>`.
