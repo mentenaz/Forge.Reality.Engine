@@ -14,6 +14,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Scenes
+
+- A versioned scene format (`SceneFile`): shapes, nested objects, connections and the camera as JSON.
+  Older versions are upgraded as they are read and newer ones are refused.
+- `window_viewer` opens a scene with `--scene <file>` and saves one with `S`.
+
 ### Documentation
 
 - Every public item has a doc comment, and the `missing_docs` lint is on for the whole workspace,

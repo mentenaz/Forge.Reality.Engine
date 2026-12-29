@@ -19,6 +19,8 @@ venv/
 
 # Arrangements the viewer saves beside what it opens
 *.arrangement.json
+# The window viewer's default save file
+viewer.scene.json
 
 # Logs
 *.log

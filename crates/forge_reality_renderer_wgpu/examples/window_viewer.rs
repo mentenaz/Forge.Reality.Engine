@@ -12,8 +12,8 @@ use std::{
 use anyhow::Context as _;
 use forge_reality_engine::{
     Arrow, Camera, CameraFlight, Connection, ConnectionBatch, ConnectionPath, Mesh, ObjectId,
-    SceneGraph, StressSceneObject, Transform, build_stress_scene, glam::Vec3, parse_obj,
-    pick_stress_scene, stress_scene_graph,
+    SceneFile, SceneGraph, SceneObject, StressSceneObject, Transform, build_stress_scene,
+    glam::Vec3, limits, parse_obj, pick_stress_scene, stress_scene_graph,
 };
 use forge_reality_renderer_wgpu::{
     GpuMeshRenderer, INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH, SurfaceFrameMeasurement,
@@ -257,6 +257,16 @@ fn print_distribution(name: &str, values: &[f64]) {
     );
 }
 
+/// What the command line asked to have opened.
+#[derive(Clone, Debug, PartialEq)]
+enum Input {
+    Obj(PathBuf),
+    Scene(PathBuf),
+}
+
+/// Where `S` saves a scene that was not opened from a scene file.
+const SAVE_PATH: &str = "viewer.scene.json";
+
 struct WindowState {
     _instance: wgpu::Instance,
     window: Arc<Window>,
@@ -277,6 +287,11 @@ struct WindowState {
     selection: Option<ObjectId>,
     /// Whether each object is joined to the next one (the `C` key).
     show_connections: bool,
+    /// Connections read from a scene file; they are shown in place of the
+    /// ones from each object to the next.
+    file_connections: Option<Vec<Connection>>,
+    /// The file `S` writes.
+    save_path: PathBuf,
     /// The move in progress, if any, and when it last advanced.
     flight: Option<CameraFlight>,
     last_tick: Instant,
@@ -293,7 +308,7 @@ impl WindowState {
     fn new(
         event_loop: &ActiveEventLoop,
         benchmark_mode: Option<BenchmarkMode>,
-        obj_path: Option<&Path>,
+        input: Option<&Input>,
     ) -> anyhow::Result<Self> {
         let window = Arc::new(
             event_loop
@@ -325,12 +340,22 @@ impl WindowState {
         };
         renderer.configure_surface(&surface, &configuration);
         let scene_started = Instant::now();
-        let scene = match obj_path {
-            Some(path) => load_obj_scene(path)?,
+        let mut file_connections = None;
+        let mut file_camera = None;
+        let mut save_path = PathBuf::from(SAVE_PATH);
+        let scene = match input {
+            Some(Input::Obj(path)) => load_obj_scene(path)?,
+            Some(Input::Scene(path)) => {
+                let opened = load_scene_file(path)?;
+                file_connections = Some(opened.connections);
+                file_camera = opened.camera;
+                save_path = path.clone();
+                opened.objects
+            }
             None => build_stress_scene(5)?,
         };
         renderer.set_scene(&scene_meshes(&scene))?;
-        let selected_object = obj_path.map(|_| 0);
+        let selected_object = matches!(input, Some(Input::Obj(_))).then_some(0);
         renderer.set_selected_object(selected_object)?;
         let graph = stress_scene_graph(&scene);
         let selection = selected_object.and_then(|index| object_id(&graph, index));
@@ -363,7 +388,12 @@ impl WindowState {
             );
         }
 
-        Ok(Self {
+        println!("S: save the scene and view to {}", save_path.display());
+        let show_connections = file_connections
+            .as_ref()
+            .is_some_and(|connections| !connections.is_empty());
+
+        let mut state = Self {
             _instance: instance,
             window,
             surface,
@@ -371,15 +401,18 @@ impl WindowState {
             renderer,
             scene,
             scene_build_upload_ms,
-            camera: isometric_view(),
-            paused: benchmark_mode.is_some(),
+            camera: file_camera.unwrap_or_else(isometric_view),
+            // A saved view is kept still.
+            paused: benchmark_mode.is_some() || file_camera.is_some(),
             dragging: false,
             drag_origin: None,
             drag_moved: false,
             last_cursor_position: None,
             graph,
             selection,
-            show_connections: false,
+            show_connections,
+            file_connections,
+            save_path,
             flight: None,
             last_tick: Instant::now(),
             saved_views: Vec::new(),
@@ -389,7 +422,26 @@ impl WindowState {
             benchmark: benchmark_mode
                 .map(|mode| SurfaceBenchmark::new(mode, scene_build_upload_ms)),
             benchmark_finished: false,
-        })
+        };
+        state.refresh_connections()?;
+        Ok(state)
+    }
+
+    /// Writes the scene and the view, keeping the file that is there if the
+    /// new one cannot be written.
+    fn save_scene(&self) {
+        let connections = match &self.file_connections {
+            Some(connections) => Ok(connections.clone()),
+            None if self.show_connections => scene_connection_list(&self.scene),
+            None => Ok(Vec::new()),
+        };
+        let saved = connections.and_then(|connections| {
+            write_scene(&self.save_path, &self.scene, connections, self.camera)
+        });
+        match saved {
+            Ok(()) => println!("Saved {}", self.save_path.display()),
+            Err(error) => eprintln!("Could not save the scene: {error:#}"),
+        }
     }
 
     fn select_scene(&mut self, per_side: usize) -> anyhow::Result<()> {
@@ -400,6 +452,9 @@ impl WindowState {
         self.graph = stress_scene_graph(&scene);
         self.scene = scene;
         self.selection = None;
+        // No longer what was opened, so do not write over it.
+        self.file_connections = None;
+        self.save_path = PathBuf::from(SAVE_PATH);
         self.refresh_connections()?;
         self.scene_build_upload_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.window.request_redraw();
@@ -514,10 +569,10 @@ impl WindowState {
 
     /// Uploads the current scene's connections, or none when they are off.
     fn refresh_connections(&mut self) -> anyhow::Result<()> {
-        let batch = if self.show_connections {
-            scene_connections(&self.scene)?
-        } else {
-            ConnectionBatch::new()
+        let batch = match &self.file_connections {
+            _ if !self.show_connections => ConnectionBatch::new(),
+            Some(connections) => connection_batch(connections)?,
+            None => scene_connections(&self.scene)?,
         };
         self.renderer.set_connections(&batch)?;
         self.highlight_connection()
@@ -527,9 +582,9 @@ impl WindowState {
     /// Connection `n` leaves object `n`; the last object has none.
     fn highlight_connection(&mut self) -> anyhow::Result<()> {
         let count = self.scene.len().saturating_sub(1);
-        let selected = self
-            .selected_object()
-            .filter(|&index| self.show_connections && index < count);
+        let selected = self.selected_object().filter(|&index| {
+            self.show_connections && self.file_connections.is_none() && index < count
+        });
         Ok(self.renderer.set_selected_connection(selected)?)
     }
 
@@ -718,6 +773,7 @@ impl WindowState {
                 self.show_connections = !self.show_connections;
                 self.refresh_connections()?;
             }
+            Key::Character(character) if character.eq_ignore_ascii_case("s") => self.save_scene(),
             Key::Character(character) if character == "1" => self.select_scene(5)?,
             Key::Character(character) if character == "2" => self.select_scene(10)?,
             Key::Character(character) if character == "3" => self.select_scene(20)?,
@@ -831,7 +887,7 @@ impl WindowState {
 struct App {
     state: Option<WindowState>,
     benchmark_mode: Option<BenchmarkMode>,
-    obj_path: Option<PathBuf>,
+    input: Option<Input>,
     benchmark_started: Option<Instant>,
     benchmark_timed_out: bool,
 }
@@ -841,7 +897,7 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        match WindowState::new(event_loop, self.benchmark_mode, self.obj_path.as_deref()) {
+        match WindowState::new(event_loop, self.benchmark_mode, self.input.as_ref()) {
             Ok(state) => {
                 state.window.request_redraw();
                 self.state = Some(state);
@@ -895,13 +951,13 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> anyhow::Result<()> {
-    let (benchmark_mode, obj_path) = parse_viewer_arguments(std::env::args().skip(1))?;
+    let (benchmark_mode, input) = parse_viewer_arguments(std::env::args().skip(1))?;
     let event_loop = EventLoop::new().context("Could not create the WGPU viewer event loop")?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App {
         state: None,
         benchmark_mode,
-        obj_path,
+        input,
         benchmark_started: None,
         benchmark_timed_out: false,
     };
@@ -919,7 +975,7 @@ fn main() -> anyhow::Result<()> {
 
 fn parse_viewer_arguments(
     arguments: impl IntoIterator<Item = String>,
-) -> anyhow::Result<(Option<BenchmarkMode>, Option<PathBuf>)> {
+) -> anyhow::Result<(Option<BenchmarkMode>, Option<Input>)> {
     let arguments: Vec<_> = arguments.into_iter().collect();
     match arguments.as_slice() {
         [] => Ok((None, None)),
@@ -933,10 +989,13 @@ fn parse_viewer_arguments(
             Ok((Some(mode), None))
         }
         [flag, path] if flag == "--obj" && !path.trim().is_empty() => {
-            Ok((None, Some(PathBuf::from(path))))
+            Ok((None, Some(Input::Obj(PathBuf::from(path)))))
+        }
+        [flag, path] if flag == "--scene" && !path.trim().is_empty() => {
+            Ok((None, Some(Input::Scene(PathBuf::from(path)))))
         }
         _ => anyhow::bail!(
-            "Usage: window_viewer [--benchmark smoke|quick|standard | --obj <file.obj>]"
+            "Usage: window_viewer [--benchmark smoke|quick|standard | --obj <file.obj> | --scene <file.json>]"
         ),
     }
 }
@@ -955,6 +1014,20 @@ fn scene_meshes(
 
 /// An arched arrow from the top of each object to the top of the next.
 fn scene_connections(scene: &[StressSceneObject]) -> anyhow::Result<ConnectionBatch> {
+    connection_batch(&scene_connection_list(scene)?)
+}
+
+fn connection_batch(connections: &[Connection]) -> anyhow::Result<ConnectionBatch> {
+    let mut batch = ConnectionBatch::new();
+    for connection in connections {
+        batch
+            .push(connection, 0.002)
+            .context("A connection has a non-finite position")?;
+    }
+    Ok(batch)
+}
+
+fn scene_connection_list(scene: &[StressSceneObject]) -> anyhow::Result<Vec<Connection>> {
     let tops: Vec<Vec3> = scene
         .iter()
         .map(|object| {
@@ -968,19 +1041,111 @@ fn scene_connections(scene: &[StressSceneObject]) -> anyhow::Result<ConnectionBa
             Vec3::new(x, height, z)
         })
         .collect();
-    let mut batch = ConnectionBatch::new();
-    for pair in tops.windows(2) {
-        let length = pair[0].distance(pair[1]);
-        let path = ConnectionPath::arched(pair[0], pair[1], length * 0.35);
-        let arrow = Arrow {
-            length: (length * 0.15).min(0.08),
-            width: (length * 0.1).min(0.055),
-        };
-        batch
-            .push(&Connection::new(path, 0x4ab8d8).with_arrow(arrow), 0.002)
-            .context("An object has a non-finite position")?;
+    Ok(tops
+        .windows(2)
+        .map(|pair| {
+            let length = pair[0].distance(pair[1]);
+            let path = ConnectionPath::arched(pair[0], pair[1], length * 0.35);
+            let arrow = Arrow {
+                length: (length * 0.15).min(0.08),
+                width: (length * 0.1).min(0.055),
+            };
+            Connection::new(path, 0x4ab8d8).with_arrow(arrow)
+        })
+        .collect())
+}
+
+/// A scene file as this viewer shows one.
+struct OpenedScene {
+    objects: Vec<StressSceneObject>,
+    connections: Vec<Connection>,
+    camera: Option<Camera>,
+}
+
+fn load_scene_file(path: &Path) -> anyhow::Result<OpenedScene> {
+    let context = || format!("Could not open the scene {}", path.display());
+    let length = fs::metadata(path).with_context(context)?.len();
+    anyhow::ensure!(
+        length <= limits::MAX_JSON_BYTES as u64,
+        "{}: the file is too large",
+        context()
+    );
+    let text = fs::read_to_string(path).with_context(context)?;
+    opened_scene(SceneFile::parse(&text).with_context(context)?).with_context(context)
+}
+
+fn opened_scene(file: SceneFile) -> anyhow::Result<OpenedScene> {
+    let objects = file
+        .objects
+        .into_iter()
+        .map(|object| {
+            anyhow::ensure!(
+                object.parent.is_none(),
+                "this viewer cannot show nested objects, and {:?} is inside another",
+                object.name
+            );
+            let mesh = object
+                .mesh
+                .and_then(|mesh| file.meshes.get(mesh))
+                .with_context(|| format!("{:?} has no shape to show", object.name))?;
+            Ok(StressSceneObject {
+                name: object.name,
+                mesh: mesh.clone(),
+                transform: object.transform,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(!objects.is_empty(), "the scene has no objects");
+    Ok(OpenedScene {
+        objects,
+        connections: file.connections,
+        camera: file.camera,
+    })
+}
+
+/// The objects as a scene file, with each different shape stored once.
+fn scene_file(
+    scene: &[StressSceneObject],
+    connections: Vec<Connection>,
+    camera: Camera,
+) -> SceneFile {
+    let mut meshes: Vec<Mesh> = Vec::new();
+    let objects = scene
+        .iter()
+        .map(|object| {
+            let mesh = meshes
+                .iter()
+                .position(|mesh| *mesh == object.mesh)
+                .unwrap_or_else(|| {
+                    meshes.push(object.mesh.clone());
+                    meshes.len() - 1
+                });
+            SceneObject {
+                name: object.name.clone(),
+                mesh: Some(mesh),
+                transform: object.transform,
+                parent: None,
+            }
+        })
+        .collect();
+    SceneFile {
+        meshes,
+        objects,
+        connections,
+        camera: Some(camera),
     }
-    Ok(batch)
+}
+
+fn write_scene(
+    path: &Path,
+    scene: &[StressSceneObject],
+    connections: Vec<Connection>,
+    camera: Camera,
+) -> anyhow::Result<()> {
+    let text = scene_file(scene, connections, camera).to_json()?;
+    let new = path.with_extension("new");
+    fs::write(&new, text).with_context(|| format!("Could not write {}", new.display()))?;
+    fs::rename(&new, path).with_context(|| format!("Could not write {}", path.display()))
 }
 
 fn load_obj_scene(path: &Path) -> anyhow::Result<Vec<StressSceneObject>> {
@@ -1199,8 +1364,28 @@ mod tests {
             parse_viewer_arguments(["--obj".to_owned(), "model.obj".to_owned()])
                 .expect("OBJ option should parse")
                 .1,
-            Some(PathBuf::from("model.obj"))
+            Some(Input::Obj(PathBuf::from("model.obj")))
         );
+    }
+
+    #[test]
+    fn a_saved_scene_opens_as_it_was() {
+        let scene = build_stress_scene(5).expect("valid scene");
+        let connections = super::scene_connection_list(&scene).expect("finite scene");
+        let camera = super::isometric_view();
+        let file = super::scene_file(&scene, connections.clone(), camera);
+        assert!(file.meshes.len() < scene.len(), "shapes are shared");
+        let text = file.to_json().expect("writes");
+        let opened =
+            super::opened_scene(super::SceneFile::parse(&text).expect("reads")).expect("shows");
+        assert_eq!(opened.connections, connections);
+        assert_eq!(opened.camera, Some(camera));
+        assert_eq!(opened.objects.len(), scene.len());
+        for (opened, object) in opened.objects.iter().zip(&scene) {
+            assert_eq!(opened.name, object.name);
+            assert_eq!(opened.mesh, object.mesh);
+            assert_eq!(opened.transform, object.transform);
+        }
     }
 
     #[test]

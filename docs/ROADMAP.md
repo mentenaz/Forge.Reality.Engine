@@ -193,21 +193,23 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 
 - [x] Typed errors in the library crates (keep `anyhow` for examples and binaries).
   Done 26 Dec 2026: the engine had its own error types; the renderer now returns `RenderError`.
-- [ ] Input limits on every parser (file size, nesting depth, node and edge counts), a versioned
+- [x] Input limits on every parser (file size, nesting depth, node and edge counts), a versioned
   scene format with migration, and no panics in library code.
   Input limits done 26 Dec 2026 (`limits`, `tests/hostile_input.rs`; nesting depth is the 128 levels
   `serde_json` allows). Damaged files were tested for panics, which is not a proof that library code
-  has none. The versioned scene format is not started.
+  has none. The versioned scene format done 29 Dec 2026 (`SceneFile`: version 1, with an upgrade step
+  per later version; `window_viewer --scene`, and `S` to save). It covers meshes, nested objects,
+  connections and the camera; the schema and workflow viewers keep their own arrangement files.
 - [x] Documentation of every public item, then switch on `missing_docs` in `[workspace.lints]`.
   Done 29 Dec 2026, for every crate in the workspace.
-- [ ] Property tests for transforms and projection, fuzzing for the parsers, golden-image tests for
+- [x] Property tests for transforms and projection, fuzzing for the parsers, golden-image tests for
   the renderer, determinism tests for layouts, benchmarks that fail CI on regressions.
   Golden images done 26 Dec 2026 (`tests/golden.rs`, Windows only; the window path and the inspector
   panel are not covered). Layout determinism tests done 27 Dec 2026
   (`tests/layout_determinism.rs`). Property tests and
   parser fuzzing done 27 Dec 2026 (`proptest`, in CI; not coverage-guided). Speed checks that fail
   CI done 29 Dec 2026 (`.github/speed.sh`: engine CPU work, old code against new on one runner,
-  fails above 1.5 times; drawing on the GPU is not timed).
+  fails above 1.5 times; drawing on the GPU is not timed). With that, every part is done.
 
 ### M5: GPUI integration (unknown, high risk)
 

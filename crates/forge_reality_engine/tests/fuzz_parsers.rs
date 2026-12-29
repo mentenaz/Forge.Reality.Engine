@@ -4,8 +4,8 @@
 //! `hostile_input.rs` covers damaged copies of real files and the size limits.
 
 use forge_reality_engine::{
-    GraphState, GraphView, Schema, SchemaScene, Workflow, WorkflowScene, parse_obj, parse_schema,
-    parse_workflow, parse_workflow_layout,
+    GraphState, GraphView, SceneFile, Schema, SchemaScene, Workflow, WorkflowScene, parse_obj,
+    parse_schema, parse_workflow, parse_workflow_layout,
 };
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
@@ -211,6 +211,28 @@ proptest! {
         let _ = parse_workflow(&text);
         let _ = parse_workflow_layout(&text);
         let _ = parse_obj(&text);
+        let _ = SceneFile::parse(&text);
+    }
+
+    #[test]
+    fn a_scene_with_any_numbers_is_refused_or_usable(
+        parent in 0usize..4,
+        mesh in 0usize..3,
+        corner in 0usize..5,
+        value in prop_oneof![any::<f64>(), -10.0..10.0],
+    ) {
+        let text = format!(
+            r#"{{"format":"forge-reality-scene","version":1,
+                "meshes":[{{"vertices":[[0,0,0],[1,0,0],[0,{value},0]],
+                           "faces":[{{"vertices":[0,1,{corner}],"color":1}}]}}],
+                "objects":[{{"name":"a","translation":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}},
+                           {{"name":"b","mesh":{mesh},"translation":[{value},0,0],
+                            "rotation":[0,0,0],"scale":[1,1,1],"parent":{parent}}}]}}"#
+        );
+        if let Ok(scene) = SceneFile::parse(&text) {
+            prop_assert!(scene.graph().is_ok());
+            prop_assert!(scene.to_json().is_ok());
+        }
     }
 
     #[test]

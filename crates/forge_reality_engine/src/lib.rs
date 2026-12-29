@@ -24,6 +24,7 @@ mod obj;
 mod projection;
 mod ray;
 mod scene;
+mod scene_file;
 mod schema;
 mod screen_index;
 mod stress_scene;
@@ -50,6 +51,7 @@ pub use obj::{ObjParseError, parse_obj};
 pub use projection::{Lens, Projection};
 pub use ray::{Cull, MeshHit, Ray};
 pub use scene::{RayHit, SceneError, SceneGraph};
+pub use scene_file::{SCENE_VERSION, SceneFile, SceneFileError, SceneObject};
 pub use schema::{
     Column, ColumnLink, Relation, Schema, SchemaError, SchemaMatch, SchemaNode, SchemaScene, Table,
     parse_schema,

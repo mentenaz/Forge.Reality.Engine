@@ -41,7 +41,7 @@ cargo run -p forge-reality-renderer-wgpu --example render_scene          # write
 cargo run --release -p forge-reality-renderer-wgpu --example camera      # checks a large scene: fitted view and flight
 cargo run --release -p forge-reality-renderer-wgpu --example instancing  # checks + times in-place object updates
 cargo run --release -p forge-reality-renderer-wgpu --example connections # checks connections and in-place graph changes, times connections; writes target\connections.ppm
-cargo run -p forge-reality-renderer-wgpu --example window_viewer [-- --obj <file.obj>]
+cargo run -p forge-reality-renderer-wgpu --example window_viewer [-- --obj <file.obj> | --scene <file.json>]   # S saves a scene
 cargo run --release -p forge-reality-renderer-wgpu --example window_viewer -- --benchmark smoke|quick|standard
 ```
 
