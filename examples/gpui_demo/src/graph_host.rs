@@ -16,7 +16,8 @@
 //! event a hosting application would be sent. `--measure` turns the view on every frame,
 //! prints what each step costs and quits. `--no-map` and `--no-names` leave
 //! those out, for finding what a frame's time goes on. `L` switches between the
-//! light and dark themes, and the choice is remembered. `--light` and `--dark`
+//! light and dark themes; the viewer follows the Windows setting until a
+//! different one is chosen, which is remembered. `--light` and `--dark`
 //! set the theme for one run without changing what is remembered.
 
 #[path = "arrangement_file.rs"]
@@ -52,7 +53,7 @@ use gpui::{
     App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle, ImageSource,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point,
     Render, RenderImage, ScrollDelta, ScrollEvent, ScrollHandle, Subscription, Window,
-    WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, rgba, size,
+    WindowAppearance, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, rgba, size,
 };
 use gpui_component::{
     Root, Theme, ThemeMode,
@@ -425,6 +426,8 @@ struct Host {
     pending: Changes,
     /// Drawn for a light window rather than a dark one.
     light: bool,
+    /// The theme asked for; `None` follows the system's.
+    theme_choice: Option<bool>,
     /// What the inspector says, kept while the selection stays.
     details: Vec<String>,
     /// How far the inspector is scrolled; each selection starts at the top.
@@ -519,6 +522,7 @@ impl Host {
             revision: 0,
             pending: Changes::default(),
             light: false,
+            theme_choice: None,
             details: Vec::new(),
             inspector_scroll: ScrollHandle::new(),
             flight: None,
@@ -604,7 +608,7 @@ impl Host {
         }
         let view = self.state.view();
         let color = |node| view.mesh(node)?.faces().first().map(|face| face.color);
-        let mut blocks: Vec<([f32; 4], u32)> = (0..view.node_count())
+        let mut blocks: Vec<([[f32; 2]; 4], u32)> = (0..view.node_count())
             .filter_map(|node| {
                 let color = color(node)?;
                 let color = if self.state.is_grouped(node) {
@@ -876,9 +880,12 @@ impl Host {
 
     /// Switches theme at the user's request and remembers the choice.
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_light(!self.light, window, cx);
+        let light = !self.light;
+        // Choosing what the system has goes back to following it.
+        self.theme_choice = (light != is_light(window.appearance())).then_some(light);
+        self.set_light(light, window, cx);
         if let Some(path) = settings::file()
-            && let Err(error) = settings::save_light(&path, self.light)
+            && let Err(error) = settings::save_theme(&path, self.theme_choice)
         {
             self.notice = format!("{error:#}");
             cx.notify();
@@ -1963,9 +1970,7 @@ fn main() -> anyhow::Result<()> {
         light,
     } = parse_arguments(&arguments)?;
     let opened = open(&path)?;
-    let light = light
-        .or_else(|| settings::load_light(&settings::file()?))
-        .unwrap_or(false);
+    let choice = light.or_else(|| settings::load_light(&settings::file()?));
     let app = application().with_assets(gpui_component_assets::Assets);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
@@ -1985,9 +1990,17 @@ fn main() -> anyhow::Result<()> {
                     let mut host = Host::new(opened, measure, window, cx);
                     host.show_map = !no_map;
                     host.show_names = !no_names;
-                    if light {
+                    host.theme_choice = choice;
+                    if choice.unwrap_or_else(|| is_light(window.appearance())) {
                         host.set_light(true, window, cx);
                     }
+                    cx.observe_window_appearance(window, |host: &mut Host, window, cx| {
+                        let light = is_light(window.appearance());
+                        if host.theme_choice.is_none() && light != host.light {
+                            host.set_light(light, window, cx);
+                        }
+                    })
+                    .detach();
                     host
                 });
                 cx.new(|cx| Root::new(host, window, cx))
@@ -2003,6 +2016,13 @@ fn main() -> anyhow::Result<()> {
         .detach();
     });
     Ok(())
+}
+
+fn is_light(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Light | WindowAppearance::VibrantLight
+    )
 }
 
 #[cfg(test)]
@@ -2167,11 +2187,12 @@ mod tests {
 
     #[test]
     fn the_map_image_holds_every_box_even_a_hair_thin_one() {
+        let square = |[x0, y0, x1, y1]: [f32; 4]| [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
         let blocks = [
-            ([10.0, 20.0, 12.0, 22.0], 0xff8000),
+            (square([10.0, 20.0, 12.0, 22.0]), 0xff8000),
             // Thinner than a pixel, and one hanging off the edge.
-            ([13.0, 23.0, 13.1, 23.1], 0x00ff00),
-            ([0.0, 0.0, 99.0, 21.0], 0x0000ff),
+            (square([13.0, 23.0, 13.1, 23.1]), 0x00ff00),
+            (square([0.0, 0.0, 99.0, 21.0]), 0x0000ff),
         ];
         let pixels = map_pixels([10.0, 20.0], 2.0, [8, 8], &blocks, 0x090e17);
         let at = |x: usize, y: usize| &pixels[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4];
@@ -2181,6 +2202,15 @@ mod tests {
         assert_eq!(at(7, 0), [255, 0, 0, 255]);
         assert_eq!(at(7, 7), [0x17, 0x0e, 0x09, 255]);
         assert_eq!(pixels.len(), 8 * 8 * 4);
+    }
+
+    #[test]
+    fn a_turned_box_fills_its_own_shape_on_the_map() {
+        let diamond = [[4.0, 0.0], [8.0, 4.0], [4.0, 8.0], [0.0, 4.0]];
+        let pixels = map_pixels([0.0, 0.0], 1.0, [8, 8], &[(diamond, 0xffffff)], 0);
+        let lit = |x: usize, y: usize| pixels[(y * 8 + x) * 4] == 255;
+        assert!(lit(4, 4) && lit(1, 4) && lit(4, 1));
+        assert!(!lit(0, 0) && !lit(7, 7) && !lit(1, 1));
     }
 
     #[test]

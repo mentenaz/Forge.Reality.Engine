@@ -33,6 +33,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - `forge-reality-graph-gpui` keeps how you rearranged the boxes, in `<file>.arrangement.json` beside
   what it opened (which is never written to), and puts them back next time. The engine gains
   `Arrangement`, `GraphView::arrangement` and `GraphView::arrange`.
+- `forge-reality-graph-gpui` follows the Windows light or dark setting until `L` chooses the other
+  one; choosing the system's again goes back to following it.
+- Turned boxes are turned on the corner map too. `GraphMap::footprint` now gives a box's four corners
+  instead of an upright rectangle.
 - A box selected in `forge-reality-graph-gpui` has handles: arrows move it along one direction, a ring
   turns it, and square knobs resize it. A container takes what it holds with it, and Shift+Backspace
   puts everything back. The engine gains `GraphView::turn_node` and `resize_node`, and the handle

@@ -39,13 +39,18 @@ pub(crate) fn load_light(path: &Path) -> Option<bool> {
     }
 }
 
-/// Remembers the theme, creating the file's folder if needed.
-pub(crate) fn save_light(path: &Path, light: bool) -> anyhow::Result<()> {
+/// Remembers the theme chosen, or that the system's is followed (`None`),
+/// creating the file's folder if needed.
+pub(crate) fn save_theme(path: &Path, light: Option<bool>) -> anyhow::Result<()> {
     let context = || format!("Could not save {}", path.display());
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).with_context(context)?;
     }
-    let theme = if light { "light" } else { "dark" };
+    let theme = match light {
+        Some(true) => "light",
+        Some(false) => "dark",
+        None => "system",
+    };
     let text = serde_json::json!({ "theme": theme }).to_string();
     std::fs::write(path, text).with_context(context)
 }
@@ -60,7 +65,7 @@ mod tests {
         let path = dir.join("new-folder").join("viewer.json");
         assert_eq!(load_light(&path), None);
         for light in [true, false] {
-            save_light(&path, light).expect("saved");
+            save_theme(&path, Some(light)).expect("saved");
             assert_eq!(load_light(&path), Some(light));
         }
         let long = " ".repeat(MAX_BYTES + 1);

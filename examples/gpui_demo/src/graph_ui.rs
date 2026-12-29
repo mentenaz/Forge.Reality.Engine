@@ -97,7 +97,7 @@ pub(crate) const MAP_SIZE: [f32; 2] = [240.0, 190.0];
 pub(crate) const MAP_PADDING: f32 = 8.0;
 
 /// A rectangle in window pixels and its color.
-pub(crate) type Block = ([f32; 4], u32);
+pub(crate) type Block = ([[f32; 2]; 4], u32);
 
 /// The part of the map that does not follow the camera: background and
 /// boxes, as an image of `size` device pixels. Painting thousands of boxes
@@ -114,17 +114,40 @@ pub(crate) fn map_pixels(
         [blue, green, red, 255]
     };
     let mut pixels = bgra(background).repeat(width as usize * height as usize);
-    let across = |value: f32, origin: f32, limit: u32| {
-        (((value - origin) * scale).round().max(0.0) as u32).min(limit)
-    };
-    for &([x0, y0, x1, y1], color) in blocks {
-        let (x0, x1) = (across(x0, left, width), across(x1, left, width));
-        let (y0, y1) = (across(y0, top, height), across(y1, top, height));
+    for &(corners, color) in blocks {
+        let corners = corners.map(|[x, y]| [(x - left) * scale, (y - top) * scale]);
+        let ys = corners.map(|corner| corner[1]);
+        let low = ys.into_iter().fold(f32::MAX, f32::min);
+        let high = ys.into_iter().fold(f32::MIN, f32::max);
+        let cut = |value: f32, limit: u32| (value.round().max(0.0) as u32).min(limit);
+        let first = cut(low, height);
         // Never so thin that rounding loses a box.
-        let x1 = x1.max(x0 + 1).min(width);
-        let y1 = y1.max(y0 + 1).min(height);
+        let last = cut(high, height).max(first + 1).min(height);
         let color = bgra(color);
-        for y in y0..y1 {
+        for y in first..last {
+            // How far across the box reaches along the middle of this row.
+            let at = (y as f32 + 0.5).clamp(low, high);
+            let mut span = [f32::MAX, f32::MIN];
+            for side in 0..4 {
+                let (a, b) = (corners[side], corners[(side + 1) % 4]);
+                if at < a[1].min(b[1]) || at > a[1].max(b[1]) {
+                    continue;
+                }
+                let ends = if (b[1] - a[1]).abs() < 1.0e-6 {
+                    [a[0], b[0]]
+                } else {
+                    [a[0] + (b[0] - a[0]) * (at - a[1]) / (b[1] - a[1]); 2]
+                };
+                span = [
+                    span[0].min(ends[0]).min(ends[1]),
+                    span[1].max(ends[0]).max(ends[1]),
+                ];
+            }
+            if span[0] > span[1] {
+                continue;
+            }
+            let x0 = cut(span[0], width);
+            let x1 = cut(span[1], width).max(x0 + 1).min(width);
             let row = (y * width) as usize;
             for pixel in pixels[(row + x0 as usize) * 4..(row + x1 as usize) * 4]
                 .as_chunks_mut::<4>()

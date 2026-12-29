@@ -2,7 +2,6 @@
 //! The overview map of a [`GraphView`]: the whole graph seen from above in a
 //! corner of the window, with the part the camera sees outlined on it.
 
-use crate::schema::footprint_half;
 use crate::{Camera, GraphView, Minimap};
 
 /// Boxes never shrink below this many pixels on the map.
@@ -58,21 +57,20 @@ impl GraphMap {
         [self.area[0] + x, self.area[1] + y]
     }
 
-    /// The rectangle of a node's box on the map, at least `smallest` pixels
-    /// (and never less than two) each way.
-    pub fn footprint(&self, view: &GraphView, node: usize, smallest: f32) -> Option<[f32; 4]> {
+    /// The corners of a node's box on the map, turned as the box is, each way
+    /// at least `smallest` pixels (and never less than two) long.
+    pub fn footprint(&self, view: &GraphView, node: usize, smallest: f32) -> Option<[[f32; 2]; 4]> {
         let transform = view.transform(node)?;
         let [x, _, z] = transform.translation;
-        let [sx, sz] = footprint_half(transform);
-        let [x0, y0] = self.to_window([x - sx, z - sz]);
-        let [x1, y1] = self.to_window([x + sx, z + sz]);
-        let smallest = smallest.max(MIN_BOX);
-        let grow = |low: f32, high: f32| {
-            let extra = ((smallest - (high - low)) / 2.0).max(0.0);
-            (low - extra, high + extra)
-        };
-        let ((x0, x1), (y0, y1)) = (grow(x0, x1), grow(y0, y1));
-        Some([x0, y0, x1, y1])
+        let [sx, _, sz] = transform.scale.map(f32::abs);
+        let pixels_per_unit = self.to_window([x + 1.0, z])[0] - self.to_window([x, z])[0];
+        let least = smallest.max(MIN_BOX) / 2.0 / pixels_per_unit;
+        let (sx, sz) = (sx.max(least), sz.max(least));
+        let (sin, cos) = transform.rotation[1].sin_cos();
+        Some(
+            [[-sx, -sz], [sx, -sz], [sx, sz], [-sx, sz]]
+                .map(|[dx, dz]| self.to_window([x + dx * cos + dz * sin, z - dx * sin + dz * cos])),
+        )
     }
 
     /// The ground position a press on the map asks to look at, kept within
@@ -169,15 +167,34 @@ mod tests {
     fn every_box_lies_on_the_map() {
         let view = workflow();
         let map = view.map(AREA, 8.0).expect("map");
+        let span = |corners: [[f32; 2]; 4], axis: usize| {
+            let values = corners.map(|corner| corner[axis]);
+            values.into_iter().fold(f32::MIN, f32::max)
+                - values.into_iter().fold(f32::MAX, f32::min)
+        };
         for node in 0..view.node_count() {
-            let [x0, y0, x1, y1] = map.footprint(&view, node, 0.0).expect("node");
-            assert!(within([x0, y0], AREA) && within([x1, y1], AREA));
-            assert!(x1 - x0 >= MIN_BOX - 0.01 && y1 - y0 >= MIN_BOX - 0.01);
-            let [x0, _, x1, _] = map.footprint(&view, node, 6.0).expect("node");
-            assert!(x1 - x0 >= 5.99);
+            let corners = map.footprint(&view, node, 0.0).expect("node");
+            assert!(corners.iter().all(|&corner| within(corner, AREA)));
+            assert!(span(corners, 0) >= MIN_BOX - 0.01 && span(corners, 1) >= MIN_BOX - 0.01);
+            let large = map.footprint(&view, node, 6.0).expect("node");
+            assert!(span(large, 0) >= 5.99);
         }
         assert!(map.footprint(&view, view.node_count(), 0.0).is_none());
         assert!(view.map([0.0, 0.0, 10.0, 10.0], 8.0).is_none());
+    }
+
+    #[test]
+    fn a_turned_box_is_turned_on_the_map() {
+        let mut view = workflow();
+        let straight = view.map(AREA, 8.0).expect("map").footprint(&view, 0, 0.0);
+        let [a, b, ..] = straight.expect("node");
+        assert!((a[1] - b[1]).abs() < 0.01 && b[0] > a[0]);
+        view.turn_node(0, std::f32::consts::FRAC_PI_2)
+            .expect("turned");
+        let turned = view.map(AREA, 8.0).expect("map").footprint(&view, 0, 0.0);
+        // The first side now runs up the map.
+        let [a, b, ..] = turned.expect("node");
+        assert!((a[0] - b[0]).abs() < 0.01 && b[1] < a[1]);
     }
 
     #[test]

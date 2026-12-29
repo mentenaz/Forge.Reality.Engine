@@ -98,7 +98,7 @@ ignored in `deny.toml`, with reasons).
 
 The base everything else sits on. All in the core crate, testable without a GPU.
 
-- [ ] **Decision D1** (below): own math types or a library, made once, before any code.
+- [x] **Decision D1** (below): own math types or a library, made once, before any code.
 - [x] Stable object IDs, so selection and updates stop depending on list order.
   Done 3 Dec 2026: the scenes' graphs name objects by `ObjectId` and the viewers hold their selections
   that way. Per-frame arrays are still indexed; ids are not kept across reloading a file.
