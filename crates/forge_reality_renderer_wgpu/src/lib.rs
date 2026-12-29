@@ -2,6 +2,7 @@
 mod camera;
 mod connections;
 mod error;
+mod floor;
 mod geometry;
 mod inspector;
 mod mesh_pipeline;
@@ -20,6 +21,7 @@ use crate::camera::{
 };
 use crate::connections::ConnectionLayer;
 pub use crate::error::RenderError;
+use crate::floor::create_floor_pipeline;
 pub use crate::inspector::{INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH};
 use crate::inspector::{InspectorResources, create_inspector_resources, make_inspector_vertices};
 use crate::mesh_pipeline::{create_edge_pipeline, create_outline_pipeline, create_pipeline};
@@ -101,6 +103,9 @@ pub struct GpuMeshRenderer {
     shadow_pipeline: wgpu::RenderPipeline,
     /// See `set_shadows_visible`.
     shadows_visible: bool,
+    floor_pipeline: wgpu::RenderPipeline,
+    /// See `set_floor_visible`.
+    floor_visible: bool,
     /// Whether every object's edges are drawn, not just the selected one's.
     edges_visible: bool,
     /// Connection width in pixels.
@@ -265,6 +270,8 @@ impl GpuMeshRenderer {
             create_edge_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
         let shadow_pipeline =
             create_shadow_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
+        let floor_pipeline =
+            create_floor_pipeline(&device, surface_format, &camera_pipeline_layout, 1);
         let connections = ConnectionLayer::new(&device, surface_format, &camera_pipeline_layout, 1);
         let inspector = create_inspector_resources(&device, &queue, surface_format)?;
         let (camera_buffer, camera_bind_group) =
@@ -280,6 +287,8 @@ impl GpuMeshRenderer {
             edges_visible: false,
             shadow_pipeline,
             shadows_visible: false,
+            floor_pipeline,
+            floor_visible: false,
             line_width: 1.0,
             fade: (1.0, None),
             background: camera::BACKGROUND,
@@ -420,6 +429,7 @@ impl GpuMeshRenderer {
         self.outline_pipeline = create_outline_pipeline(device, format, &layout, samples);
         self.edge_pipeline = create_edge_pipeline(device, format, &layout, samples);
         self.shadow_pipeline = create_shadow_pipeline(device, format, &layout, samples);
+        self.floor_pipeline = create_floor_pipeline(device, format, &layout, samples);
         self.connections
             .set_samples(device, format, &layout, samples);
         self.samples = samples;
@@ -474,6 +484,14 @@ impl GpuMeshRenderer {
         self.shadows_visible = visible;
     }
 
+    /// Draws a floor under following frames, level with the bottom of the
+    /// lowest object, a little paler than the background and fading into it, with
+    /// faint grid lines.
+    /// Off by default.
+    pub fn set_floor_visible(&mut self, visible: bool) {
+        self.floor_visible = visible;
+    }
+
     /// How many pixels wide connections are drawn, from 1 (the default) to
     /// 16. Other values are brought into that range.
     pub fn set_connection_width(&mut self, pixels: f32) {
@@ -523,6 +541,10 @@ impl GpuMeshRenderer {
             0.0,
             0.0,
         ];
+        if let Some(floor) = self.scene.as_ref().and_then(SceneBuffers::floor) {
+            uniform.style[2] = floor.height;
+            uniform.floor = floor.area;
+        }
         uniform
     }
 
@@ -869,8 +891,14 @@ impl GpuMeshRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            // The floor is that of the uploaded scene, which is what the
+            // camera uniform describes.
+            if self.floor_visible && scene.is_some_and(|scene| scene.floor().is_some()) {
+                pass.set_pipeline(&self.floor_pipeline);
+                pass.draw(0..6, 0..1);
+            }
+            pass.set_pipeline(&self.pipeline);
             if let Some(scene) = scene {
                 scene.draw_faces(&mut pass);
                 if self.shadows_visible {

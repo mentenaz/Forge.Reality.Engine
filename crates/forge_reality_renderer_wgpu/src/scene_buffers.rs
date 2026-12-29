@@ -5,7 +5,9 @@ use crate::RenderError;
 use forge_reality_engine::{Mesh, Transform};
 use wgpu::util::DeviceExt as _;
 
-use crate::geometry::{Instance, Layout, SHADOW_VERTICES, prepare};
+use std::sync::OnceLock;
+
+use crate::geometry::{Floor, Instance, Layout, SHADOW_VERTICES, floor_under, prepare};
 
 pub(crate) struct SceneBuffers {
     vertices: Option<wgpu::Buffer>,
@@ -15,6 +17,8 @@ pub(crate) struct SceneBuffers {
     /// The records in the instance buffer, kept to change parts of them.
     records: Vec<Instance>,
     layout: Layout,
+    /// Worked out when first asked for, and again after an object moves.
+    floor: OnceLock<Option<Floor>>,
 }
 
 impl SceneBuffers {
@@ -60,6 +64,7 @@ impl SceneBuffers {
             )?,
             records: prepared.instances,
             layout: prepared.layout,
+            floor: OnceLock::new(),
         })
     }
 
@@ -89,6 +94,7 @@ impl SceneBuffers {
             instance.normal_scale[3] = record.normal_scale[3];
             *record = instance;
         }
+        self.floor = OnceLock::new();
         let buffer = self
             .instances
             .as_ref()
@@ -125,6 +131,13 @@ impl SceneBuffers {
             let offset = (slot * std::mem::size_of::<Instance>()) as u64;
             queue.write_buffer(buffer, offset, bytemuck::bytes_of(&self.records[slot]));
         }
+    }
+
+    /// Where the floor under the scene is.
+    pub(crate) fn floor(&self) -> Option<Floor> {
+        *self
+            .floor
+            .get_or_init(|| floor_under(&self.layout.groups, &self.records))
     }
 
     /// Draws every face. The pipeline and camera must already be bound.

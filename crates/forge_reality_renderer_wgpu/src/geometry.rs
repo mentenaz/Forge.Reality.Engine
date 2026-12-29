@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use forge_reality_engine::{Aabb, Mesh, Transform, glam::Vec3};
+use forge_reality_engine::{Aabb, Mesh, Transform, glam::Quat, glam::Vec3};
 
 /// The largest object number the shader's `f32` selection test keeps exact.
 const MAX_OBJECTS: usize = 16_777_216;
@@ -123,6 +123,47 @@ pub(crate) struct Group {
     pub(crate) edges: Range<u32>,
     pub(crate) instances: Range<u32>,
     bounds: Option<Aabb>,
+}
+
+/// The level rectangle under a scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Floor {
+    /// The bottom of the lowest object.
+    pub(crate) height: f32,
+    /// The middle (x, z) and half extents of all objects seen from above.
+    pub(crate) area: [f32; 4],
+}
+
+/// The floor under these objects, or `None` if none of them has bounds.
+pub(crate) fn floor_under(groups: &[Group], instances: &[Instance]) -> Option<Floor> {
+    let mut low = Vec3::INFINITY;
+    let mut high = Vec3::NEG_INFINITY;
+    for group in groups {
+        let Some(bounds) = group.bounds else {
+            continue;
+        };
+        let records =
+            instances.get(group.instances.start as usize..group.instances.end as usize)?;
+        for record in records {
+            let rotation = Quat::from_array(record.rotation);
+            let [x, y, z, _] = record.scale;
+            let [tx, ty, tz, _] = record.translation_id;
+            let scale = Vec3::new(x, y, z);
+            let center = rotation * (bounds.center() * scale) + Vec3::new(tx, ty, tz);
+            let own = bounds.half_extents() * scale.abs();
+            let half = (rotation * Vec3::new(own.x, 0.0, 0.0)).abs()
+                + (rotation * Vec3::new(0.0, own.y, 0.0)).abs()
+                + (rotation * Vec3::new(0.0, 0.0, own.z)).abs();
+            low = low.min(center - half);
+            high = high.max(center + half);
+        }
+    }
+    let middle = (low + high) * 0.5;
+    let half = (high - low) * 0.5;
+    (low.is_finite() && half.is_finite()).then_some(Floor {
+        height: low.y,
+        area: [middle.x, middle.z, half.x, half.z],
+    })
 }
 
 /// A scene ready for upload.
@@ -353,7 +394,7 @@ fn add_mesh(
 
 #[cfg(test)]
 mod tests {
-    use super::{Instance, Prepared, prepare};
+    use super::{Instance, Prepared, floor_under, prepare};
     use forge_reality_engine::{Mesh, Transform, build_stress_scene, glam::Quat, glam::Vec3};
 
     fn numbers(seed: u64) -> impl FnMut() -> f32 {
@@ -384,6 +425,19 @@ mod tests {
     fn instance_of(prepared: &Prepared, object: usize) -> &Instance {
         let (_, slot) = prepared.layout.object(object).expect("object exists");
         &prepared.instances[slot as usize]
+    }
+
+    #[test]
+    fn the_floor_lies_under_every_object() {
+        let cube = Mesh::cube();
+        let low = Transform::new([-3.0, -1.0, 0.0], [0.0; 3], [1.0; 3]);
+        let high = Transform::new([4.0, 2.0, 6.0], [0.0; 3], [2.0, 1.0, 1.0]);
+        let prepared = prepare(&[(&cube, &low), (&cube, &high)]).expect("meshes");
+        let floor = floor_under(&prepared.layout.groups, &prepared.instances).expect("bounds");
+        assert_eq!(floor.height, -2.0);
+        // From x -4 to 6 and z -1 to 7.
+        assert_eq!(floor.area, [1.0, 3.0, 5.0, 4.0]);
+        assert_eq!(floor_under(&[], &[]), None);
     }
 
     #[test]

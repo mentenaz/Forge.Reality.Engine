@@ -15,12 +15,15 @@ pub(crate) struct CameraUniform {
     /// The camera target, then the connection width in pixels.
     pub(crate) focus: [f32; 4],
     /// How strongly connections are drawn, and the one color (0xRRGGBB, or
-    /// negative for none) always drawn in full. The rest is unused.
+    /// negative for none) always drawn in full, then the height of the floor.
+    /// The last is unused.
     pub(crate) style: [f32; 4],
     /// What frames are cleared to and dimmed things fade into (RGB).
     pub(crate) background: [f32; 4],
     /// The color of what is selected (RGB).
     pub(crate) highlight: [f32; 4],
+    /// The middle (x, z) and half extents of what stands on the floor.
+    pub(crate) floor: [f32; 4],
 }
 
 pub(crate) const BACKGROUND: [f32; 3] = [0.027, 0.067, 0.122];
@@ -95,6 +98,7 @@ pub(crate) fn camera_uniform(
         style: [1.0, -1.0, 0.0, 0.0],
         background: opaque(BACKGROUND),
         highlight: opaque(HIGHLIGHT),
+        floor: [0.0; 4],
     }
 }
 

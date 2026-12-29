@@ -13,12 +13,10 @@ use crate::{
 
 /// How close, in world units, connection curves are followed.
 pub(crate) const TOLERANCE: f32 = 0.01;
-/// Where on a box's height its connections join it, as a share of the box's
-/// half height above the base (schemas) or the top (workflows). A share,
-/// because a large graph is scaled down until any fixed distance would leave
-/// the connections hanging in the air.
+/// How far above a table's base its connections join it, as a share of the
+/// box's half height. A share, because a large graph is scaled down until any
+/// fixed distance would leave the connections hanging in the air.
 const BASE_CLEARANCE: f32 = 0.08;
-const TOP_CLEARANCE: f32 = 0.02;
 /// How far apart, in arrowhead widths, connections joining the same two boxes
 /// run, where the boxes are wide enough.
 const STRAND_GAP: f32 = 1.25;
@@ -269,11 +267,11 @@ impl GraphView {
             .collect()
     }
 
-    /// Where a connection starts and ends: on the edges of its boxes. In a
+    /// Where a connection starts and ends: on the sides of its boxes. In a
     /// schema, whose tables are tall, on the bottom edges, so that it runs
     /// along the ground and the tables hide it where it passes behind them. In
-    /// a workflow, whose steps are flat and stand close, on the top edges,
-    /// where it stays in sight. Connections joining the same two boxes run
+    /// a workflow, whose steps are flat and stand close, halfway up, so that
+    /// an arrow meets the middle of the side it points at. Connections joining the same two boxes run
     /// side by side.
     pub fn link_ends(&self, link: usize) -> Option<(Vec3, Vec3)> {
         let path = self.link_path(link)?;
@@ -309,7 +307,7 @@ impl GraphView {
     fn link_height(&self, transform: Transform) -> f32 {
         let share = match self.source {
             Source::Schema(_) => BASE_CLEARANCE - 1.0,
-            Source::Workflow(_) => TOP_CLEARANCE + 1.0,
+            Source::Workflow(_) => 0.0,
         };
         transform.translation[1] + transform.scale[1].abs() * share
     }
@@ -801,11 +799,8 @@ mod tests {
     }
 
     #[test]
-    fn connections_join_tables_at_the_bottom_and_steps_at_the_top() {
-        for (view, side) in [
-            (schema(), BASE_CLEARANCE - 1.0),
-            (workflow(), TOP_CLEARANCE + 1.0),
-        ] {
+    fn connections_join_tables_at_the_bottom_and_steps_halfway_up() {
+        for (view, side) in [(schema(), BASE_CLEARANCE - 1.0), (workflow(), 0.0)] {
             for link in 0..view.link_count() {
                 let (from, to) = view.link(link).expect("link");
                 let (start, end) = view.link_ends(link).expect("ends");

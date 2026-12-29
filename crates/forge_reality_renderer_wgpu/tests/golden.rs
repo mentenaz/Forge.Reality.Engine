@@ -240,7 +240,12 @@ fn shadows_under_boxes_on_a_floor() -> anyhow::Result<()> {
     renderer.set_smoothing(true);
     upload(&mut renderer, &boxes())?;
     renderer.set_dimmed_objects(&[false, false, false, false, true])?;
-    check_scene("shadows", &renderer, &camera())
+    check_scene("shadows", &renderer, &camera())?;
+    // Without the box that served as one, on the renderer's own floor.
+    renderer.set_theme_colors(GraphTheme::DARK.background, GraphTheme::DARK.marked);
+    renderer.set_floor_visible(true);
+    upload(&mut renderer, &boxes()[1..])?;
+    check_scene("floor", &renderer, &camera())
 }
 
 /// The example workflow as the viewer draws it, with a step selected.
@@ -259,6 +264,7 @@ fn the_example_workflow() -> anyhow::Result<()> {
     let mut renderer = renderer()?;
     renderer.set_edges_visible(true);
     renderer.set_shadows_visible(true);
+    renderer.set_floor_visible(true);
     renderer.set_smoothing(true);
     let view = state.view();
     let meshes = (0..view.node_count())
