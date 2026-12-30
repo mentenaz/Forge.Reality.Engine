@@ -67,8 +67,14 @@ const ROAD_COLOR: u32 = 0xffc94d;
 const STREET_COLOR: u32 = 0x3a404c;
 const LOT_COLOR: u32 = 0x8d96a6;
 const GRASS_COLOR: u32 = 0x3f7d4c;
-const LEAF_COLORS: [u32; 3] = [0x2f9e58, 0x4caf50, 0x7cb342];
-const TRUNK_COLOR: u32 = 0x7a5537;
+/// Three shades of leaf for each kind of crown, and of needle for pines.
+const LEAF_SHADES: [[u32; 3]; 3] = [
+    [0x2f7d3f, 0x3a9149, 0x276b37],
+    [0x4f9a3a, 0x64ad45, 0x428532],
+    [0x6f9b2f, 0x84b03a, 0x5d8628],
+];
+const PINE_SHADES: [u32; 3] = [0x1f5c46, 0x276b52, 0x194d3b];
+const TRUNK_SHADES: [u32; 3] = [0x6e4b30, 0x7d573a, 0x5c3e28];
 const PATH_COLOR: u32 = 0xb9aa8c;
 const WATER_COLOR: u32 = 0x3b9fd6;
 /// Half the width of a tree's trunk.
@@ -248,25 +254,70 @@ impl Town {
                 continue;
             }
             let [x, z] = at(place);
-            let size = 1.0 + ((seed + number * 2) % 3) as f32 * 0.35;
-            self.meshes.push(slab(
-                [x - HALF_TRUNK, z - HALF_TRUNK],
-                [x + HALF_TRUNK, z + HALF_TRUNK],
-                [0.12, 2.4 * size],
-                TRUNK_COLOR,
-            ));
-            self.meshes.push((
-                pyramid(LEAF_COLORS[(seed + number) % LEAF_COLORS.len()])?,
-                Transform::new(
-                    [x, (2.4 + 1.5) * size, z],
-                    [0.0; 3],
-                    [1.3 * size, 1.5 * size, 1.3 * size],
-                ),
-            ));
+            let size = 0.9 + ((seed + number * 2) % 4) as f32 * 0.2;
+            self.tree([x, z], size, seed * 5 + number)?;
             self.footprints.push(Footprint {
                 min: [x - HALF_TRUNK, z - HALF_TRUNK],
                 max: [x + HALF_TRUNK, z + HALF_TRUNK],
             });
+        }
+        Ok(())
+    }
+
+    /// A tree standing at `[x, z]`: every third one a pine, the others with
+    /// a rounded crown of a few clumps. `seed` picks which.
+    fn tree(&mut self, [x, z]: [f32; 2], size: f32, seed: usize) -> anyhow::Result<()> {
+        let turn = seed as f32 * 2.4;
+        let mut add = |mesh: Mesh, at: [f32; 3], tilt: [f32; 3], scale: [f32; 3]| {
+            let place = [x + at[0] * size, at[1] * size, z + at[2] * size];
+            self.meshes.push((
+                mesh,
+                Transform::new(place, tilt, scale.map(|value| value * size)),
+            ));
+        };
+        if seed.is_multiple_of(3) {
+            add(trunk()?, [0.0, 1.4, 0.0], [0.0; 3], [0.26, 1.4, 0.26]);
+            // Tiers, each narrower and higher than the one below.
+            for (number, (height, width)) in [(3.0, 1.7), (3.9, 1.35), (4.8, 0.95)]
+                .into_iter()
+                .enumerate()
+            {
+                add(
+                    pine_tier()?,
+                    [0.0, height, 0.0],
+                    [0.0, turn + number as f32, 0.0],
+                    [width, 0.95, width],
+                );
+            }
+            return Ok(());
+        }
+        let shades = LEAF_SHADES[seed % LEAF_SHADES.len()];
+        add(trunk()?, [0.0, 1.5, 0.0], [0.0; 3], [0.3, 1.5, 0.3]);
+        // Two branches leaning out into the crown.
+        for side in [-1.0_f32, 1.0] {
+            let (sin, cos) = turn.sin_cos();
+            add(
+                trunk()?,
+                [side * cos * 0.45, 3.0, -side * sin * 0.45],
+                [0.0, turn, -side * 0.6],
+                [0.12, 0.8, 0.12],
+            );
+        }
+        // Where each clump is, and how wide and tall.
+        let clumps = [
+            ([0.0, 4.5, 0.0], [1.45, 1.25]),
+            ([1.0, 3.8, 0.3], [1.0, 0.85]),
+            ([-0.85, 3.75, 0.55], [1.05, 0.85]),
+            ([-0.2, 3.9, -0.95], [1.0, 0.9]),
+        ];
+        for (number, ([cx, cy, cz], [width, tall])) in clumps.into_iter().enumerate() {
+            let (sin, cos) = turn.sin_cos();
+            add(
+                foliage((seed + number) as u32 % 4, shades)?,
+                [cx * cos + cz * sin, cy, cz * cos - cx * sin],
+                [0.0, turn + number as f32 * 1.7, 0.0],
+                [width, tall, width],
+            );
         }
         Ok(())
     }
@@ -323,23 +374,127 @@ impl Town {
     }
 }
 
-/// A four-sided point from -1 to 1 each way: the crown of a tree.
-fn pyramid(color: u32) -> anyhow::Result<Mesh> {
-    let vertices = vec![
-        [-1.0, -1.0, -1.0],
-        [1.0, -1.0, -1.0],
-        [1.0, -1.0, 1.0],
-        [-1.0, -1.0, 1.0],
-        [0.0, 1.0, 0.0],
+/// A number from 0 to 1 that looks random and is always the same for `n`.
+fn noise(n: u32) -> f32 {
+    (n.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_535.0
+}
+
+/// An uneven ball about 1 in radius: a clump of leaves, each facet in one of
+/// `shades`. `shape` picks how it is uneven.
+fn foliage(shape: u32, shades: [u32; 3]) -> anyhow::Result<Mesh> {
+    let t = std::f32::consts::GOLDEN_RATIO;
+    let mut vertices: Vec<[f32; 3]> = vec![
+        [-1.0, t, 0.0],
+        [1.0, t, 0.0],
+        [-1.0, -t, 0.0],
+        [1.0, -t, 0.0],
+        [0.0, -1.0, t],
+        [0.0, 1.0, t],
+        [0.0, -1.0, -t],
+        [0.0, 1.0, -t],
+        [t, 0.0, -1.0],
+        [t, 0.0, 1.0],
+        [-t, 0.0, -1.0],
+        [-t, 0.0, 1.0],
     ];
-    let faces = [
-        vec![0, 1, 2, 3],
-        vec![3, 2, 4],
-        vec![2, 1, 4],
-        vec![1, 0, 4],
-        vec![0, 3, 4],
+    let sides = [
+        [0, 11, 5],
+        [0, 5, 1],
+        [0, 1, 7],
+        [0, 7, 10],
+        [0, 10, 11],
+        [1, 5, 9],
+        [5, 11, 4],
+        [11, 10, 2],
+        [10, 7, 6],
+        [7, 1, 8],
+        [3, 9, 4],
+        [3, 4, 2],
+        [3, 2, 6],
+        [3, 6, 8],
+        [3, 8, 9],
+        [4, 9, 5],
+        [2, 4, 11],
+        [6, 2, 10],
+        [8, 6, 7],
+        [9, 8, 1],
     ];
-    let faces = faces.map(|corners| MeshFace::new(corners, color)).to_vec();
+    // Each triangle into four, with new corners half way along the edges.
+    let mut middles = std::collections::HashMap::new();
+    let mut triangles = Vec::new();
+    for [a, b, c] in sides {
+        let mut middle = |i: usize, j: usize| {
+            *middles.entry((i.min(j), i.max(j))).or_insert_with(|| {
+                let (p, q) = (vertices[i], vertices[j]);
+                vertices.push([0, 1, 2].map(|axis| (p[axis] + q[axis]) / 2.0));
+                vertices.len() - 1
+            })
+        };
+        let (ab, bc, ca) = (middle(a, b), middle(b, c), middle(c, a));
+        triangles.extend([[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]);
+    }
+    // Out to the ball, some corners further than others.
+    for (number, vertex) in vertices.iter_mut().enumerate() {
+        let length = vertex.iter().map(|value| value * value).sum::<f32>().sqrt();
+        let reach = 0.78 + 0.42 * noise(number as u32 * 7 + shape * 131 + 1);
+        *vertex = vertex.map(|value| value / length * reach);
+    }
+    let faces = triangles
+        .into_iter()
+        .enumerate()
+        .map(|(number, corners)| {
+            let shade = noise(number as u32 * 13 + shape + 5) * 2.999;
+            MeshFace::new(corners.to_vec(), shades[shade as usize % 3])
+        })
+        .collect();
+    Ok(Mesh::new(vertices, faces)?)
+}
+
+/// Points round a circle at a height, every other one drawn in by `jag`.
+fn ring(count: usize, height: f32, radius: f32, jag: f32) -> Vec<[f32; 3]> {
+    (0..count)
+        .map(|i| {
+            let (sin, cos) = (i as f32 / count as f32 * std::f32::consts::TAU).sin_cos();
+            let out = if i % 2 == 0 { radius } else { radius * jag };
+            [cos * out, height, sin * out]
+        })
+        .collect()
+}
+
+/// A trunk or branch from -1 to 1 in height, narrowing upwards.
+fn trunk() -> anyhow::Result<Mesh> {
+    const SIDES: usize = 7;
+    let mut vertices = ring(SIDES, -1.0, 1.0, 1.0);
+    vertices.extend(ring(SIDES, 1.0, 0.6, 1.0));
+    let mut faces: Vec<MeshFace> = (0..SIDES)
+        .map(|i| {
+            let next = (i + 1) % SIDES;
+            MeshFace::new(vec![next, i, SIDES + i, SIDES + next], TRUNK_SHADES[i % 3])
+        })
+        .collect();
+    faces.push(MeshFace::new(
+        (SIDES..2 * SIDES).rev().collect::<Vec<_>>(),
+        TRUNK_SHADES[0],
+    ));
+    Ok(Mesh::new(vertices, faces)?)
+}
+
+/// One tier of a pine: a cone with a jagged edge, from -1 to 1 in height.
+fn pine_tier() -> anyhow::Result<Mesh> {
+    const POINTS: usize = 14;
+    let mut vertices = ring(POINTS, -1.0, 1.0, 0.72);
+    // The tip, and the middle of the underside.
+    vertices.push([0.0, 1.0, 0.0]);
+    vertices.push([0.0, -0.6, 0.0]);
+    let faces = (0..POINTS)
+        .flat_map(|i| {
+            let next = (i + 1) % POINTS;
+            [
+                MeshFace::new(vec![next, i, POINTS], PINE_SHADES[i % 2]),
+                MeshFace::new(vec![POINTS + 1, i, next], PINE_SHADES[2]),
+            ]
+        })
+        .collect();
     Ok(Mesh::new(vertices, faces)?)
 }
 

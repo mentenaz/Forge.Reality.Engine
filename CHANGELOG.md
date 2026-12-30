@@ -19,7 +19,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - `Walker` and `Footprint` in the engine: standing and walking at eye level, not passing through
   things. `examples/gpui_demo/examples/walk.rs` shows a database schema as a town to walk about in,
   a floor of windows for each column, on city blocks with relations running along the streets
-  and parks on the empty blocks.
+  and parks of broadleaf trees and pines on the empty blocks.
 
 ### Fitting the view
 
