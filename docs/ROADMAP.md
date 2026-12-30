@@ -192,8 +192,12 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
   - `forge-reality-graph-gpui`, maximised (1920x1009), turning the view: a 5000-table schema and a
     3007-node workflow both had a median frame of 16.7 ms (60 frames a second), of which rendering
     and reading back took 7.3 and 6.2 ms. Their boxes are cubes, so there is nothing simpler to
-    draw instead. 36 and 50 of 240 frames were late; the cause was not found, and the machine was
-    short of memory at the time.
+    draw instead. The mean frame was 17.4 and 18.2 ms, so some refreshes were missed; the machine
+    was short of memory at the time, which may be why.
+  - Measured again the same day, three runs of each: mean 16.7 to 16.9 ms. 41 to 52 of 240 frames
+    were over 17.5 ms, but only 0 to 3 were 25 ms or more, a missed refresh. The rest was jitter
+    in when frames were noted, often with an early frame beside it. `--measure` now counts a frame
+    as late from 25 ms.
   - GPU time alone for the same two scenes, offscreen at 1600x900: 0.6 to 2.3 ms.
   - It would help with many detailed meshes. GPU time, offscreen at 1600x900, spheres with outlines:
 

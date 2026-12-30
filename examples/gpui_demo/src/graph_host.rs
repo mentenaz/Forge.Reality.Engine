@@ -99,6 +99,10 @@ const PREVIEW_SIZE: [usize; 2] = [400, 200];
 const DEFAULT_FILE: &str = "examples/workflows/Order_Processing.flow.json";
 const WARMUP_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 240;
+/// A frame this long after the one before missed a refresh of a 60 Hz screen:
+/// one and a half refreshes. Anything shorter is jitter in when the frame was
+/// noted, which an early frame beside it makes up for.
+const LATE_FRAME: Duration = Duration::from_millis(25);
 /// Windows narrower than this wrap the key help.
 const HELP_ONE_LINE: f32 = 830.0;
 const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   Shift+click/drag select   M map   L light/dark   right click menu";
@@ -760,7 +764,7 @@ impl Host {
             let count = measurement.intervals.len();
             let mean = measurement.intervals.iter().sum::<Duration>() / count as u32;
             println!(
-                "{nodes} nodes in GPUI at {}x{}: frame interval mean {:.2} ms, median {:.2} ms, p99 {:.2} ms | render and read back median {:.2} ms, p99 {:.2} ms | build elements median {:.2} ms | late {}/{count}",
+                "{nodes} nodes in GPUI at {}x{}: frame interval mean {:.2} ms, median {:.2} ms, p99 {:.2} ms | render and read back median {:.2} ms, p99 {:.2} ms | build elements median {:.2} ms | late (25 ms or more) {}/{count}",
                 size[0],
                 size[1],
                 mean.as_secs_f64() * 1000.0,
@@ -772,7 +776,7 @@ impl Host {
                 measurement
                     .intervals
                     .iter()
-                    .filter(|interval| **interval > Duration::from_micros(17_500))
+                    .filter(|interval| **interval >= LATE_FRAME)
                     .count(),
             );
             cx.quit();
