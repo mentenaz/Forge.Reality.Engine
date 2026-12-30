@@ -12,6 +12,8 @@ engine.
 - `crates/forge_reality_engine` contains GPUI-independent geometry code.
 - `crates/forge_reality_generator` writes large workflow and schema test inputs
   (see `forge-reality-generate --help` in its source); it depends only on the engine.
+- `crates/forge_reality_viewer` is the GPUI view of schemas and workflows, as a
+  library that another application can show.
 - `examples/gpui_demo` is the desktop demo and depends on both the engine
   crate and GPUI.
 - The engine's `Camera` stores yaw, pitch, roll, and zoom, provides front,
@@ -96,9 +98,9 @@ engine.
   `examples/workflows/` include the script and HTTP companion folders.
 - `graph_view.rs`, `graph_session.rs` and the other `graph_*.rs` modules show a
   schema or a workflow as boxes and connections (`GraphView`) and hold what is
-  selected, dimmed and moved (`GraphState`). The `forge-reality-graph-gpui`
-  binary in `examples/gpui_demo` draws it with the WGPU renderer inside GPUI,
-  read-only. It replaced the earlier CPU-painted schema and workflow viewers on
+  selected, dimmed and moved (`GraphState`). The `forge-reality-viewer` crate
+  draws it with the WGPU renderer inside GPUI, read-only, and
+  `forge-reality-graph-gpui` in `examples/gpui_demo` is the app around it. It replaced the earlier CPU-painted schema and workflow viewers on
   5 December 2026; see `docs/GPUI_INTEGRATION.md`.
 - The demo starts focused and supports pointer orbit, wheel zoom, view
   presets (which pause auto-rotation), grid toggle, keyboard rotation,

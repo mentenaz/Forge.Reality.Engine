@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 
-use crate::bounded_read::read_text;
+use forge_reality_viewer::read_text;
 
 /// A longer file than this is not one the viewer wrote.
 const MAX_BYTES: usize = 4096;

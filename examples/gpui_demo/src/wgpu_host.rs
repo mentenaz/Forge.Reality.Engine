@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Shows frames from the WGPU renderer inside a GPUI window.
 
-mod bounded_read;
-#[path = "gpu_frames.rs"]
-mod gpu_frames;
-
 use std::time::Duration;
 use std::{
     path::{Path, PathBuf},
@@ -14,7 +10,7 @@ use std::{
 use anyhow::{Context as _, ensure};
 use forge_reality_engine::{Camera, Mesh, StressSceneObject, Transform, limits, parse_obj};
 use forge_reality_renderer_wgpu::GpuMeshRenderer;
-use gpu_frames::Frames;
+use forge_reality_viewer::Frames;
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, FocusHandle, Focusable, FontWeight,
     ImageSource, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -598,7 +594,7 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> anyhow::Resul
 }
 
 fn load_obj_scene(path: &Path) -> anyhow::Result<Vec<StressSceneObject>> {
-    let source = bounded_read::read_text(path, limits::MAX_OBJ_BYTES)?;
+    let source = forge_reality_viewer::read_text(path, limits::MAX_OBJ_BYTES)?;
     let (obj_name, mesh) = parse_obj(&source)
         .with_context(|| format!("Could not parse OBJ file {}", path.display()))?;
     let fallback_name = path

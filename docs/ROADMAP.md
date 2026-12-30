@@ -291,8 +291,8 @@ renderer's CPU timings are directional only (see `ENGINE_CONTEXT.md`).
 | D2 | Text in 3D: an existing text-rendering library, or an own glyph or signed-distance atlas | Before M3 text | **Decided 30 Dec 2026: neither.** Names stay GPUI text over the picture. |
 | D3 | Licence of new crates. Today the workspace is GPL-3.0-or-later; Forge Super's vendored `gpui_flow` is MIT | Before moving any code between them | If the goal is a library other Rust developers can use, GPL limits adoption. Do not silently change an existing crate's licence. |
 | D4 | GPUI integration path | After the M5 spike | **Decided 5 Dec 2026: keep readback.** It holds 60 fps at the sizes measured and needs nothing unsafe or platform-specific. Revisit for windows of 2560x1440 or more, several 3D views at once, or if power use matters. |
-| D5 | Where a future graph core lives: this repository or Forge Super | Before the domain stage | Suggested: inside Forge Super first, with no GPUI or WGPU dependency. |
-| D6 | The `wgpu` pin | Ongoing | Keep it identical to Forge Super's. Move to a release when the one Forge Super uses allows it. |
+| D5 | Where a future graph core lives: this repository or Forge Super | Before the domain stage | **Decided 30 Dec 2026: this repository**, as a standalone app and libraries that Forge Super takes in its `Cargo.toml`. The view is `forge-reality-viewer`. |
+| D6 | The `wgpu` pin | Ongoing | A Git revision. Forge Super's GPUI uses the released `wgpu` 31, which a Windows build leaves out, so only Linux and macOS would build two. |
 
 ## 8. Risks
 

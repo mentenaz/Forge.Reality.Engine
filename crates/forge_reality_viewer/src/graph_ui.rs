@@ -21,7 +21,7 @@ use gpui_component::{
     tag::Tag,
 };
 
-use crate::Host;
+use crate::Viewer;
 
 /// The handles of the x, y and z axes, and the ring that turns.
 const AXIS_COLORS: [u32; 3] = [0xe5484d, 0x46a758, 0x3b82f6];
@@ -408,7 +408,7 @@ pub(crate) fn inspector_rows(lines: &[String]) -> Vec<InspectorLine<'_>> {
         .collect()
 }
 
-impl Host {
+impl Viewer {
     /// An unseen child that notes how far down its panel reaches, so that the
     /// scene below the panel keeps its names and its hover.
     fn panel_measure(cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -8,7 +8,11 @@ use std::path::Path;
 use anyhow::{Context as _, ensure};
 
 /// The file's text, or an error if it is longer than `limit` bytes.
-pub(crate) fn read_text(path: &Path, limit: usize) -> anyhow::Result<String> {
+///
+/// # Errors
+///
+/// When the file cannot be read, is not text or is too long.
+pub fn read_text(path: &Path, limit: usize) -> anyhow::Result<String> {
     let context = || format!("Could not read {}", path.display());
     let mut text = String::new();
     std::fs::File::open(path)

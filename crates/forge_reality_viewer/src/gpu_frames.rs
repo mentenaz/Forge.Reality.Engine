@@ -17,6 +17,7 @@ pub struct Frames {
 }
 
 impl Frames {
+    /// The frame to paint now, if one has been shown.
     pub fn current(&self) -> Option<Arc<RenderImage>> {
         self.current.clone()
     }

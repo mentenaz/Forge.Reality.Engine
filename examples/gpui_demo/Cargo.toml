@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 forge_reality_engine.workspace = true
+forge_reality_viewer = { package = "forge-reality-viewer", path = "../../crates/forge_reality_viewer" }
 forge_reality_renderer_wgpu = { package = "forge-reality-renderer-wgpu", path = "../../crates/forge_reality_renderer_wgpu" }
 gpui.workspace = true
 gpui-component.workspace = true

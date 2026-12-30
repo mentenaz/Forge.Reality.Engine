@@ -9,6 +9,11 @@ from `mentenaz/gpui-kit`, and this repository pins the same two revisions, so st
 pins) is done. The compatibility check below and the references to the older layout of Forge Super
 have not been redone.
 
+**Updated 30 December 2026:** D5 is decided. The view is a library in this repository,
+`forge-reality-viewer`, which Forge Super takes in its `Cargo.toml`; only the tab around it belongs in
+Forge Super. It is the demo's viewer moved as it was, so most of section 4.2 is still to do. Sections
+4.1, 4.2 and 7 say what changed.
+
 ## 1. Summary
 
 - **Add a 3D view beside the existing editors. Do not replace `gpui_flow`.** The Designer is an
@@ -76,14 +81,16 @@ forge_reality_renderer_wgpu = { package = "forge-reality-renderer-wgpu", git = "
 Neither depends on GPUI, so there is no cycle with this repository's demo, which depends on Forge
 Super's GPUI.
 
-**The `wgpu` revision must be identical in both repositories**, or Cargo builds two copies. It has
-already moved once (`cddb2f5d` to `40f4aac8`). Each upstream merge that moves it needs a matching
-commit here, then a new `rev` in Forge Super.
+`forge-reality-viewer` comes the same way. It does depend on GPUI, at the revisions Forge Super uses;
+each time Forge Super moves them, this repository has to move too, then the `rev` in Forge Super.
+
+The `wgpu` revisions no longer match: Forge Super's GPUI uses the released `wgpu` 31. A Windows build
+leaves that one out, as GPUI draws with Direct3D there; on Linux and macOS both would be built.
 
 ### 4.2 The new crate: `reality_view`
 
-It holds what is now in `examples/gpui_demo` (about 2,400 lines: `graph_host.rs`, `graph_ui.rs`,
-`gpu_frames.rs`, `flows.rs`, `preview.rs`), reshaped for Forge Super:
+`reality_view` is now `forge-reality-viewer`, in `crates/forge_reality_viewer`. It still expects to
+fill its window, reads files, and sets the `gpui_component` theme. What Forge Super needs of it:
 
 | Forge Super rule or need | Change from the demo |
 |---|---|
@@ -201,8 +208,9 @@ A GPL crate in Forge Super needs a `LICENSE-GPL` link and the matching `license`
 
 ### Where the code lives (roadmap D5)
 
-Suggested: `reality_view` in Forge Super, because it depends on `workspace`, `ui` and the theme.
-The engine and renderer stay here.
+**Decided 30 December 2026: here.** The view, the engine and the renderer are libraries in this
+repository. What depends on `workspace`, `ui` and Forge Super's theme, the `workspace::Item` around
+the view, goes in Forge Super.
 
 ## 8. Stages
 

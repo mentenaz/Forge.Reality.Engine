@@ -14,6 +14,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Viewer library
+
+- The schema and workflow viewer is now a library, `forge-reality-viewer` (`open`, `Viewer`,
+  `ViewerOptions`, `ViewerOutput`), so that another application can show it.
+  `forge-reality-graph-gpui` is the window around it and behaves as before.
+
 ### Materials
 
 - Each object can have a material (`Material`): opacity, shine, sharpness, metal and glow, with

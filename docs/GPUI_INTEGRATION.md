@@ -10,7 +10,7 @@ Read from the GPUI sources at that revision.
 | Platform | GPUI's renderer | Way to hand it a GPU texture |
 |---|---|---|
 | Windows | Its own Direct3D 11 renderer (`gpui_windows`) | None. The `surface` element does not exist there, and `draw_surfaces` is empty. |
-| Linux | `wgpu` (`gpui_wgpu`), the same `wgpu` revision as this renderer | None today: its surface batch does nothing. |
+| Linux | `wgpu` (`gpui_wgpu`), the released `wgpu` 31, not this renderer's revision | None today: its surface batch does nothing. |
 | macOS | Metal (`gpui_apple`) | `surface` takes a `CVPixelBuffer`, but accepts only the two-plane YCbCr video format. The Metal renderer also composites native views. |
 
 So without changing GPUI, a rendered frame can only arrive as an image: render offscreen, read the

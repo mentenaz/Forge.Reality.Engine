@@ -4,6 +4,7 @@ members = [
     "crates/forge_reality_engine",
     "crates/forge_reality_generator",
     "crates/forge_reality_renderer_wgpu",
+    "crates/forge_reality_viewer",
     "examples/gpui_demo",
 ]
 

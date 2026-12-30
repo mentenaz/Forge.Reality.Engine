@@ -96,7 +96,7 @@ mod tests {
     fn order_processing() -> (PathBuf, Workflow) {
         let path = PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../workflows/Order_Processing.flow.json"
+            "/../../examples/workflows/Order_Processing.flow.json"
         ));
         let text = std::fs::read_to_string(&path).expect("fixture exists");
         (path, parse_workflow(&text).expect("fixture is valid"))
