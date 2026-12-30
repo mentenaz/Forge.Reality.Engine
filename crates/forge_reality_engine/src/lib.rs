@@ -410,7 +410,10 @@ impl Camera {
             let camera = Self { zoom, ..*self };
             let lens = camera.lens();
             seen.iter().all(|view| {
-                if lens.distance - view.z <= lens.near {
+                // Both what clips and what `is_behind_near_plane` leaves out,
+                // which reaches further from the camera.
+                let ahead = lens.distance - view.z;
+                if ahead <= lens.near || ahead / (2.0 * lens.distance) <= NEAR_CULL_DEPTH {
                     return false;
                 }
                 let [x, y] = camera.project_view_point(view.to_array(), width, height);
@@ -1054,6 +1057,28 @@ mod tests {
             result,
             Err(InvalidMeshFace::TooFewVertices { face_index: 0 })
         );
+    }
+
+    #[test]
+    fn a_fitted_view_leaves_no_point_too_near_to_be_drawn() {
+        // Found by the property tests: one point ended up past the near
+        // distance but inside the part that is not drawn.
+        let points = [
+            [17.190_624, 8.052_962, -16.628_977],
+            [-19.261_572, -11.540_603, 0.0],
+            [0.0, 0.0, 5.418_366],
+        ];
+        let mut camera = super::Camera {
+            yaw: 4.166_714_7,
+            pitch: 0.428_217_5,
+            projection: super::Projection::for_scene(40.0),
+            zoom: 1.0,
+            ..super::Camera::front()
+        };
+        camera.fit_to_points(&points, 1200.0, 800.0, 0.1);
+        for point in points {
+            assert!(!camera.is_behind_near_plane(point), "{point:?} is behind");
+        }
     }
 
     #[test]

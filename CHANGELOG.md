@@ -14,6 +14,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Fitting the view
+
+- Fitting the view to a large scene could leave a point just in front of the camera that was then not
+  drawn (`Camera::fit_to_points`).
+
 ### Viewer library
 
 - The schema and workflow viewer is now a library, `forge-reality-viewer` (`open`, `Viewer`,
