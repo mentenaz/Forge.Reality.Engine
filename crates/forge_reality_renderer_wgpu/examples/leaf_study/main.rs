@@ -6,11 +6,15 @@
 //!
 //! Drag to turn it, right-drag to move the lamp, scroll to come nearer. Keys
 //! 1 to 6 add one thing at a time; T changes between the twig and one leaf.
+//! W stops and starts the wind, the up and down arrows change its strength.
 
 mod leaf;
 mod twig;
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context as _;
 use twig::Placing;
@@ -43,6 +47,8 @@ struct Uniforms {
     light: [f32; 4],
     stage: [f32; 4],
     lamp_view: [[f32; 4]; 4],
+    wind: [f32; 4],
+    stalk_end: [f32; 4],
 }
 
 struct Study {
@@ -70,6 +76,10 @@ struct Study {
     shadow_map: wgpu::TextureView,
     /// The twig, or one leaf on its own.
     twig: bool,
+    windy: bool,
+    /// How hard it blows when it does; 1 is a breeze.
+    strength: f32,
+    started: Instant,
     /// Multisampled colour and depth, the size of the window.
     targets: (wgpu::TextureView, wgpu::TextureView),
     /// The eye and the lamp, each as turn and height in radians.
@@ -320,6 +330,7 @@ impl Study {
         let targets = targets(&device, &configuration, format);
         println!("Drag: turn | Right drag: lamp | Scroll: nearer | Keys 1-6: add detail");
         println!("T: twig or one leaf | B: lamp behind | R: start again | Esc: close");
+        println!("W: wind on or off | Up/Down: stronger or gentler");
 
         let mut study = Self {
             window,
@@ -342,6 +353,9 @@ impl Study {
             shadow_bindings,
             shadow_map,
             twig: true,
+            windy: true,
+            strength: 1.0,
+            started: Instant::now(),
             targets,
             view: [0.0; 2],
             lamp: [0.0; 2],
@@ -358,6 +372,8 @@ impl Study {
         self.view = [0.25, 0.08];
         self.lamp = [-0.65, 0.6];
         self.distance = if self.twig { 15.0 } else { 4.4 };
+        self.windy = true;
+        self.strength = 1.0;
         self.set_stage(STAGES.len());
     }
 
@@ -407,6 +423,16 @@ impl Study {
             light: [light[0], light[1], light[2], 0.0],
             stage: [self.stage as f32, 0.0, 0.0, 0.0],
             lamp_view: lamp_view(light, target, reach),
+            wind: [
+                self.started.elapsed().as_secs_f32(),
+                if self.windy { self.strength } else { 0.0 },
+                if self.twig { 1.0 } else { 0.0 },
+                0.0,
+            ],
+            stalk_end: {
+                let [x, y, z] = leaf::stalk_end();
+                [x, y, z, 0.0]
+            },
         };
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -524,6 +550,16 @@ impl Study {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 match event.logical_key {
                     Key::Character(key) if key.eq_ignore_ascii_case("r") => self.reset(),
+                    Key::Character(key) if key.eq_ignore_ascii_case("w") => {
+                        self.windy = !self.windy;
+                    }
+                    Key::Named(NamedKey::ArrowUp) => {
+                        self.windy = true;
+                        self.strength = (self.strength + 0.25).min(3.0);
+                    }
+                    Key::Named(NamedKey::ArrowDown) => {
+                        self.strength = (self.strength - 0.25).max(0.25);
+                    }
                     Key::Character(key) if key.eq_ignore_ascii_case("t") => {
                         self.twig = !self.twig;
                         self.reset();
@@ -731,6 +767,19 @@ impl ApplicationHandler for App {
                 self.failed = Some(error);
                 event_loop.exit();
             }
+        }
+    }
+
+    // With wind there is always a new picture to draw, about 60 a second.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        match &self.study {
+            Some(study) if study.windy => {
+                study.window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    Instant::now() + Duration::from_millis(16),
+                ));
+            }
+            _ => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 

@@ -9,6 +9,10 @@ struct Scene {
     stage: vec4<f32>,
     // The lamp's own view, for shadows.
     lamp_view: mat4x4<f32>,
+    // x: seconds, y: how hard it blows, z: 1 if the twig sways.
+    wind: vec4<f32>,
+    // Where a leaf's stalk ends, which it flutters about.
+    stalk_end: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -48,6 +52,30 @@ fn leaf_vertex(corner: Corner) -> Varying {
     return place(corner);
 }
 
+// How hard the wind is blowing just now: it comes in gusts.
+fn gust() -> f32 {
+    let t = scene.wind.x;
+    return scene.wind.y * (0.6 + 0.4 * sin(t * 0.7) * sin(t * 0.29 + 1.0));
+}
+
+// Turns `v` about an axis of length 1.
+fn turn(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
+    return v * cos(angle) + cross(axis, v) * sin(angle) + axis * dot(axis, v) * (1.0 - cos(angle));
+}
+
+// The twig bends from its thick end, further the further out. Everything at
+// one place moves alike, so the leaves stay on the wood.
+fn sway(world: vec3<f32>) -> vec3<f32> {
+    let out = length(world.xy - vec2<f32>(-2.7, -2.9)) / 6.5;
+    let t = scene.wind.x;
+    let way = vec3<f32>(
+        0.75 * sin(t * 1.7) + 0.35 * sin(t * 3.1 + 1.0),
+        -0.35 * sin(t * 1.7 + 0.6),
+        0.6 * sin(t * 1.3 + 2.0) + 0.3 * sin(t * 2.6),
+    );
+    return world + way * out * out * gust() * 0.22 * scene.wind.z;
+}
+
 // The corner of one leaf where it hangs, as the eye or the lamp wants it.
 fn place(corner: Corner) -> Varying {
     let width = corner.across.w;
@@ -59,11 +87,25 @@ fn place(corner: Corner) -> Varying {
     at.z += corner.face.w * up * up * 0.25;
     var normal = corner.normal;
     normal.y -= normal.z * corner.face.w * up * 0.5;
+    var tangent = corner.tangent;
+    if corner.uv.x > -1.5 {
+        // Each leaf twists and nods on its stalk, in its own time.
+        let phase = dot(corner.place.xyz, vec3<f32>(3.1, 5.7, 2.3));
+        let t = scene.wind.x;
+        let twist = gust() * (0.22 * sin(t * 5.3 + phase) + 0.1 * sin(t * 11.0 + phase * 2.0));
+        let nod = gust() * 0.14 * sin(t * 3.9 + phase * 1.7);
+        let pivot = scene.stalk_end.xyz;
+        let y = vec3<f32>(0.0, 1.0, 0.0);
+        let x = vec3<f32>(1.0, 0.0, 0.0);
+        at = turn(turn(at - pivot, y, twist), x, nod) + pivot;
+        normal = turn(turn(normal, y, twist), x, nod);
+        tangent = turn(turn(tangent, y, twist), x, nod);
+    }
     var out: Varying;
-    out.world = axes * (at * vec3<f32>(width * size, size, size)) + corner.place.xyz;
+    out.world = sway(axes * (at * vec3<f32>(width * size, size, size)) + corner.place.xyz);
     out.clip = scene.view_projection * vec4<f32>(out.world, 1.0);
     out.normal = axes * (normal / vec3<f32>(width, 1.0, 1.0));
-    out.tangent = axes * (corner.tangent * vec3<f32>(width, 1.0, 1.0));
+    out.tangent = axes * (tangent * vec3<f32>(width, 1.0, 1.0));
     out.uv = corner.uv;
     out.look = corner.look.xyz;
     return out;
