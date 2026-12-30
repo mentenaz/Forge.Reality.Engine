@@ -447,6 +447,8 @@ struct Host {
     press: Option<Press>,
     search: SearchBox,
     searching: bool,
+    /// Where the panel on the right ended when it was last laid out.
+    panel_bottom: f32,
     /// The text field of the search panel.
     query_input: Entity<InputState>,
     _query_changes: Subscription,
@@ -525,6 +527,7 @@ impl Host {
             window: ([0.0; 2], 1.0),
             revision: 0,
             pending: Changes::default(),
+            panel_bottom: 0.0,
             light: false,
             theme_choice: None,
             details: Vec::new(),
@@ -1540,8 +1543,10 @@ impl Host {
     /// Finds the box or connection under the pointer, if the pointer is over
     /// the scene: what a click there would select.
     fn update_hover(&mut self, cx: &mut Context<Self>) {
-        let under_panel = (self.searching || self.picker.is_some() || self.state.has_selection())
-            && self.pointer[0] >= self.window.0[0] - PANEL_WIDTH - PANEL_MARGIN;
+        let [x, y] = self.pointer;
+        let under_panel = self
+            .panel_corner()
+            .is_some_and(|corner| covers(corner, x, y));
         let blocked = self.menu.is_some()
             || under_panel
             || self.map().is_some_and(|map| map.contains(self.pointer));
@@ -1614,8 +1619,7 @@ impl Host {
         let font = LABEL_FONT.map(|value| value * shown.scale);
         let [width, height] = shown.size.map(|value| value as f32);
         let map = self.map().map(|map| map.area());
-        let panel_left = (self.searching || self.state.has_selection())
-            .then(|| self.window.0[0] - PANEL_WIDTH - PANEL_MARGIN);
+        let panel = self.panel_corner();
         self.state
             .view()
             .labels(&shown.camera, width, height, font, MAX_LABELS)
@@ -1629,10 +1633,26 @@ impl Host {
                 let under_map = map.is_some_and(|[left, top, edge, bottom]| {
                     right > left && *x < edge && y + LABEL_FONT[1] > top && *y < bottom
                 });
-                !under_map && panel_left.is_none_or(|left| right < left)
+                !under_map && !panel.is_some_and(|corner| covers(corner, right, *y))
             })
             .collect()
     }
+
+    /// The bottom left corner of the panel on the right, if one is open.
+    fn panel_corner(&self) -> Option<[f32; 2]> {
+        (self.searching || self.picker.is_some() || self.state.has_selection()).then(|| {
+            [
+                self.window.0[0] - PANEL_WIDTH - PANEL_MARGIN,
+                self.panel_bottom,
+            ]
+        })
+    }
+}
+
+/// Whether a point, or a name starting at height `y` and reaching right to `x`,
+/// is under the panel with this bottom left corner.
+fn covers([left, bottom]: [f32; 2], x: f32, y: f32) -> bool {
+    x >= left && y < bottom
 }
 
 /// The event telling a host what is now selected in a workflow; `None` for a
@@ -2032,6 +2052,14 @@ fn is_light(appearance: WindowAppearance) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_covers_only_what_is_beside_and_above_its_bottom_edge() {
+        let corner = [800.0, 300.0];
+        assert!(covers(corner, 850.0, 100.0), "under the panel");
+        assert!(!covers(corner, 850.0, 300.0), "below it");
+        assert!(!covers(corner, 799.0, 100.0), "left of it");
+    }
 
     fn example() -> GraphState {
         let path =

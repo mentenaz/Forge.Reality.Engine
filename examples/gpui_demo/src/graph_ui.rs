@@ -409,6 +409,32 @@ pub(crate) fn inspector_rows(lines: &[String]) -> Vec<InspectorLine<'_>> {
 }
 
 impl Host {
+    /// An unseen child that notes how far down its panel reaches, so that the
+    /// scene below the panel keeps its names and its hover.
+    fn panel_measure(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let host = cx.entity();
+        canvas(
+            move |bounds, _, cx| {
+                // The child fills the panel up to its border.
+                let bottom = bounds.bottom().as_f32() + 1.0;
+                // Once this frame is laid out, and only if it moved.
+                cx.defer(move |cx| {
+                    host.update(cx, |host, cx| {
+                        if host.panel_bottom != bottom {
+                            host.panel_bottom = bottom;
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     pub(crate) fn inspector_element(&self, height: f32, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette();
         // The first line says what is selected; a node's second is its name.
@@ -467,6 +493,7 @@ impl Host {
             .flex()
             .flex_col()
             .gap_1()
+            .child(Self::panel_measure(cx))
             .child(header)
             .children(title.map(|title| div().text_size(px(15.0)).child(title)))
             .child(
@@ -496,6 +523,7 @@ impl Host {
         let lines = self.search.lines(rows);
         panel(("search", 0), height, palette)
             .overflow_hidden()
+            .child(Self::panel_measure(cx))
             .on_scroll(cx.listener(Self::scroll_search))
             // These keys work the list, so take them before the text field.
             .capture_action(cx.listener(|host, _: &MoveUp, _, cx| host.step_search(-1, cx)))
@@ -568,6 +596,7 @@ impl Host {
         let first = (cursor + 1).saturating_sub(rows);
         panel(("flows", 0), height, palette)
             .overflow_hidden()
+            .child(Self::panel_measure(cx))
             .child(div().text_color(rgb(palette.title)).child("WORKFLOWS"))
             .children(
                 self.flows
