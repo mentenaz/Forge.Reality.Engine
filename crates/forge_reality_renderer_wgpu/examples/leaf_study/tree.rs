@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The whole tree: a trunk, limbs spiralling up it, and the ground.
+//! The whole tree: a trunk, limbs spiralling up it, and the ground. Every
+//! limb is sized to reach the same rounded outline, which is the crown.
 
 use crate::{
     branch,
@@ -14,20 +15,24 @@ const TRUNK: Curve = [
     [0.2, 22.0, 0.0],
 ];
 
-/// Where each limb leaves the trunk, which way round and how steeply it
-/// rises, and how big it is.
-const LIMBS: [(f32, f32, f32, f32); 10] = [
-    (0.42, 0.2, 0.18, 0.82),
-    (0.50, 2.5, 0.26, 0.80),
-    (0.58, 4.6, 0.30, 0.84),
-    (0.66, 1.3, 0.42, 0.78),
-    (0.74, 3.6, 0.50, 0.76),
-    (0.82, 5.7, 0.58, 0.70),
-    (0.90, 0.8, 0.80, 0.68),
-    (0.96, 2.8, 0.90, 0.66),
-    (1.00, 5.0, 1.10, 0.66),
-    (1.00, 1.9, 1.40, 0.62),
-];
+const LIMBS: u32 = 17;
+/// The middle of the crown, and how far it goes out and up from there.
+const CROWN: [f32; 3] = [0.0, 22.0, 0.0];
+const WIDE: f32 = 17.0;
+const TALL: f32 = 15.0;
+/// How far a limb of size 1 reaches, twigs and all.
+const LIMB_REACH: f32 = 25.0;
+
+/// How far from `base`, going `direction`, the crown's outline is.
+fn to_outline(base: [f32; 3], direction: [f32; 3]) -> f32 {
+    let radii = [WIDE, TALL, WIDE];
+    // In a world squeezed until the outline is a ball of radius 1.
+    let from = [0, 1, 2].map(|i| (base[i] - CROWN[i]) / radii[i]);
+    let way = [0, 1, 2].map(|i| direction[i] / radii[i]);
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (a, b, c) = (dot(way, way), dot(from, way), dot(from, from) - 1.0);
+    (-b + (b * b - a * c).max(0.0).sqrt()) / a
+}
 
 /// Where the limbs, twigs and leaves of the whole tree are drawn.
 pub struct Grown {
@@ -37,22 +42,32 @@ pub struct Grown {
 }
 
 pub fn grow() -> Grown {
-    let one = branch::foliage(true);
     let mut grown = Grown {
         leaves: Vec::new(),
         twigs: Vec::new(),
         limbs: Vec::new(),
     };
-    for (number, (t, round, rise, size)) in LIMBS.into_iter().enumerate() {
-        let base = point(&TRUNK, t);
+    for number in 0..LIMBS {
+        // From 0, the lowest, to 1 at the top.
+        let height = number as f32 / (LIMBS - 1) as f32;
+        let jitter = |salt: u32| noise(number * 17 + salt) - 0.5;
+        let base = point(&TRUNK, 0.38 + 0.62 * height);
+        // Each the golden angle round from the one below, so that they never
+        // line up, and rising more steeply the higher it is.
+        let round = number as f32 * 2.4 + 0.2;
+        let rise = 0.1 + 1.3 * height.powf(1.6) + jitter(3) * 0.15;
         let (sin, cos) = round.sin_cos();
         let (up, out) = rise.sin_cos();
         let direction = [cos * out, up, sin * out];
+        let size = (to_outline(base, direction) / LIMB_REACH).clamp(0.36, 0.86);
         // Turned a little, each its own way, so the sprays are not level.
-        let roll = noise(number as u32 * 17 + 5) - 0.5;
-        let wanted = unit([-sin * roll * 1.6, 1.0, cos * roll * 1.6 + 0.2]);
+        let roll = jitter(5) * 1.8;
+        let wanted = unit([-sin * roll, 1.0, cos * roll + 0.2]);
         let hang = Hang::new(branch::BASE, branch::MAIN[3], base, direction, wanted, size);
-        let tint = 0.9 + 0.2 * noise(number as u32 * 23 + 7);
+        // Leaves are one size on long limbs and short, and a short one has
+        // room for fewer twigs.
+        let one = branch::foliage(size >= 0.56, 0.9 / size);
+        let tint = 0.9 + 0.2 * noise(number * 23 + 7);
         grown
             .leaves
             .extend(one.leaves.iter().map(|leaf| hang.hang(leaf).tinted(tint)));

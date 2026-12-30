@@ -54,8 +54,9 @@ pub struct Foliage {
 }
 
 /// Hangs a copy of the twig at each place along the limb and at every tip,
-/// and if `dense`, another between each two.
-pub fn foliage(dense: bool) -> Foliage {
+/// and if `dense`, another between each two. `grow` makes the twigs, leaves
+/// and all, larger or smaller against the limb.
+pub fn foliage(dense: bool, grow: f32) -> Foliage {
     let one = twig::placings();
     let mut leaves = Vec::new();
     let mut twigs = Vec::new();
@@ -89,7 +90,7 @@ pub fn foliage(dense: bool) -> Foliage {
             let wanted = [jitter(1) * 0.9, jitter(2) * 0.9 + 0.25, 1.0];
             let size = 0.55 + 0.25 * noise(number * 31 + 3);
             let tint = 0.85 + 0.3 * noise(number * 31 + 4);
-            let size = if dense { size * 1.2 } else { size };
+            let size = size * grow;
             let hang = twig::Hang::twig(base, direction, wanted, size);
             let on_limb = |placing: Placing| placing.on_bough(BASE, 1.0);
             twigs.push(on_limb(hang.hang(&Placing::AS_MADE)));

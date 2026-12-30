@@ -462,7 +462,7 @@ impl Study {
             all.extend(more);
             from..all.len() as u32
         };
-        let foliage = branch::foliage(false);
+        let foliage = branch::foliage(false, 1.0);
         let grown = tree::grow();
         let furthest = grown
             .leaves
