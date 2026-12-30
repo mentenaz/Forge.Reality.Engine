@@ -188,6 +188,21 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
   objects are ordered by their centres, so ones that intersect or contain each other can be drawn in
   the wrong order. The GPUI viewers do not set materials.
 - [ ] **Level of detail.** Not started; worth doing when a scene is measured to need it.
+  Measured 30 Dec 2026 on a GTX 1050 Ti: no current scene needs it.
+  - `forge-reality-graph-gpui`, maximised (1920x1009), turning the view: a 5000-table schema and a
+    3007-node workflow both had a median frame of 16.7 ms (60 frames a second), of which rendering
+    and reading back took 7.3 and 6.2 ms. Their boxes are cubes, so there is nothing simpler to
+    draw instead. 36 and 50 of 240 frames were late; the cause was not found, and the machine was
+    short of memory at the time.
+  - GPU time alone for the same two scenes, offscreen at 1600x900: 0.6 to 2.3 ms.
+  - It would help with many detailed meshes. GPU time, offscreen at 1600x900, spheres with outlines:
+
+    | Spheres | 4096 triangles each | 192 triangles each |
+    |---|---|---|
+    | 400 | 6.1 ms | 0.4 ms |
+    | 2000 | 20.1 ms | 1.6 ms |
+
+    No viewer builds such a scene today.
 - [x] **Interaction**: hover, box select, move, rotate and scale handles (6 to 10 days).
   Hover and box select done 26 Dec 2026 in `forge-reality-graph-gpui`, with moving several boxes
   together. Connection hover done 27 Dec 2026. Handles done 29 Dec 2026, for one selected box;
