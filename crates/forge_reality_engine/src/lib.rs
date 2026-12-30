@@ -29,6 +29,7 @@ mod scene_file;
 mod schema;
 mod screen_index;
 mod stress_scene;
+mod walk;
 mod workflow;
 mod workflow_actions;
 
@@ -62,6 +63,7 @@ pub use screen_index::{ScreenIndex, box_screen_bounds};
 pub use stress_scene::{
     StressSceneError, StressSceneObject, build_stress_scene, pick_stress_scene, stress_scene_graph,
 };
+pub use walk::{BODY_RADIUS, EYE_HEIGHT, Footprint, Walker};
 pub use workflow::{
     ContainerKind, FlowDirection, LaneKind, NodeKind, Outcome, Placement, SearchMatch, Workflow,
     WorkflowEdge, WorkflowError, WorkflowLayout, WorkflowLayoutConfig, WorkflowNode, WorkflowScene,

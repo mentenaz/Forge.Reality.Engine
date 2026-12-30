@@ -14,6 +14,13 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Walk mode (a trial)
+
+- `Walker` and `Footprint` in the engine: standing and walking at eye level, not passing through
+  things. `examples/gpui_demo/examples/walk.rs` shows a database schema as a town to walk about in,
+  a floor of windows for each column, on city blocks with relations running along the streets
+  and parks on the empty blocks.
+
 ### Fitting the view
 
 - Fitting the view to a large scene could leave a point just in front of the camera that was then not
