@@ -113,6 +113,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
   `GraphTheme::selected_face`, and in the renderer `set_selected_face_color`.
 - A box behind another no longer has its name drawn over the one in front. In the engine,
   `GraphView::labels`.
+- A container keeps its name when a box inside it has one where the container's would go: the
+  name moves to another place on its rim.
 
 ### Added
 

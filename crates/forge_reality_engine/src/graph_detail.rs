@@ -101,7 +101,8 @@ impl GraphView {
     /// whose characters are `character` pixels wide and `line` pixels high.
     /// Names never overlap; boxes without contents are served first, and at
     /// most `limit` are returned. A box with another in front of the middle of
-    /// its top goes without.
+    /// its top goes without. A container's name goes along its upper edge, or
+    /// where a name is there already, at another place on its rim.
     pub fn labels(
         &self,
         camera: &Camera,
@@ -139,7 +140,14 @@ impl GraphView {
                 continue;
             }
             let container = self.is_container(node);
-            candidates.push((container, node, name, room, [left, right, up, down]));
+            candidates.push((
+                container,
+                node,
+                name,
+                room,
+                [left, right, up, down],
+                corners,
+            ));
         }
         // Plain boxes first, the larger on screen before the smaller.
         candidates.sort_by(|a, b| {
@@ -150,7 +158,7 @@ impl GraphView {
         let mut labels = Vec::new();
         // Built when the first name needs it.
         let mut index = None;
-        for (container, node, name, room, [left, right, up, down]) in candidates {
+        for (container, node, name, room, [left, right, up, down], corners) in candidates {
             if labels.len() >= limit {
                 break;
             }
@@ -166,17 +174,32 @@ impl GraphView {
                 (up.max(0.0) + down.min(height) - line) / 2.0
             }
             .round();
-            let area = [x, x + wide, y, y + line];
-            if taken.iter().any(|other| {
-                area[0] < other[1] && other[0] < area[1] && area[2] < other[3] && other[2] < area[3]
-            }) {
+            let clear = |[x, y]: &[f32; 2]| {
+                let area = [*x, x + wide, *y, y + line];
+                !taken.iter().any(|other| {
+                    area[0] < other[1]
+                        && other[0] < area[1]
+                        && area[2] < other[3]
+                        && other[2] < area[3]
+                })
+            };
+            let spot = if clear(&[x, y]) {
+                Some([x, y])
+            } else if container {
+                rim_spots(corners, [wide, line], [width, height])
+                    .into_iter()
+                    .find(clear)
+            } else {
+                None
+            };
+            let Some([x, y]) = spot else {
                 continue;
-            }
+            };
             let index = index.get_or_insert_with(|| self.screen_index(camera, width, height));
             if self.is_covered(node, index, camera, width, height) {
                 continue;
             }
-            taken.push(area);
+            taken.push([x, x + wide, y, y + line]);
             labels.push(NodeLabel {
                 node,
                 text,
@@ -328,6 +351,35 @@ impl GraphView {
     }
 }
 
+/// Other places for the name of a container whose top has these corners on
+/// screen, going round: the middles of its edges, the upper ones first, then
+/// near each corner. A name is `[wide, line]` pixels; places whose middle is
+/// off the screen are left out.
+fn rim_spots(
+    corners: [[f32; 2]; 4],
+    [wide, line]: [f32; 2],
+    [width, height]: [f32; 2],
+) -> Vec<[f32; 2]> {
+    let between = |a: [f32; 2], b: [f32; 2], part: f32| {
+        [a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part]
+    };
+    let centre = between(
+        between(corners[0], corners[2], 0.5),
+        between(corners[1], corners[3], 0.5),
+        0.5,
+    );
+    let mut spots: Vec<[f32; 2]> = (0..4)
+        .map(|at| between(corners[at], corners[(at + 1) % 4], 0.5))
+        .collect();
+    spots.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    spots.extend(corners.map(|corner| between(corner, centre, 0.15)));
+    spots
+        .into_iter()
+        .filter(|&[x, y]| x >= 0.0 && x <= width && y >= 0.0 && y <= height)
+        .map(|[x, y]| [(x - wide / 2.0).round(), (y - line / 2.0).round()])
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +406,31 @@ mod tests {
         let mut camera = Camera::top();
         camera.fit_to_points(&view.corners(), width, height, 0.05);
         camera
+    }
+
+    #[test]
+    fn containers_keep_their_names_as_the_view_turns() {
+        let layout = include_str!("../../../examples/workflows/Order_Processing.flow.layout.json");
+        let json = include_str!("../../../examples/workflows/Order_Processing.flow.json");
+        let view = GraphView::from_workflow(WorkflowScene::new(
+            parse_workflow(json).expect("workflow"),
+            Some(&crate::parse_workflow_layout(layout).expect("layout")),
+        ));
+        let state = crate::GraphState::new(view).expect("drawable");
+        let (width, height) = (1278.0, 768.0);
+        for step in 0..32 {
+            let mut camera = state.fitted(Camera::isometric(), width, height);
+            camera.orbit(0.2 * step as f32, 0.0);
+            let labels = state
+                .view()
+                .labels(&camera, width, height, [7.0, 16.0], 150);
+            for name in ["If VIP Customer", "Foreach Line Item", "Until Confirmed"] {
+                assert!(
+                    labels.iter().any(|label| label.text == name),
+                    "{name} has no name turned {step} steps"
+                );
+            }
+        }
     }
 
     #[test]
