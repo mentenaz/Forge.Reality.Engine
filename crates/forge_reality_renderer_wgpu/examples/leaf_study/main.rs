@@ -36,6 +36,11 @@ const SAMPLES: u32 = 4;
 const FIELD: f32 = 0.55;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_SIZE: u32 = 4096;
+/// The middle of the whole tree.
+const TREE_MIDDLE: [f32; 3] = [0.0, 18.0, 0.0];
+/// The lowest the lamp goes over the tree: lower, its shadow would run on
+/// past anything the lamp's picture could hold.
+const LOWEST_SUN: f32 = 0.2;
 /// Squares across and down a leaf seen close, one of hundreds and one of
 /// thousands; then its stalk's corners round and slices along.
 const FINE: [[u32; 2]; 2] = [[72, 110], [12, 16]];
@@ -192,6 +197,8 @@ struct Study {
     shadow_bindings: wgpu::BindGroup,
     shadow_map: wgpu::TextureView,
     subject: Subject,
+    /// How far the tree's furthest leaf is from its middle.
+    tree_size: f32,
     /// The limb's leaves in full detail, to see what that costs.
     full_detail: bool,
     /// The graphics card's own clock, if it can be read.
@@ -457,6 +464,19 @@ impl Study {
         };
         let foliage = branch::foliage(false);
         let grown = tree::grow();
+        let furthest = grown
+            .leaves
+            .iter()
+            .map(|leaf| {
+                let at = leaf.position();
+                (0..3)
+                    .map(|i| (at[i] - TREE_MIDDLE[i]).powi(2))
+                    .sum::<f32>()
+                    .sqrt()
+            })
+            .fold(0.0, f32::max);
+        // A leaf's length and the wind's swing further.
+        let tree_size = furthest + 3.0;
         let places = Places {
             as_made: 0,
             twig_leaves: hold(twig::placings()),
@@ -523,6 +543,7 @@ impl Study {
             shadow_bindings,
             shadow_map,
             subject: Subject::Tree,
+            tree_size,
             full_detail: false,
             clock,
             windy: true,
@@ -617,14 +638,23 @@ impl Study {
             // The leaf and its stalk are centred a little below 0.
             Subject::Leaf => ([0.0, -0.15, 0.0], 1.8),
             Subject::Limb => ([-0.5, 1.0, 0.0], 17.0),
-            Subject::Tree => ([0.0, 18.0, 0.0], 38.0),
+            Subject::Tree => (TREE_MIDDLE, self.tree_size),
         };
         let mut eye = [0, 1, 2].map(|i| eye[i] + target[i]);
         if self.subject == Subject::Tree {
             // Never under the ground.
             eye[1] = eye[1].max(1.0);
         }
-        let light = direction(self.lamp);
+        // A tree's shadow lies on the ground, which goes on: the lamp stays
+        // well above it, and sees far beyond the tree.
+        let (lamp, beyond) = if self.subject == Subject::Tree {
+            ([self.lamp[0], self.lamp[1].max(LOWEST_SUN)], 6.0)
+        } else {
+            (self.lamp, 1.0)
+        };
+        let light = direction(lamp);
+        // From just short of what is looked at to `beyond` times as far past.
+        let depth = reach * (1.0 + beyond);
         let [right, up, forward] = basis(eye, target);
         let tall = (FIELD / 2.0).tan();
         let wide = tall * aspect;
@@ -633,7 +663,7 @@ impl Study {
             eye: [eye[0], eye[1], eye[2], 1.0],
             light: [light[0], light[1], light[2], 0.0],
             stage: [self.stage as f32, 0.0, 0.0, 0.0],
-            lamp_view: lamp_view(light, target, reach),
+            lamp_view: lamp_view(light, target, reach, depth),
             wind: [
                 self.started.elapsed().as_secs_f32(),
                 if self.windy { self.strength } else { 0.0 },
@@ -648,7 +678,7 @@ impl Study {
                     reach * 0.0025
                 } else {
                     (reach * 0.006).max(0.012)
-                } / (2.0 * reach),
+                } / depth,
             ],
             sky_right: [right[0] * wide, right[1] * wide, right[2] * wide, 0.0],
             sky_up: [up[0] * tall, up[1] * tall, up[2] * tall, 0.0],
@@ -898,7 +928,7 @@ fn view_projection(eye: [f32; 3], target: [f32; 3], aspect: f32) -> [[f32; 4]; 4
 }
 
 /// The lamp's view of everything within `reach` of `centre`, straight on.
-fn lamp_view(toward_lamp: [f32; 3], centre: [f32; 3], reach: f32) -> [[f32; 4]; 4] {
+fn lamp_view(toward_lamp: [f32; 3], centre: [f32; 3], reach: f32, depth: f32) -> [[f32; 4]; 4] {
     let forward = toward_lamp.map(|value| -value);
     let right = leaf::unit([-forward[2], 0.0, forward[0]]);
     let up = [
@@ -907,14 +937,7 @@ fn lamp_view(toward_lamp: [f32; 3], centre: [f32; 3], reach: f32) -> [[f32; 4]; 
         right[0] * forward[1] - right[1] * forward[0],
     ];
     let dot = |a: [f32; 3]| a[0] * centre[0] + a[1] * centre[1] + a[2] * centre[2];
-    let column = |i: usize| {
-        [
-            right[i] / reach,
-            up[i] / reach,
-            forward[i] / (2.0 * reach),
-            0.0,
-        ]
-    };
+    let column = |i: usize| [right[i] / reach, up[i] / reach, forward[i] / depth, 0.0];
     [
         column(0),
         column(1),
@@ -922,7 +945,7 @@ fn lamp_view(toward_lamp: [f32; 3], centre: [f32; 3], reach: f32) -> [[f32; 4]; 
         [
             -dot(right) / reach,
             -dot(up) / reach,
-            0.5 - dot(forward) / (2.0 * reach),
+            (reach - dot(forward)) / depth,
             1.0,
         ],
     ]

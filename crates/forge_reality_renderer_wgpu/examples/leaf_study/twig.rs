@@ -57,6 +57,11 @@ impl Placing {
         }
     }
 
+    /// Where it is.
+    pub fn position(&self) -> [f32; 3] {
+        [self.place[0], self.place[1], self.place[2]]
+    }
+
     pub fn tinted(mut self, by: f32) -> Self {
         self.look[0] *= by;
         self
