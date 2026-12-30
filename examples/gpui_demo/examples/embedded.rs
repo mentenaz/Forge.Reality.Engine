@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The viewer as one part of an application's window, beside a heading and a
-//! sidebar with a text field of its own.
+//! sidebar with a text field of its own and a button that changes the
+//! application's theme, which the viewer follows.
 //!
 //! ```text
 //! cargo run --release -p forge-reality-engine-demo --example embedded [-- <file or folder>]
@@ -11,10 +12,11 @@ use std::path::PathBuf;
 use forge_reality_viewer::{Viewer, ViewerOptions, open};
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, Render, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    WindowOptions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    Root, Theme, ThemeMode,
+    ActiveTheme as _, Root, Theme, ThemeMode,
+    button::Button,
     input::{Input, InputState},
 };
 use gpui_platform::application;
@@ -29,13 +31,13 @@ struct Host {
 }
 
 impl Render for Host {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x20242c))
-            .text_color(rgb(0xf2f6ff))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .child(div().h(px(48.0)).p_3().child("The host's heading"))
             .child(
                 div()
@@ -50,7 +52,17 @@ impl Render for Host {
                             .flex_col()
                             .gap_2()
                             .child("The host's sidebar")
-                            .child(Input::new(&self.notes)),
+                            .child(Input::new(&self.notes))
+                            .child(Button::new("theme").label("Light / dark").on_click(
+                                |_, window, cx| {
+                                    let mode = if cx.theme().mode.is_dark() {
+                                        ThemeMode::Light
+                                    } else {
+                                        ThemeMode::Dark
+                                    };
+                                    Theme::change(mode, Some(window), cx);
+                                },
+                            )),
                     )
                     // The viewer fills this element and no more.
                     .child(div().flex_1().min_w_0().h_full().child(self.viewer.clone())),
@@ -66,7 +78,7 @@ fn main() -> anyhow::Result<()> {
     let options = ViewerOptions {
         map: true,
         names: true,
-        light: Some(false),
+        theme_key: false,
         measure: false,
     };
     let app = application().with_assets(gpui_component_assets::Assets);

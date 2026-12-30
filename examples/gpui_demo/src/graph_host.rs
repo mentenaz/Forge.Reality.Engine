@@ -10,17 +10,22 @@
 //! `FORGE_REALITY_LOG_EVENTS` prints each selection as the event a hosting
 //! application would be sent. `--measure` turns the view on every frame, prints
 //! what each step costs and quits. `--no-map` and `--no-names` leave those out,
-//! for finding what a frame's time goes on. A theme chosen with `L` is
-//! remembered; `--light` and `--dark` set the theme for one run without
-//! changing what is remembered.
+//! for finding what a frame's time goes on. The theme is the system's until `L`
+//! chooses the other one, which is remembered; `--light` and `--dark` set the
+//! theme for one run without changing what is remembered.
 
 mod settings;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use anyhow::ensure;
 use forge_reality_viewer::{Viewer, ViewerOptions, ViewerOutput, open};
-use gpui::{App, AppContext as _, Bounds, Entity, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    App, AppContext as _, Bounds, Entity, Window, WindowAppearance, WindowBounds, WindowOptions,
+    px, size,
+};
 use gpui_component::{Root, Theme, ThemeMode};
 use gpui_platform::application;
 
@@ -74,8 +79,33 @@ fn parse_arguments(arguments: &[String]) -> anyhow::Result<Arguments> {
     Ok(parsed)
 }
 
-/// Does what the viewer asks of its application.
-fn answer(viewer: Entity<Viewer>, output: &ViewerOutput, cx: &mut App) {
+fn is_light(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Light | WindowAppearance::VibrantLight
+    )
+}
+
+/// Makes the application light or dark: as chosen, or else as the system is.
+/// The viewer follows.
+fn apply_theme(choice: Option<bool>, window: &mut Window, cx: &mut App) {
+    let mode = if choice.unwrap_or_else(|| is_light(window.appearance())) {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    Theme::change(mode, Some(window), cx);
+}
+
+/// Does what the viewer asks of its application. `choice` is the theme chosen,
+/// `None` while the system's is followed.
+fn answer(
+    viewer: Entity<Viewer>,
+    output: &ViewerOutput,
+    choice: &Cell<Option<bool>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     match output {
         ViewerOutput::Requested(event) => {
             // There is no host application here to act on it.
@@ -89,9 +119,13 @@ fn answer(viewer: Entity<Viewer>, output: &ViewerOutput, cx: &mut App) {
                 eprintln!("[viewer-event] {event:?}");
             }
         }
-        ViewerOutput::ThemeChosen(choice) => {
+        ViewerOutput::ThemeRequested(light) => {
+            // Choosing what the system has goes back to following it.
+            let chosen = (*light != is_light(window.appearance())).then_some(*light);
+            choice.set(chosen);
+            apply_theme(chosen, window, cx);
             if let Some(path) = settings::file()
-                && let Err(error) = settings::save_theme(&path, *choice)
+                && let Err(error) = settings::save_theme(&path, chosen)
             {
                 viewer.update(cx, |viewer, cx| {
                     viewer.set_notice(format!("{error:#}"), cx);
@@ -119,13 +153,14 @@ fn main() -> anyhow::Result<()> {
     let options = ViewerOptions {
         map: !no_map,
         names: !no_names,
-        light: light.or_else(|| settings::load_light(&settings::file()?)),
+        theme_key: true,
         measure,
     };
+    let chosen = light.or_else(|| settings::load_light(&settings::file()?));
+    let choice = Rc::new(Cell::new(chosen));
     let app = application().with_assets(gpui_component_assets::Assets);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
         let window = cx.open_window(
             WindowOptions {
@@ -137,8 +172,21 @@ fn main() -> anyhow::Result<()> {
                 ..Default::default()
             },
             move |window, cx| {
+                apply_theme(choice.get(), window, cx);
+                let followed = choice.clone();
+                window
+                    .observe_window_appearance(move |window, cx| {
+                        if followed.get().is_none() {
+                            apply_theme(None, window, cx);
+                        }
+                    })
+                    .detach();
                 let viewer = cx.new(|cx| Viewer::new(opened, options, window, cx));
-                cx.subscribe(&viewer, answer).detach();
+                window
+                    .subscribe(&viewer, cx, move |viewer, output, window, cx| {
+                        answer(viewer, output, &choice, window, cx);
+                    })
+                    .detach();
                 cx.new(|cx| Root::new(viewer, window, cx))
             },
         );

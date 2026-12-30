@@ -28,6 +28,9 @@ has been published to crates.io: `forge-reality-engine-demo` and
   tab. It leaves the keyboard where the application has put it, and the key help wraps beside the
   map when there is little room. `examples/gpui_demo/examples/embedded.rs` shows it beside a
   sidebar.
+- The viewer follows the application's `gpui_component` theme and no longer sets it.
+  `ViewerOptions::light` is replaced by `theme_key`, and `ViewerOutput::ThemeChosen` by
+  `ThemeRequested`: the application changes the theme, and keeps the user's choice.
 
 ### Materials
 

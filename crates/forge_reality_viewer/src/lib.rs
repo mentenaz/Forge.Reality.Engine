@@ -13,9 +13,11 @@
 //! A `*.flow.json` file is a workflow (with the layout file beside it, if
 //! any), anything else a schema. Given a workflow or a folder, `[`, `]` and
 //! `O` switch between the workflows of that folder. `FORGE_FLOW_DIRECTION=right`
-//! lays workflows out left to right. `L` switches between the light and dark
-//! themes; the viewer follows the system setting until a different one is
-//! chosen.
+//! lays workflows out left to right.
+//!
+//! The viewer is light or dark as the application's `gpui_component` theme is,
+//! follows it when it changes, and never sets it. An application that lets the
+//! viewer's `L` key switch themes turns on [`ViewerOptions::theme_key`].
 
 mod arrangement_file;
 mod bounded_read;
@@ -41,11 +43,10 @@ use gpui::{
     AppContext as _, Bounds, ClipboardItem, Context, DispatchPhase, Entity, EventEmitter,
     FocusHandle, ImageSource, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent,
-    ScrollHandle, Subscription, Window, WindowAppearance, canvas, div, img, prelude::*, px, rgb,
-    rgba,
+    ScrollHandle, Subscription, Window, canvas, div, img, prelude::*, px, rgb, rgba,
 };
 use gpui_component::{
-    Theme, ThemeMode,
+    ActiveTheme as _, Theme,
     input::{InputEvent, InputState},
 };
 use graph_ui::{
@@ -405,8 +406,9 @@ pub struct ViewerOptions {
     pub map: bool,
     /// Show names on the boxes.
     pub names: bool,
-    /// The theme to keep to: light if `true`. `None` follows the system's.
-    pub light: Option<bool>,
+    /// Offer `L`, which asks the application for the other theme with
+    /// [`ViewerOutput::ThemeRequested`].
+    pub theme_key: bool,
     /// Turn the view on every frame, time it, and report
     /// [`ViewerOutput::Measured`].
     pub measure: bool,
@@ -417,7 +419,7 @@ impl Default for ViewerOptions {
         Self {
             map: true,
             names: true,
-            light: None,
+            theme_key: false,
             measure: false,
         }
     }
@@ -430,9 +432,9 @@ pub enum ViewerOutput {
     Requested(ViewerEvent),
     /// What is selected in a workflow changed.
     Selected(ViewerEvent),
-    /// The user chose a theme, to be remembered: light if `true`, or `None` to
-    /// follow the system's.
-    ThemeChosen(Option<bool>),
+    /// The user asked for the light theme if `true`, else the dark one. The
+    /// viewer changes when the application's theme does.
+    ThemeRequested(bool),
     /// The timings asked for with [`ViewerOptions::measure`] are done.
     Measured(String),
 }
@@ -471,8 +473,8 @@ pub struct Viewer {
     pending: Changes,
     /// Drawn for a light window rather than a dark one.
     light: bool,
-    /// The theme asked for; `None` follows the system's.
-    theme_choice: Option<bool>,
+    /// `L` asks the application for the other theme.
+    theme_key: bool,
     /// What the inspector says, kept while the selection stays.
     details: Vec<String>,
     /// How far the inspector is scrolled; each selection starts at the top.
@@ -522,16 +524,12 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut viewer = Self::unthemed(opened, options, window, cx);
-        viewer.theme_choice = options.light;
-        if options
-            .light
-            .unwrap_or_else(|| is_light(window.appearance()))
-        {
+        if !cx.theme().mode.is_dark() {
             viewer.set_light(true, window, cx);
         }
-        cx.observe_window_appearance(window, |viewer: &mut Viewer, window, cx| {
-            let light = is_light(window.appearance());
-            if viewer.theme_choice.is_none() && light != viewer.light {
+        cx.observe_global_in::<Theme>(window, |viewer, window, cx| {
+            let light = !cx.theme().mode.is_dark();
+            if light != viewer.light {
                 viewer.set_light(light, window, cx);
             }
         })
@@ -610,7 +608,7 @@ impl Viewer {
             pending: Changes::default(),
             panel_bottom: 0.0,
             light: false,
-            theme_choice: None,
+            theme_key: options.theme_key,
             details: Vec::new(),
             inspector_scroll: ScrollHandle::new(),
             flight: None,
@@ -1017,25 +1015,10 @@ impl Viewer {
 
     fn set_light(&mut self, light: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.light = light;
-        let mode = if light {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
-        Theme::change(mode, Some(window), cx);
         let links = self.state.set_theme(self.palette().graph);
         self.restyled(links);
         self.map_drawn = None;
         self.changed(window, cx);
-    }
-
-    /// Switches theme at the user's request and remembers the choice.
-    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let light = !self.light;
-        // Choosing what the system has goes back to following it.
-        self.theme_choice = (light != is_light(window.appearance())).then_some(light);
-        self.set_light(light, window, cx);
-        cx.emit(ViewerOutput::ThemeChosen(self.theme_choice));
     }
 
     fn select(
@@ -1427,7 +1410,7 @@ impl Viewer {
             "g" => self.focus_selection(window, cx),
             "n" => self.step_node(!modifiers.shift, window, cx),
             "m" => self.show_map = !self.show_map,
-            "l" => self.toggle_theme(window, cx),
+            "l" if self.theme_key => cx.emit(ViewerOutput::ThemeRequested(!self.light)),
             "escape" => self.clear(window, cx),
             "[" => self.step_flow(false, window, cx),
             "]" => self.step_flow(true, window, cx),
@@ -2060,7 +2043,7 @@ impl Render for Viewer {
                     .rounded_sm()
                     .bg(rgba(palette.backing))
                     .text_color(rgb(palette.muted))
-                    .child(HELP),
+                    .child(help(self.theme_key)),
             )
             .children(self.menu_element());
         if let Some(measurement) = self.measurement.as_mut() {
@@ -2092,11 +2075,13 @@ fn help_room(width: f32) -> f32 {
     16.0 + 24.0 * lines
 }
 
-fn is_light(appearance: WindowAppearance) -> bool {
-    matches!(
-        appearance,
-        WindowAppearance::Light | WindowAppearance::VibrantLight
-    )
+/// The key help, with `L` only where it does something.
+fn help(theme_key: bool) -> String {
+    if theme_key {
+        HELP.to_owned()
+    } else {
+        HELP.replace("L light/dark   ", "")
+    }
 }
 
 #[cfg(test)]
@@ -2194,6 +2179,13 @@ mod tests {
                 paths: both.map(|node| path(&state, node)).to_vec()
             })
         );
+    }
+
+    #[test]
+    fn the_key_help_offers_the_theme_only_where_it_can_be_changed() {
+        assert!(help(true).contains("L light/dark"));
+        assert!(!help(false).contains("light"));
+        assert!(help(false).contains("M map   right click"));
     }
 
     #[test]

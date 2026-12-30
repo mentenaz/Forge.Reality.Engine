@@ -90,8 +90,9 @@ leaves that one out, as GPUI draws with Direct3D there; on Linux and macOS both 
 ### 4.2 The new crate: `reality_view`
 
 `reality_view` is now `forge-reality-viewer`, in `crates/forge_reality_viewer`. It fills whatever
-element it is put in (see `examples/gpui_demo/examples/embedded.rs`), but still reads files and sets
-the `gpui_component` theme. What Forge Super needs of it:
+element it is put in and follows the application's light or dark theme (see
+`examples/gpui_demo/examples/embedded.rs`), but still reads files and uses its own two sets of
+colours. What Forge Super needs of it:
 
 | Forge Super rule or need | Change from the demo |
 |---|---|
