@@ -346,6 +346,22 @@ fn a_moved_object_keeps_its_material() -> anyhow::Result<()> {
 
 /// The example workflow as the viewer draws it, with a step selected.
 #[test]
+fn selected_faces_can_have_a_color_of_their_own() -> anyhow::Result<()> {
+    let mut renderer = renderer()?;
+    renderer.set_theme_colors(GraphTheme::LIGHT.background, GraphTheme::LIGHT.marked);
+    upload(&mut renderer, &pair(true))?;
+    renderer.set_selected_object(Some(0))?;
+    let highlighted = middle(&renderer)?;
+    renderer.set_selected_face_color(GraphTheme::LIGHT.selected_face);
+    let brighter = middle(&renderer)?;
+    assert!(brighter[1] > highlighted[1], "{brighter:?} {highlighted:?}");
+    // Setting the theme again puts the highlight back.
+    renderer.set_theme_colors(GraphTheme::LIGHT.background, GraphTheme::LIGHT.marked);
+    assert_eq!(middle(&renderer)?, highlighted);
+    Ok(())
+}
+
+#[test]
 fn the_example_workflow() -> anyhow::Result<()> {
     let json = include_str!("../../../examples/workflows/Order_Processing.flow.json");
     let view = GraphView::from_workflow(WorkflowScene::new(parse_workflow(json)?, None));

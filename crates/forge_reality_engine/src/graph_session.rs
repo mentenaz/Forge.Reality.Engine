@@ -22,6 +22,9 @@ pub struct GraphTheme {
     pub background: u32,
     /// The color of what belongs to the selection.
     pub marked: u32,
+    /// The color mixed into the faces of selected boxes. On a pale background
+    /// lines must be darker than this to show.
+    pub selected_face: u32,
     /// How much of their brightness connections keep, so they stand out from a
     /// pale background.
     pub link_shade: f32,
@@ -32,12 +35,14 @@ impl GraphTheme {
     pub const DARK: Self = Self {
         background: 0x07111f,
         marked: MARKED_LINK_COLOR,
+        selected_face: MARKED_LINK_COLOR,
         link_shade: 1.0,
     };
     /// Colors for a light background.
     pub const LIGHT: Self = Self {
         background: 0xe9eef5,
         marked: 0xd9720a,
+        selected_face: MARKED_LINK_COLOR,
         link_shade: 0.65,
     };
 }

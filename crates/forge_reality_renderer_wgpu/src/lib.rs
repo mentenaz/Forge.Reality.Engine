@@ -134,6 +134,8 @@ pub struct GpuMeshRenderer {
     /// See `set_theme_colors`.
     background: [f32; 3],
     highlight: [f32; 3],
+    /// See `set_selected_face_color`.
+    selected_face: u32,
     /// Text to draw over the frame being rendered.
     connections: ConnectionLayer,
     inspector: InspectorResources,
@@ -326,6 +328,7 @@ impl GpuMeshRenderer {
             fade: (1.0, None),
             background: camera::BACKGROUND,
             highlight: camera::HIGHLIGHT,
+            selected_face: 0x00ff_c71f,
             connections,
             inspector,
             adapter_name,
@@ -582,6 +585,14 @@ impl GpuMeshRenderer {
     pub fn set_theme_colors(&mut self, background: u32, highlight: u32) {
         self.background = channels(background);
         self.highlight = channels(highlight);
+        self.selected_face = highlight & 0x00ff_ffff;
+    }
+
+    /// Sets, as 0xRRGGBB, the color mixed into the faces of selected and marked
+    /// objects, leaving their outlines and connections in the highlight color.
+    /// [`GpuMeshRenderer::set_theme_colors`] puts it back to the highlight.
+    pub fn set_selected_face_color(&mut self, color: u32) {
+        self.selected_face = color & 0x00ff_ffff;
     }
 
     fn clear_color(&self) -> wgpu::Color {
@@ -600,7 +611,7 @@ impl GpuMeshRenderer {
             strength,
             kept.map_or(-1.0, |color| (color & 0x00ff_ffff) as f32),
             0.0,
-            0.0,
+            self.selected_face as f32,
         ];
         if let Some(floor) = self.scene.as_ref().and_then(SceneBuffers::floor) {
             uniform.style[2] = floor.height;

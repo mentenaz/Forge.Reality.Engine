@@ -159,7 +159,14 @@ fn surface(input: VertexOutput) -> Surface {
     let flags = u32(input.flags + 0.5);
     result.tinted = input.object_id == camera.viewport.w || (flags & 4u) != 0u;
     if result.tinted {
-        result.body = mix(result.body, camera.highlight.rgb, 0.72);
+        // 0xRRGGBB, held exactly in an f32.
+        let color = u32(camera.style.w);
+        let tint = vec3<f32>(
+            f32((color >> 16u) & 255u),
+            f32((color >> 8u) & 255u),
+            f32(color & 255u),
+        ) / 255.0;
+        result.body = mix(result.body, tint, 0.72);
         result.sheen = vec3<f32>(0.0);
     } else if (flags & 1u) != 0u {
         // Mostly background.

@@ -109,6 +109,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
   `GraphView::link_path`.
 - The side panels of `forge-reality-graph-gpui` end above the key help, which covered their last
   rows.
+- On the light theme a selected box is bright gold, as on the dark theme, instead of a dull brown.
+  `GraphTheme::selected_face`, and in the renderer `set_selected_face_color`.
 
 ### Added
 

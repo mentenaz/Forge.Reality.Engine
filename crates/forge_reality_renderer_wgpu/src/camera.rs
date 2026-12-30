@@ -16,7 +16,7 @@ pub(crate) struct CameraUniform {
     pub(crate) focus: [f32; 4],
     /// How strongly connections are drawn, and the one color (0xRRGGBB, or
     /// negative for none) always drawn in full, then the height of the floor.
-    /// The last is unused.
+    /// The last is the color (0xRRGGBB) mixed into selected faces.
     pub(crate) style: [f32; 4],
     /// What frames are cleared to and dimmed things fade into (RGB).
     pub(crate) background: [f32; 4],

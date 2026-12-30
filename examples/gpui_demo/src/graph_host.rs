@@ -332,6 +332,8 @@ impl Gpu {
         self.renderer
             .set_theme_colors(job.marks.theme.background, job.marks.theme.marked);
         self.renderer
+            .set_selected_face_color(job.marks.theme.selected_face);
+        self.renderer
             .set_connection_width(LINE_WIDTH * job.request.scale);
         let [width, height] = job.request.size;
         if self
