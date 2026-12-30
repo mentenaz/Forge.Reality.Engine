@@ -3,13 +3,18 @@
 //! schema as a town to walk about in. Tables are buildings with a floor of
 //! windows for each column, standing on its own block of a street grid, and
 //! relations are lines along the streets. Blocks without a table are parks.
+//! The sky, the fading distance and the trees are from the leaf study
+//! (`scenery.rs`).
 //!
 //! ```text
 //! cargo run --release -p forge-reality-engine-demo --example walk [-- <schema.json>]
 //! ```
 //!
 //! `W A S D` walk, `Shift` runs, dragging with the mouse or the arrow keys
-//! look about, `Tab` shows the town from above and `R` goes back to the start.
+//! look about, `Tab` shows the town from above, `G` stills or starts the wind
+//! and `R` goes back to the start.
+
+mod scenery;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -28,6 +33,7 @@ use gpui::{
     RenderImage, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, rgba, size,
 };
 use image::{Frame, RgbaImage};
+use scenery::{Scenery, Tree};
 
 /// Opened when no file is named, from the repository root.
 const DEFAULT_FILE: &str = "examples/schemas/memory.json";
@@ -67,14 +73,6 @@ const ROAD_COLOR: u32 = 0xffc94d;
 const STREET_COLOR: u32 = 0x3a404c;
 const LOT_COLOR: u32 = 0x8d96a6;
 const GRASS_COLOR: u32 = 0x3f7d4c;
-/// Three shades of leaf for each kind of crown, and of needle for pines.
-const LEAF_SHADES: [[u32; 3]; 3] = [
-    [0x2f7d3f, 0x3a9149, 0x276b37],
-    [0x4f9a3a, 0x64ad45, 0x428532],
-    [0x6f9b2f, 0x84b03a, 0x5d8628],
-];
-const PINE_SHADES: [u32; 3] = [0x1f5c46, 0x276b52, 0x194d3b];
-const TRUNK_SHADES: [u32; 3] = [0x6e4b30, 0x7d573a, 0x5c3e28];
 const PATH_COLOR: u32 = 0xb9aa8c;
 const WATER_COLOR: u32 = 0x3b9fd6;
 /// Half the width of a tree's trunk.
@@ -91,6 +89,8 @@ struct Town {
     buildings: Vec<Building>,
     footprints: Vec<Footprint>,
     meshes: Vec<(Mesh, Transform)>,
+    /// Every tree, in the parks and round about.
+    trees: Vec<Tree>,
     /// The middles of the blocks without a table.
     parks: Vec<[f32; 2]>,
     /// The straight stretches of the roads, for the map.
@@ -111,6 +111,7 @@ impl Town {
             buildings: Vec::new(),
             footprints: Vec::new(),
             meshes: Vec::new(),
+            trees: Vec::new(),
             parks: Vec::new(),
             roads: Vec::new(),
             min: [f32::MAX; 2],
@@ -183,6 +184,7 @@ impl Town {
             [0.0, 0.04],
             STREET_COLOR,
         ));
+        town.woods();
         let place = |name: &str| town.buildings.iter().position(|b| b.name == name);
         let mut joined = HashSet::new();
         let pairs: Vec<([f32; 2], [f32; 2])> = scene
@@ -255,7 +257,8 @@ impl Town {
             }
             let [x, z] = at(place);
             let size = 0.9 + ((seed + number * 2) % 4) as f32 * 0.2;
-            self.tree([x, z], size, seed * 5 + number)?;
+            self.trees
+                .push(Tree::new([x, z], size, (seed * 5 + number) as u32));
             self.footprints.push(Footprint {
                 min: [x - HALF_TRUNK, z - HALF_TRUNK],
                 max: [x + HALF_TRUNK, z + HALF_TRUNK],
@@ -264,62 +267,37 @@ impl Town {
         Ok(())
     }
 
-    /// A tree standing at `[x, z]`: every third one a pine, the others with
-    /// a rounded crown of a few clumps. `seed` picks which.
-    fn tree(&mut self, [x, z]: [f32; 2], size: f32, seed: usize) -> anyhow::Result<()> {
-        let turn = seed as f32 * 2.4;
-        let mut add = |mesh: Mesh, at: [f32; 3], tilt: [f32; 3], scale: [f32; 3]| {
-            let place = [x + at[0] * size, at[1] * size, z + at[2] * size];
-            self.meshes.push((
-                mesh,
-                Transform::new(place, tilt, scale.map(|value| value * size)),
-            ));
-        };
-        if seed.is_multiple_of(3) {
-            add(trunk()?, [0.0, 1.4, 0.0], [0.0; 3], [0.26, 1.4, 0.26]);
-            // Tiers, each narrower and higher than the one below.
-            for (number, (height, width)) in [(3.0, 1.7), (3.9, 1.35), (4.8, 0.95)]
-                .into_iter()
-                .enumerate()
-            {
-                add(
-                    pine_tier()?,
-                    [0.0, height, 0.0],
-                    [0.0, turn + number as f32, 0.0],
-                    [width, 0.95, width],
-                );
+    /// Trees round the outside of the town, to fade into the distance.
+    fn woods(&mut self) {
+        const DEEP: f32 = 110.0;
+        const APART: f32 = 11.0;
+        let min = self.min.map(|value| value - DEEP);
+        let max = self.max.map(|value| value + DEEP);
+        let across = [0, 1].map(|axis| ((max[axis] - min[axis]) / APART) as u32);
+        let start = self.start().position;
+        for row in 0..across[1] {
+            for column in 0..across[0] {
+                let seed = row * 977 + column;
+                let at = [
+                    min[0] + (column as f32 + noise(seed * 3 + 1)) * APART,
+                    min[1] + (row as f32 + noise(seed * 3 + 2)) * APART,
+                ];
+                // Clear of the town and of where a walk begins, and only here
+                // and there.
+                let inside = (0..2)
+                    .all(|axis| at[axis] > self.min[axis] - 6.0 && at[axis] < self.max[axis] + 6.0);
+                let near_start = (at[0] - start[0]).hypot(at[1] - start[1]) < 24.0;
+                if inside || near_start || noise(seed * 3 + 3) > 0.45 {
+                    continue;
+                }
+                let size = 0.9 + noise(seed * 5 + 4) * 0.9;
+                self.trees.push(Tree::new(at, size, seed));
+                self.footprints.push(Footprint {
+                    min: at.map(|value| value - HALF_TRUNK),
+                    max: at.map(|value| value + HALF_TRUNK),
+                });
             }
-            return Ok(());
         }
-        let shades = LEAF_SHADES[seed % LEAF_SHADES.len()];
-        add(trunk()?, [0.0, 1.5, 0.0], [0.0; 3], [0.3, 1.5, 0.3]);
-        // Two branches leaning out into the crown.
-        for side in [-1.0_f32, 1.0] {
-            let (sin, cos) = turn.sin_cos();
-            add(
-                trunk()?,
-                [side * cos * 0.45, 3.0, -side * sin * 0.45],
-                [0.0, turn, -side * 0.6],
-                [0.12, 0.8, 0.12],
-            );
-        }
-        // Where each clump is, and how wide and tall.
-        let clumps = [
-            ([0.0, 4.5, 0.0], [1.45, 1.25]),
-            ([1.0, 3.8, 0.3], [1.0, 0.85]),
-            ([-0.85, 3.75, 0.55], [1.05, 0.85]),
-            ([-0.2, 3.9, -0.95], [1.0, 0.9]),
-        ];
-        for (number, ([cx, cy, cz], [width, tall])) in clumps.into_iter().enumerate() {
-            let (sin, cos) = turn.sin_cos();
-            add(
-                foliage((seed + number) as u32 % 4, shades)?,
-                [cx * cos + cz * sin, cy, cz * cos - cx * sin],
-                [0.0, turn + number as f32 * 1.7, 0.0],
-                [width, tall, width],
-            );
-        }
-        Ok(())
     }
 
     /// Whether a building other than `own` stands between two points.
@@ -377,125 +355,6 @@ impl Town {
 /// A number from 0 to 1 that looks random and is always the same for `n`.
 fn noise(n: u32) -> f32 {
     (n.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_535.0
-}
-
-/// An uneven ball about 1 in radius: a clump of leaves, each facet in one of
-/// `shades`. `shape` picks how it is uneven.
-fn foliage(shape: u32, shades: [u32; 3]) -> anyhow::Result<Mesh> {
-    let t = std::f32::consts::GOLDEN_RATIO;
-    let mut vertices: Vec<[f32; 3]> = vec![
-        [-1.0, t, 0.0],
-        [1.0, t, 0.0],
-        [-1.0, -t, 0.0],
-        [1.0, -t, 0.0],
-        [0.0, -1.0, t],
-        [0.0, 1.0, t],
-        [0.0, -1.0, -t],
-        [0.0, 1.0, -t],
-        [t, 0.0, -1.0],
-        [t, 0.0, 1.0],
-        [-t, 0.0, -1.0],
-        [-t, 0.0, 1.0],
-    ];
-    let sides = [
-        [0, 11, 5],
-        [0, 5, 1],
-        [0, 1, 7],
-        [0, 7, 10],
-        [0, 10, 11],
-        [1, 5, 9],
-        [5, 11, 4],
-        [11, 10, 2],
-        [10, 7, 6],
-        [7, 1, 8],
-        [3, 9, 4],
-        [3, 4, 2],
-        [3, 2, 6],
-        [3, 6, 8],
-        [3, 8, 9],
-        [4, 9, 5],
-        [2, 4, 11],
-        [6, 2, 10],
-        [8, 6, 7],
-        [9, 8, 1],
-    ];
-    // Each triangle into four, with new corners half way along the edges.
-    let mut middles = std::collections::HashMap::new();
-    let mut triangles = Vec::new();
-    for [a, b, c] in sides {
-        let mut middle = |i: usize, j: usize| {
-            *middles.entry((i.min(j), i.max(j))).or_insert_with(|| {
-                let (p, q) = (vertices[i], vertices[j]);
-                vertices.push([0, 1, 2].map(|axis| (p[axis] + q[axis]) / 2.0));
-                vertices.len() - 1
-            })
-        };
-        let (ab, bc, ca) = (middle(a, b), middle(b, c), middle(c, a));
-        triangles.extend([[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]);
-    }
-    // Out to the ball, some corners further than others.
-    for (number, vertex) in vertices.iter_mut().enumerate() {
-        let length = vertex.iter().map(|value| value * value).sum::<f32>().sqrt();
-        let reach = 0.78 + 0.42 * noise(number as u32 * 7 + shape * 131 + 1);
-        *vertex = vertex.map(|value| value / length * reach);
-    }
-    let faces = triangles
-        .into_iter()
-        .enumerate()
-        .map(|(number, corners)| {
-            let shade = noise(number as u32 * 13 + shape + 5) * 2.999;
-            MeshFace::new(corners.to_vec(), shades[shade as usize % 3])
-        })
-        .collect();
-    Ok(Mesh::new(vertices, faces)?)
-}
-
-/// Points round a circle at a height, every other one drawn in by `jag`.
-fn ring(count: usize, height: f32, radius: f32, jag: f32) -> Vec<[f32; 3]> {
-    (0..count)
-        .map(|i| {
-            let (sin, cos) = (i as f32 / count as f32 * std::f32::consts::TAU).sin_cos();
-            let out = if i % 2 == 0 { radius } else { radius * jag };
-            [cos * out, height, sin * out]
-        })
-        .collect()
-}
-
-/// A trunk or branch from -1 to 1 in height, narrowing upwards.
-fn trunk() -> anyhow::Result<Mesh> {
-    const SIDES: usize = 7;
-    let mut vertices = ring(SIDES, -1.0, 1.0, 1.0);
-    vertices.extend(ring(SIDES, 1.0, 0.6, 1.0));
-    let mut faces: Vec<MeshFace> = (0..SIDES)
-        .map(|i| {
-            let next = (i + 1) % SIDES;
-            MeshFace::new(vec![next, i, SIDES + i, SIDES + next], TRUNK_SHADES[i % 3])
-        })
-        .collect();
-    faces.push(MeshFace::new(
-        (SIDES..2 * SIDES).rev().collect::<Vec<_>>(),
-        TRUNK_SHADES[0],
-    ));
-    Ok(Mesh::new(vertices, faces)?)
-}
-
-/// One tier of a pine: a cone with a jagged edge, from -1 to 1 in height.
-fn pine_tier() -> anyhow::Result<Mesh> {
-    const POINTS: usize = 14;
-    let mut vertices = ring(POINTS, -1.0, 1.0, 0.72);
-    // The tip, and the middle of the underside.
-    vertices.push([0.0, 1.0, 0.0]);
-    vertices.push([0.0, -0.6, 0.0]);
-    let faces = (0..POINTS)
-        .flat_map(|i| {
-            let next = (i + 1) % POINTS;
-            [
-                MeshFace::new(vec![next, i, POINTS], PINE_SHADES[i % 2]),
-                MeshFace::new(vec![POINTS + 1, i, next], PINE_SHADES[2]),
-            ]
-        })
-        .collect();
-    Ok(Mesh::new(vertices, faces)?)
 }
 
 /// A flat box covering the ground from `min` to `max`, between two heights.
@@ -700,22 +559,26 @@ fn building(floors: usize, color: u32) -> anyhow::Result<Mesh> {
 /// thread for each frame and back.
 struct Gpu {
     renderer: GpuMeshRenderer,
+    scenery: Scenery,
     target: Option<FrameTarget>,
 }
 
 impl Gpu {
-    async fn new(scene: Vec<(Mesh, Transform)>) -> Result<Self, String> {
+    async fn new(scene: Vec<(Mesh, Transform)>, trees: Vec<Tree>) -> Result<Self, String> {
         let mut renderer = GpuMeshRenderer::new_bgra()
             .await
             .map_err(|error| error.to_string())?;
-        renderer.set_floor_visible(true);
+        // The scenery lays grass instead.
+        renderer.set_floor_visible(false);
         renderer.set_smoothing(true);
         let meshes: Vec<(&Mesh, &Transform)> = scene.iter().map(|(m, t)| (m, t)).collect();
         renderer
             .set_scene(&meshes)
             .map_err(|error| error.to_string())?;
+        let scenery = Scenery::new(&renderer, &trees);
         Ok(Self {
             renderer,
+            scenery,
             target: None,
         })
     }
@@ -726,6 +589,7 @@ impl Gpu {
         camera: &Camera,
         [width, height]: [u32; 2],
         shadows: bool,
+        [time, wind, haze]: [f32; 3],
     ) -> Result<Vec<u8>, String> {
         self.renderer.set_shadows_visible(shadows);
         if self
@@ -737,8 +601,11 @@ impl Gpu {
             self.target = Some(target.map_err(|error| error.to_string())?);
         }
         let target = self.target.as_mut().ok_or("No frame target")?;
-        self.renderer
-            .render_scene_into(camera, target)
+        let (renderer, scenery) = (&self.renderer, &self.scenery);
+        renderer
+            .render_scene_into_with(camera, target, |layers| {
+                scenery.draw(renderer, layers, [width, height], time, wind, haze);
+            })
             .map(|frame| frame.pixels)
             .map_err(|error| error.to_string())
     }
@@ -757,6 +624,12 @@ struct Walk {
     held: HashSet<String>,
     running: bool,
     overhead: bool,
+    /// Whether the leaves move, which draws frame after frame.
+    windy: bool,
+    /// Clouds and leaves are where this long puts them.
+    opened: Instant,
+    /// How long the last frame took, in milliseconds.
+    frame_time: f32,
     pointer: Option<Point<Pixels>>,
     stepped: Instant,
 }
@@ -766,8 +639,9 @@ impl Walk {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let scene: Vec<(Mesh, Transform)> = town.meshes.clone();
+        let trees = town.trees.clone();
         cx.spawn(async move |this, cx| {
-            let gpu = cx.background_spawn(Gpu::new(scene)).await;
+            let gpu = cx.background_spawn(Gpu::new(scene, trees)).await;
             // The window may be gone by now.
             this.update(cx, |walk, cx| {
                 match gpu {
@@ -790,6 +664,9 @@ impl Walk {
             held: HashSet::new(),
             running: false,
             overhead: false,
+            windy: true,
+            opened: Instant::now(),
+            frame_time: 0.0,
             pointer: None,
             stepped: Instant::now(),
         }
@@ -800,6 +677,7 @@ impl Walk {
         match key {
             "tab" => self.overhead = !self.overhead,
             "r" => self.walker = self.town.start(),
+            "g" => self.windy = !self.windy,
             _ => {
                 // A first press starts the clock, so no time has passed yet.
                 if self.held.is_empty() {
@@ -858,7 +736,8 @@ impl Walk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drawn == Some((camera, size)) {
+        let moving = self.windy && !self.overhead && window.is_window_active();
+        if !moving && self.drawn == Some((camera, size)) {
             return;
         }
         let Some(mut gpu) = self.gpu.take() else {
@@ -868,17 +747,24 @@ impl Walk {
         // From high up the shadows of the flat streets and blocks run
         // together and darken everything.
         let shadows = !self.overhead;
+        let air = [
+            self.opened.elapsed().as_secs_f32(),
+            f32::from(u8::from(moving)),
+            f32::from(u8::from(!self.overhead)),
+        ];
+        let asked = Instant::now();
         cx.spawn_in(window, async move |this, cx| {
             let (gpu, frame) = cx
                 .background_spawn(async move {
                     let frame = gpu
-                        .draw(&camera, size, shadows)
+                        .draw(&camera, size, shadows, air)
                         .and_then(|pixels| to_image(pixels, size));
                     (gpu, frame)
                 })
                 .await;
             this.update_in(cx, |walk, window, cx| {
                 walk.gpu = Some(gpu);
+                walk.frame_time = asked.elapsed().as_secs_f32() * 1000.0;
                 match frame {
                     Ok(frame) => {
                         walk.frames.show(frame, window);
@@ -1054,9 +940,11 @@ impl Render for Walk {
                     .py_1()
                     .rounded_sm()
                     .bg(rgba(0x07111fd8))
-                    .child(
-                        "W A S D walk   Shift run   drag or arrows look   Tab from above   R start",
-                    ),
+                    .child(format!(
+                        "W A S D walk   Shift run   drag or arrows look   Tab from above   \
+                         G wind   R start   {:.0} ms a frame",
+                        self.frame_time
+                    )),
             )
             .children(
                 self.problem

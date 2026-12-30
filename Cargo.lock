@@ -1673,6 +1673,7 @@ name = "forge-reality-engine-demo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "forge-reality-engine",
  "forge-reality-renderer-wgpu",
  "forge-reality-viewer",
@@ -1681,6 +1682,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui_platform",
  "image",
+ "naga 30.0.0",
  "serde_json",
 ]
 

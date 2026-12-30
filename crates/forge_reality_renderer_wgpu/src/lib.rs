@@ -7,6 +7,7 @@ mod error;
 mod floor;
 mod geometry;
 mod inspector;
+mod layers;
 mod mesh_pipeline;
 mod scene_buffers;
 mod shadows;
@@ -26,6 +27,7 @@ pub use crate::error::RenderError;
 use crate::floor::create_floor_pipeline;
 pub use crate::inspector::{INSPECTOR_PANEL_MARGIN, INSPECTOR_PANEL_WIDTH};
 use crate::inspector::{InspectorResources, create_inspector_resources, make_inspector_vertices};
+pub use crate::layers::{LayerView, SceneLayers};
 use crate::mesh_pipeline::{
     create_edge_pipeline, create_outline_pipeline, create_pipeline, create_transparent_pipeline,
 };
@@ -34,6 +36,8 @@ use crate::shadows::create_shadow_pipeline;
 use crate::timing::{
     TIMESTAMP_QUERY_COUNT, TimestampQueries, create_timestamp_queries, read_gpu_duration,
 };
+/// The `wgpu` this renderer is built on, for drawing alongside it.
+pub use wgpu;
 
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -515,7 +519,12 @@ impl GpuMeshRenderer {
                 sample_count: self.samples,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: if format == DEPTH_FORMAT {
+                    // Read by layers that fade the distance.
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                },
                 view_formats: &[],
             })
         };
@@ -1114,6 +1123,32 @@ impl GpuMeshRenderer {
         camera: &Camera,
         target: &mut FrameTarget,
     ) -> Result<RenderMeasurement, RenderError> {
+        self.render_scene_into_with(camera, target, |_| {})
+    }
+
+    /// The device that draws, for making what a layer draws with.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// The queue of [`Self::device`].
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// The format of the frames.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.surface_format
+    }
+
+    /// Like [`Self::render_scene_into`], with `layers` drawing more into the
+    /// frame after the scene, before it is read back.
+    pub fn render_scene_into_with(
+        &self,
+        camera: &Camera,
+        target: &mut FrameTarget,
+        layers: impl FnOnce(SceneLayers<'_>),
+    ) -> Result<RenderMeasurement, RenderError> {
         let started = std::time::Instant::now();
         let scene = self.uploaded_scene()?;
         // Smoothing may have been switched since the target was made.
@@ -1121,7 +1156,7 @@ impl GpuMeshRenderer {
             target.targets = self.create_targets(target.width(), target.height());
             target.samples = self.samples;
         }
-        self.render_to_target(scene, camera, target, true, started)
+        self.render_to_target(scene, camera, target, true, started, layers)
     }
 
     fn render_offscreen(
@@ -1139,7 +1174,7 @@ impl GpuMeshRenderer {
             ));
         }
         let target = self.create_frame_target(width, height)?;
-        self.render_to_target(scene, camera, &target, measure_gpu, started)
+        self.render_to_target(scene, camera, &target, measure_gpu, started, |_| {})
     }
 
     fn render_to_target(
@@ -1149,6 +1184,7 @@ impl GpuMeshRenderer {
         target: &FrameTarget,
         measure_gpu: bool,
         started: std::time::Instant,
+        layers: impl FnOnce(SceneLayers<'_>),
     ) -> Result<RenderMeasurement, RenderError> {
         let (width, height) = (target.width(), target.height());
         let (bytes_per_row, padded_bytes_per_row) =
@@ -1173,6 +1209,18 @@ impl GpuMeshRenderer {
             timestamp_queries,
             Quat::from_array(uniform.rotation),
         );
+        let (color, resolve) = match &target.targets.smooth {
+            Some(smooth) => (smooth, Some(&target.color_view)),
+            None => (&target.color_view, None),
+        };
+        layers(SceneLayers {
+            encoder: &mut encoder,
+            color,
+            resolve,
+            depth: &target.targets.view,
+            samples: target.samples,
+            view: LayerView::of(&uniform),
+        });
 
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
