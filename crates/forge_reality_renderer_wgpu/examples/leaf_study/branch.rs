@@ -9,7 +9,7 @@ use crate::{
 /// Where the limb joins the tree that is not there yet.
 pub const BASE: [f32; 3] = [-11.0, -9.0, 0.0];
 
-const MAIN: Curve = [BASE, [-7.0, -5.0, 0.5], [-2.0, 1.0, -0.5], [6.0, 7.0, 0.5]];
+pub const MAIN: Curve = [BASE, [-7.0, -5.0, 0.5], [-2.0, 1.0, -0.5], [6.0, 7.0, 0.5]];
 
 /// Where each fork leaves the main limb, and its other three points from
 /// there.
@@ -40,10 +40,10 @@ fn curves() -> Vec<(Curve, [f32; 2], &'static [f32])> {
 }
 
 /// Adds the limb's wood to a mesh.
-pub fn wood(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+pub fn wood(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, detail: [u32; 2]) {
     for (curve, thickness, twigs) in curves() {
         // The bark's picture goes round more often than on a twig.
-        twig::tube(vertices, indices, &curve, thickness, twigs, 4.0);
+        twig::tube(vertices, indices, &curve, thickness, twigs, 4.0, detail);
     }
 }
 
@@ -53,17 +53,23 @@ pub struct Foliage {
     pub twigs: Vec<Placing>,
 }
 
-/// Hangs a copy of the twig at each place along the limb and at every tip.
-pub fn foliage() -> Foliage {
+/// Hangs a copy of the twig at each place along the limb and at every tip,
+/// and if `dense`, another between each two.
+pub fn foliage(dense: bool) -> Foliage {
     let one = twig::placings();
     let mut leaves = Vec::new();
     let mut twigs = Vec::new();
     let mut number = 0_u32;
     for (curve, _, places) in curves() {
         // The last is the tip.
-        for (index, &t) in places.iter().chain(&[1.0]).enumerate() {
+        let mut along: Vec<f32> = places.iter().chain(&[1.0]).copied().collect();
+        if dense {
+            let between: Vec<f32> = along.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
+            along.extend(between);
+        }
+        for (index, &t) in along.iter().enumerate() {
             number += 1;
-            let tip = index == places.len();
+            let tip = t >= 1.0;
             let base = point(&curve, t);
             let onward = heading(&curve, t);
             let out = unit(cross(onward, [0.0, 0.0, 1.0]));
@@ -83,9 +89,11 @@ pub fn foliage() -> Foliage {
             let wanted = [jitter(1) * 0.9, jitter(2) * 0.9 + 0.25, 1.0];
             let size = 0.55 + 0.25 * noise(number * 31 + 3);
             let tint = 0.85 + 0.3 * noise(number * 31 + 4);
-            let hang = twig::Hang::new(base, direction, wanted, size);
-            twigs.push(hang.wood());
-            leaves.extend(one.iter().map(|leaf| hang.leaf(leaf, tint)));
+            let size = if dense { size * 1.2 } else { size };
+            let hang = twig::Hang::twig(base, direction, wanted, size);
+            let on_limb = |placing: Placing| placing.on_bough(BASE, 1.0);
+            twigs.push(on_limb(hang.hang(&Placing::AS_MADE)));
+            leaves.extend(one.iter().map(|leaf| on_limb(hang.hang(leaf)).tinted(tint)));
         }
     }
     Foliage { leaves, twigs }

@@ -5,12 +5,13 @@
 //! `cargo run --release -p forge-reality-renderer-wgpu --example leaf_study`
 //!
 //! Drag to turn it, right-drag to move the lamp, scroll to come nearer. Keys
-//! 1 to 6 add one thing at a time; T goes round the twig, one leaf and the
-//! limb; L draws the limb's leaves in full detail or simply.
+//! 1 to 6 add one thing at a time; T goes round the tree, the twig, one leaf
+//! and the limb; L draws the limb's leaves in full detail or simply.
 //! W stops and starts the wind, the up and down arrows change its strength.
 
 mod branch;
 mod leaf;
+mod tree;
 mod twig;
 
 use std::{
@@ -31,11 +32,15 @@ use winit::{
 };
 
 const SAMPLES: u32 = 4;
+/// How wide an angle is seen, top to bottom.
+const FIELD: f32 = 0.55;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_SIZE: u32 = 4096;
-/// Squares across and down a leaf seen close, and one of many.
-const FINE: [u32; 2] = [72, 110];
-const SIMPLE: [u32; 2] = [20, 30];
+/// Squares across and down a leaf seen close, one of hundreds and one of
+/// thousands; then its stalk's corners round and slices along.
+const FINE: [[u32; 2]; 2] = [[72, 110], [12, 16]];
+const SIMPLE: [[u32; 2]; 2] = [[20, 30], [8, 8]];
+const FAR: [[u32; 2]; 2] = [[8, 12], [5, 4]];
 const STAGES: [&str; 6] = [
     "1: one flat colour, as the town is drawn",
     "2: with a picture of the leaf",
@@ -55,7 +60,9 @@ struct Uniforms {
     lamp_view: [[f32; 4]; 4],
     wind: [f32; 4],
     stalk_end: [f32; 4],
-    limb_base: [f32; 4],
+    sky_right: [f32; 4],
+    sky_up: [f32; 4],
+    sky_forward: [f32; 4],
 }
 
 /// Times the drawing on the graphics card: the wait for the screen's next
@@ -131,6 +138,7 @@ impl Clock {
 /// What is looked at.
 #[derive(Clone, Copy, PartialEq)]
 enum Subject {
+    Tree,
     Twig,
     Leaf,
     Limb,
@@ -140,8 +148,12 @@ enum Subject {
 struct Parts {
     fine: Range<u32>,
     simple: Range<u32>,
-    twig_wood: Range<u32>,
-    limb_wood: Range<u32>,
+    far: Range<u32>,
+    /// The twig's wood close up, on the limb and in the tree.
+    twig_wood: [Range<u32>; 3],
+    limb_wood: [Range<u32>; 2],
+    trunk: Range<u32>,
+    ground: Range<u32>,
 }
 
 /// Where each thing is in the list of places.
@@ -151,6 +163,10 @@ struct Places {
     limb_leaves: Range<u32>,
     limb_twigs: Range<u32>,
     limb: u32,
+    tree_leaves: Range<u32>,
+    tree_twigs: Range<u32>,
+    tree_limbs: Range<u32>,
+    fixed: u32,
 }
 
 struct Study {
@@ -163,6 +179,7 @@ struct Study {
     format: wgpu::TextureFormat,
     leaf: wgpu::RenderPipeline,
     back: wgpu::RenderPipeline,
+    back_bindings: wgpu::BindGroup,
     bindings: wgpu::BindGroup,
     uniforms: wgpu::Buffer,
     vertices: wgpu::Buffer,
@@ -235,7 +252,7 @@ impl Study {
         };
         let placed = wgpu::vertex_attr_array![
             4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
-            9 => Float32x4
+            9 => Float32x4, 10 => Float32x4
         ];
         let placing = wgpu::VertexBufferLayout {
             array_stride: size_of::<Placing>() as u64,
@@ -420,10 +437,17 @@ impl Study {
             from..model.indices.len() as u32
         };
         let parts = Parts {
-            fine: add(&|model| leaf::add(model, FINE)),
-            simple: add(&|model| leaf::add(model, SIMPLE)),
-            twig_wood: add(&|model| twig::wood(&mut model.vertices, &mut model.indices)),
-            limb_wood: add(&|model| branch::wood(&mut model.vertices, &mut model.indices)),
+            fine: add(&|model| leaf::add(model, FINE[0], FINE[1])),
+            simple: add(&|model| leaf::add(model, SIMPLE[0], SIMPLE[1])),
+            far: add(&|model| leaf::add(model, FAR[0], FAR[1])),
+            twig_wood: [[40, 200], [14, 60], [8, 20]].map(|detail| {
+                add(&|model| twig::wood(&mut model.vertices, &mut model.indices, detail))
+            }),
+            limb_wood: [[40, 200], [14, 48]].map(|detail| {
+                add(&|model| branch::wood(&mut model.vertices, &mut model.indices, detail))
+            }),
+            trunk: add(&|model| tree::trunk(&mut model.vertices, &mut model.indices)),
+            ground: add(&|model| tree::ground(&mut model.vertices, &mut model.indices)),
         };
         let mut all = vec![Placing::AS_MADE];
         let mut hold = |more: Vec<Placing>| {
@@ -431,13 +455,18 @@ impl Study {
             all.extend(more);
             from..all.len() as u32
         };
-        let foliage = branch::foliage();
+        let foliage = branch::foliage(false);
+        let grown = tree::grow();
         let places = Places {
             as_made: 0,
             twig_leaves: hold(twig::placings()),
             limb_leaves: hold(foliage.leaves),
             limb_twigs: hold(foliage.twigs),
             limb: hold(vec![Placing::LIMB]).start,
+            tree_leaves: hold(grown.leaves),
+            tree_twigs: hold(grown.twigs),
+            tree_limbs: hold(grown.limbs),
+            fixed: hold(vec![Placing::FIXED]).start,
         };
         let placings = filled(
             &device,
@@ -457,9 +486,17 @@ impl Study {
             wgpu::BufferUsages::INDEX,
             bytemuck::cast_slice(&model.indices),
         );
+        let back_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("leaf_study_sky_bindings"),
+            layout: &back.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            }],
+        });
         let targets = targets(&device, &configuration, format);
         println!("Drag: turn | Right drag: lamp | Scroll: nearer | Keys 1-6: add detail");
-        println!("T: twig, leaf or limb | B: lamp behind | R: start again | Esc: close");
+        println!("T: tree, twig, leaf or limb | B: lamp behind | R: start again | Esc: close");
         println!("L: the limb's leaves simple or in full detail");
         println!("W: wind on or off | Up/Down: stronger or gentler");
 
@@ -474,6 +511,7 @@ impl Study {
             format,
             leaf: leaf_pipeline,
             back,
+            back_bindings,
             bindings,
             uniforms,
             vertices,
@@ -484,7 +522,7 @@ impl Study {
             shadow,
             shadow_bindings,
             shadow_map,
-            subject: Subject::Twig,
+            subject: Subject::Tree,
             full_detail: false,
             clock,
             windy: true,
@@ -503,12 +541,19 @@ impl Study {
     }
 
     fn reset(&mut self) {
-        self.view = [0.25, 0.08];
+        // The tree is looked at from the ground, a little upward.
+        let height = if self.subject == Subject::Tree {
+            -0.06
+        } else {
+            0.08
+        };
+        self.view = [0.25, height];
         self.lamp = [-0.65, 0.6];
         self.distance = match self.subject {
             Subject::Twig => 15.0,
             Subject::Leaf => 4.4,
             Subject::Limb => 58.0,
+            Subject::Tree => 108.0,
         };
         self.windy = true;
         self.strength = 1.0;
@@ -525,8 +570,10 @@ impl Study {
             Subject::Leaf => 1,
             Subject::Twig => self.places.twig_leaves.len(),
             Subject::Limb => self.places.limb_leaves.len(),
+            Subject::Tree => self.places.tree_leaves.len(),
         };
-        let detail = if self.subject == Subject::Limb && !self.full_detail {
+        let many = matches!(self.subject, Subject::Limb | Subject::Tree);
+        let detail = if many && !self.full_detail {
             "simple leaves"
         } else {
             "full detail"
@@ -570,9 +617,17 @@ impl Study {
             // The leaf and its stalk are centred a little below 0.
             Subject::Leaf => ([0.0, -0.15, 0.0], 1.8),
             Subject::Limb => ([-0.5, 1.0, 0.0], 17.0),
+            Subject::Tree => ([0.0, 18.0, 0.0], 38.0),
         };
-        let eye = [0, 1, 2].map(|i| eye[i] + target[i]);
+        let mut eye = [0, 1, 2].map(|i| eye[i] + target[i]);
+        if self.subject == Subject::Tree {
+            // Never under the ground.
+            eye[1] = eye[1].max(1.0);
+        }
         let light = direction(self.lamp);
+        let [right, up, forward] = basis(eye, target);
+        let tall = (FIELD / 2.0).tan();
+        let wide = tall * aspect;
         let uniforms = Uniforms {
             view_projection: view_projection(eye, target, aspect),
             eye: [eye[0], eye[1], eye[2], 1.0],
@@ -586,11 +641,18 @@ impl Study {
                     Subject::Leaf => 0.0,
                     Subject::Twig => 1.0,
                     Subject::Limb => 2.0,
+                    Subject::Tree => 3.0,
                 },
                 // A little more than the surface itself, in the lamp's depth.
-                (reach * 0.006).max(0.012) / (2.0 * reach),
+                if self.subject == Subject::Tree {
+                    reach * 0.0025
+                } else {
+                    (reach * 0.006).max(0.012)
+                } / (2.0 * reach),
             ],
-            limb_base: [branch::BASE[0], branch::BASE[1], branch::BASE[2], 0.0],
+            sky_right: [right[0] * wide, right[1] * wide, right[2] * wide, 0.0],
+            sky_up: [up[0] * tall, up[1] * tall, up[2] * tall, 0.0],
+            sky_forward: [forward[0], forward[1], forward[2], 0.0],
             stalk_end: {
                 let [x, y, z] = leaf::stalk_end();
                 [x, y, z, 0.0]
@@ -650,10 +712,16 @@ impl Study {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.back);
+            pass.set_bind_group(0, &self.back_bindings, &[]);
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.leaf);
             pass.set_bind_group(0, &self.bindings, &[]);
             self.plants(&mut pass);
+            // The ground takes shadows but casts none.
+            if self.subject == Subject::Tree {
+                let fixed = self.places.fixed;
+                pass.draw_indexed(self.parts.ground.clone(), 0, fixed..fixed + 1);
+            }
         }
         if let Some(clock) = &self.clock {
             encoder.resolve_query_set(&clock.stamps, 0..2, &clock.resolved, 0);
@@ -675,28 +743,31 @@ impl Study {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.placings.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        let Parts {
-            fine,
-            simple,
-            twig_wood,
-            limb_wood,
-        } = &self.parts;
+        let parts = &self.parts;
         let places = &self.places;
         let mut draw = |part: &Range<u32>, at: Range<u32>| {
             pass.draw_indexed(part.clone(), 0, at);
         };
-        let one = places.as_made..places.as_made + 1;
+        let one = |at: u32| at..at + 1;
+        let full = self.full_detail;
         match self.subject {
-            Subject::Leaf => draw(fine, one),
+            Subject::Leaf => draw(&parts.fine, one(places.as_made)),
             Subject::Twig => {
-                draw(fine, places.twig_leaves.clone());
-                draw(twig_wood, one);
+                draw(&parts.fine, places.twig_leaves.clone());
+                draw(&parts.twig_wood[0], one(places.as_made));
             }
             Subject::Limb => {
-                let leaf = if self.full_detail { fine } else { simple };
+                let leaf = if full { &parts.fine } else { &parts.simple };
                 draw(leaf, places.limb_leaves.clone());
-                draw(twig_wood, places.limb_twigs.clone());
-                draw(limb_wood, places.limb..places.limb + 1);
+                draw(&parts.twig_wood[1], places.limb_twigs.clone());
+                draw(&parts.limb_wood[0], one(places.limb));
+            }
+            Subject::Tree => {
+                let leaf = if full { &parts.simple } else { &parts.far };
+                draw(leaf, places.tree_leaves.clone());
+                draw(&parts.twig_wood[2], places.tree_twigs.clone());
+                draw(&parts.limb_wood[1], places.tree_limbs.clone());
+                draw(&parts.trunk, one(places.fixed));
             }
         }
     }
@@ -735,7 +806,7 @@ impl Study {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(at) => at.y as f32 / 60.0,
                 };
-                self.distance = (self.distance * 0.88_f32.powf(notches)).clamp(0.6, 120.0);
+                self.distance = (self.distance * 0.88_f32.powf(notches)).clamp(0.6, 260.0);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 match event.logical_key {
@@ -752,9 +823,10 @@ impl Study {
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("t") => {
                         self.subject = match self.subject {
+                            Subject::Tree => Subject::Twig,
                             Subject::Twig => Subject::Leaf,
                             Subject::Leaf => Subject::Limb,
-                            Subject::Limb => Subject::Twig,
+                            Subject::Limb => Subject::Tree,
                         };
                         self.reset();
                     }
@@ -789,21 +861,19 @@ fn direction([turn, height]: [f32; 2]) -> [f32; 3] {
     [sin * out, up, cos * out]
 }
 
+/// Right, up and forward for someone at `eye` looking at `target`.
+fn basis(eye: [f32; 3], target: [f32; 3]) -> [[f32; 3]; 3] {
+    let forward = leaf::unit([0, 1, 2].map(|i| target[i] - eye[i]));
+    let right = leaf::unit(twig::cross(forward, [0.0, 1.0, 0.0]));
+    [right, twig::cross(right, forward), forward]
+}
+
 /// A perspective view from `eye` toward `target`, for wgpu's depth of 0 to 1.
 fn view_projection(eye: [f32; 3], target: [f32; 3], aspect: f32) -> [[f32; 4]; 4] {
-    let cross = |a: [f32; 3], b: [f32; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let forward = leaf::unit([0, 1, 2].map(|i| target[i] - eye[i]));
-    let right = leaf::unit(cross(forward, [0.0, 1.0, 0.0]));
-    let up = cross(right, forward);
-    let focal = 1.0 / (0.55_f32 / 2.0).tan();
-    let (near, far) = (0.1_f32, 300.0_f32);
+    let [right, up, forward] = basis(eye, target);
+    let focal = 1.0 / (FIELD / 2.0).tan();
+    let (near, far) = (0.1_f32, 900.0_f32);
     let depth = far / (far - near);
     // Column by column.
     let column = |i: usize| {

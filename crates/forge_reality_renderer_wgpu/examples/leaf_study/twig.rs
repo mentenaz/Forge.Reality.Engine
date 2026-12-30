@@ -18,6 +18,9 @@ pub struct Placing {
     /// Where the twig it is on joins the limb, which the wind swings it
     /// about, and how big the twig is: 0 for the limb itself.
     root: [f32; 4],
+    /// The same for the limb, which the wind bends from the trunk; 0 for the
+    /// trunk itself and the ground.
+    bough: [f32; 4],
 }
 
 impl Placing {
@@ -30,39 +33,81 @@ impl Placing {
         look: [1.0, 0.0, 1.0, 0.0],
         // The one twig on its own.
         root: [-2.7, -2.9, 0.0, 1.0],
+        bough: [0.0; 4],
     };
 
     /// The limb's wood, as it was made.
     pub const LIMB: Self = Self {
         root: [0.0; 4],
+        bough: [-11.0, -9.0, 0.0, 1.0],
         ..Self::AS_MADE
     };
+
+    /// The trunk and the ground, which belong to no limb.
+    pub const FIXED: Self = Self {
+        root: [0.0; 4],
+        ..Self::AS_MADE
+    };
+
+    /// Marks this as on the limb joined at `base`, of the given size.
+    pub fn on_bough(self, base: [f32; 3], size: f32) -> Self {
+        Self {
+            bough: [base[0], base[1], base[2], size],
+            ..self
+        }
+    }
+
+    pub fn tinted(mut self, by: f32) -> Self {
+        self.look[0] *= by;
+        self
+    }
 }
 
-/// Where a whole twig hangs: turned from how it was made, moved and sized.
+/// Where a whole twig or limb hangs: turned from how it was made, moved and
+/// sized.
 pub struct Hang {
-    /// Where the twig's own `x`, `y` and `z` point.
+    /// Where its own `x`, `y` and `z` point.
     axes: [[f32; 3]; 3],
+    /// The point of it as made that goes to `base`.
+    from: [f32; 3],
     base: [f32; 3],
     size: f32,
 }
 
 impl Hang {
-    /// A twig joined at `base`, growing toward `direction`, its leaves facing
-    /// `wanted` as nearly as that allows.
-    pub fn new(base: [f32; 3], direction: [f32; 3], wanted: [f32; 3], size: f32) -> Self {
+    /// Something made growing from `from` toward `grew`, its face toward `z`,
+    /// now joined at `base`, growing toward `direction` and facing `wanted` as
+    /// nearly as that allows.
+    pub fn new(
+        from: [f32; 3],
+        grew: [f32; 3],
+        base: [f32; 3],
+        direction: [f32; 3],
+        wanted: [f32; 3],
+        size: f32,
+    ) -> Self {
         let frame = |along: [f32; 3], face: [f32; 3]| {
             let along = unit(along);
             let lean: f32 = (0..3).map(|i| face[i] * along[i]).sum();
             let face = unit([0, 1, 2].map(|i| face[i] - along[i] * lean));
             [along, cross(along, face), face]
         };
-        // How the twig lies as it was made, and how it should.
-        let was = frame([0, 1, 2].map(|i| STEM[3][i] - STEM[0][i]), [0.0, 0.0, 1.0]);
+        // How it lies as it was made, and how it should.
+        let was = frame([0, 1, 2].map(|i| grew[i] - from[i]), [0.0, 0.0, 1.0]);
         let now = frame(direction, wanted);
         let axes =
             [0, 1, 2].map(|axis| [0, 1, 2].map(|i| (0..3).map(|k| now[k][i] * was[k][axis]).sum()));
-        Self { axes, base, size }
+        Self {
+            axes,
+            from,
+            base,
+            size,
+        }
+    }
+
+    /// A twig so hung.
+    pub fn twig(base: [f32; 3], direction: [f32; 3], wanted: [f32; 3], size: f32) -> Self {
+        Self::new(STEM[0], STEM[3], base, direction, wanted, size)
     }
 
     fn turned(&self, v: [f32; 3]) -> [f32; 3] {
@@ -70,39 +115,29 @@ impl Hang {
     }
 
     fn moved(&self, v: [f32; 3]) -> [f32; 3] {
-        let from = [0, 1, 2].map(|i| (v[i] - STEM[0][i]) * self.size);
-        let turned = self.turned(from);
+        let turned = self.turned([0, 1, 2].map(|i| (v[i] - self.from[i]) * self.size));
         [0, 1, 2].map(|i| self.base[i] + turned[i])
     }
 
-    fn with(&self, v: [f32; 3], w: f32) -> [f32; 4] {
-        [v[0], v[1], v[2], w]
-    }
-
-    /// The twig's wood, hung here.
-    pub fn wood(&self) -> Placing {
-        Placing {
-            across: self.with(self.axes[0], 1.0),
-            along: self.with(self.axes[1], self.size),
-            face: self.with(self.axes[2], 0.0),
-            place: self.with(self.moved([0.0; 3]), 0.0),
-            root: self.with(self.base, self.size),
-            ..Placing::AS_MADE
-        }
-    }
-
-    /// One of the twig's leaves, hung here and a little brighter or darker.
-    pub fn leaf(&self, leaf: &Placing, tint: f32) -> Placing {
+    /// One leaf or piece of wood of it, where it is now.
+    pub fn hang(&self, made: &Placing) -> Placing {
         let xyz = |v: [f32; 4]| [v[0], v[1], v[2]];
-        let mut look = leaf.look;
-        look[0] *= tint;
+        let with = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
+        let joint = |v: [f32; 4]| {
+            if v[3] > 0.0 {
+                with(self.moved(xyz(v)), v[3] * self.size)
+            } else {
+                v
+            }
+        };
         Placing {
-            across: self.with(self.turned(xyz(leaf.across)), leaf.across[3]),
-            along: self.with(self.turned(xyz(leaf.along)), leaf.along[3] * self.size),
-            face: self.with(self.turned(xyz(leaf.face)), leaf.face[3]),
-            place: self.with(self.moved(xyz(leaf.place)), 0.0),
-            look,
-            root: self.with(self.base, self.size),
+            across: with(self.turned(xyz(made.across)), made.across[3]),
+            along: with(self.turned(xyz(made.along)), made.along[3] * self.size),
+            face: with(self.turned(xyz(made.face)), made.face[3]),
+            place: with(self.moved(xyz(made.place)), 0.0),
+            look: made.look,
+            root: joint(made.root),
+            bough: joint(made.bough),
         }
     }
 }
@@ -257,13 +292,14 @@ pub fn placings() -> Vec<Placing> {
                 place: with(place, 0.0),
                 look: with(leaf.look, 0.0),
                 root: Placing::AS_MADE.root,
+                bough: [0.0; 4],
             }
         })
         .collect()
 }
 
 /// Adds the wood to a mesh: the stem and its side shoot.
-pub fn wood(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+pub fn wood(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, detail: [u32; 2]) {
     let shoot = shoot();
     let nodes = |on_shoot: bool| {
         LEAVES
@@ -273,9 +309,25 @@ pub fn wood(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
     };
     let mut stem_nodes: Vec<f32> = nodes(false).collect();
     stem_nodes.push(SHOOT_FROM);
-    tube(vertices, indices, &STEM, [0.11, 0.028], &stem_nodes, 1.0);
+    tube(
+        vertices,
+        indices,
+        &STEM,
+        [0.11, 0.028],
+        &stem_nodes,
+        1.0,
+        detail,
+    );
     let shoot_nodes: Vec<f32> = nodes(true).collect();
-    tube(vertices, indices, &shoot, [0.055, 0.02], &shoot_nodes, 1.0);
+    tube(
+        vertices,
+        indices,
+        &shoot,
+        [0.055, 0.02],
+        &shoot_nodes,
+        1.0,
+        detail,
+    );
 }
 
 /// A tapering tube along a curve, knuckled where the leaves join.
@@ -287,15 +339,15 @@ pub fn tube(
     nodes: &[f32],
     // How many times the bark's picture goes round.
     repeat: f32,
+    // Corners round and slices along: many where the ridges of the bark
+    // should show in the outline, few for wood seen far off.
+    [sides, steps]: [u32; 2],
 ) {
-    // Enough corners for the ridges of the bark to show in the outline.
-    const SIDES: u32 = 40;
-    const STEPS: u32 = 200;
     let first = vertices.len() as u32;
     let mut length = 0.0;
     let mut before = point(curve, 0.0);
-    for step in 0..=STEPS {
-        let t = step as f32 / STEPS as f32;
+    for step in 0..=steps {
+        let t = step as f32 / steps as f32;
         let centre = point(curve, t);
         length += (0..3)
             .map(|i| (centre[i] - before[i]).powi(2))
@@ -313,8 +365,8 @@ pub fn tube(
         let end = ((1.0 - t) / 0.02).clamp(0.15, 1.0);
         let radius = (thick + (thin - thick) * t) * (1.0 + 0.4 * knuckle.min(1.0)) * end;
         // One more than round, so that the bark's picture can meet itself.
-        for side in 0..=SIDES {
-            let turn = side as f32 / SIDES as f32;
+        for side in 0..=sides {
+            let turn = side as f32 / sides as f32;
             let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
             let normal = [0, 1, 2].map(|i| right[i] * cos + up[i] * sin);
             vertices.push(Vertex {
@@ -329,27 +381,27 @@ pub fn tube(
         }
     }
     // Which way the ridged surface faces, from the corners round each one.
-    let at = |step: u32, side: u32| (first + step * (SIDES + 1) + side) as usize;
+    let at = |step: u32, side: u32| (first + step * (sides + 1) + side) as usize;
     let between = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| b[i] - a[i]);
-    for step in 0..=STEPS {
-        for side in 0..=SIDES {
+    for step in 0..=steps {
+        for side in 0..=sides {
             // The first and last corner round are the same place.
-            let around = side % SIDES;
+            let around = side % sides;
             let round = between(
-                vertices[at(step, (around + SIDES - 1) % SIDES)].position,
+                vertices[at(step, (around + sides - 1) % sides)].position,
                 vertices[at(step, around + 1)].position,
             );
             let along = between(
                 vertices[at(step.saturating_sub(1), side)].position,
-                vertices[at((step + 1).min(STEPS), side)].position,
+                vertices[at((step + 1).min(steps), side)].position,
             );
             vertices[at(step, side)].normal = unit(cross(along, round));
         }
     }
-    for step in 0..STEPS {
-        for side in 0..SIDES {
-            let a = first + step * (SIDES + 1) + side;
-            let b = a + SIDES + 1;
+    for step in 0..steps {
+        for side in 0..sides {
+            let a = first + step * (sides + 1) + side;
+            let b = a + sides + 1;
             indices.extend([a, a + 1, b, a + 1, b + 1, b]);
         }
     }

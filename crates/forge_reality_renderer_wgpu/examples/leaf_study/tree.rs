@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The whole tree: a trunk, limbs spiralling up it, and the ground.
+
+use crate::{
+    branch,
+    leaf::{Vertex, unit},
+    twig::{self, Curve, Hang, Placing, noise, point},
+};
+
+const TRUNK: Curve = [
+    [0.0, -0.4, 0.0],
+    [0.7, 7.0, 0.3],
+    [-0.6, 14.0, -0.5],
+    [0.2, 22.0, 0.0],
+];
+
+/// Where each limb leaves the trunk, which way round and how steeply it
+/// rises, and how big it is.
+const LIMBS: [(f32, f32, f32, f32); 10] = [
+    (0.42, 0.2, 0.18, 0.82),
+    (0.50, 2.5, 0.26, 0.80),
+    (0.58, 4.6, 0.30, 0.84),
+    (0.66, 1.3, 0.42, 0.78),
+    (0.74, 3.6, 0.50, 0.76),
+    (0.82, 5.7, 0.58, 0.70),
+    (0.90, 0.8, 0.80, 0.68),
+    (0.96, 2.8, 0.90, 0.66),
+    (1.00, 5.0, 1.10, 0.66),
+    (1.00, 1.9, 1.40, 0.62),
+];
+
+/// Where the limbs, twigs and leaves of the whole tree are drawn.
+pub struct Grown {
+    pub leaves: Vec<Placing>,
+    pub twigs: Vec<Placing>,
+    pub limbs: Vec<Placing>,
+}
+
+pub fn grow() -> Grown {
+    let one = branch::foliage(true);
+    let mut grown = Grown {
+        leaves: Vec::new(),
+        twigs: Vec::new(),
+        limbs: Vec::new(),
+    };
+    for (number, (t, round, rise, size)) in LIMBS.into_iter().enumerate() {
+        let base = point(&TRUNK, t);
+        let (sin, cos) = round.sin_cos();
+        let (up, out) = rise.sin_cos();
+        let direction = [cos * out, up, sin * out];
+        // Turned a little, each its own way, so the sprays are not level.
+        let roll = noise(number as u32 * 17 + 5) - 0.5;
+        let wanted = unit([-sin * roll * 1.6, 1.0, cos * roll * 1.6 + 0.2]);
+        let hang = Hang::new(branch::BASE, branch::MAIN[3], base, direction, wanted, size);
+        let tint = 0.9 + 0.2 * noise(number as u32 * 23 + 7);
+        grown
+            .leaves
+            .extend(one.leaves.iter().map(|leaf| hang.hang(leaf).tinted(tint)));
+        grown
+            .twigs
+            .extend(one.twigs.iter().map(|wood| hang.hang(wood)));
+        grown.limbs.push(hang.hang(&Placing::LIMB));
+    }
+    grown
+}
+
+/// The trunk, spreading into roots where it meets the ground.
+pub fn trunk(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    let first = vertices.len();
+    // The bark's picture goes round many times on wood this thick.
+    twig::tube(
+        vertices,
+        indices,
+        &TRUNK,
+        [1.35, 0.42],
+        &[],
+        10.0,
+        [72, 160],
+    );
+    for vertex in &mut vertices[first..] {
+        let [x, y, z] = vertex.position;
+        let low = (-y.max(0.0) / 1.3).exp();
+        let roots = (z.atan2(x) * 5.0).sin().max(0.0).powi(2);
+        let out = 1.0 + low * (0.45 + 1.1 * roots);
+        vertex.position = [x * out, y, z * out];
+        // A spreading foot faces somewhat upward.
+        let [nx, ny, nz] = vertex.normal;
+        vertex.normal = unit([nx, ny + low * 0.8, nz]);
+    }
+}
+
+/// A wide flat disc to stand on.
+pub fn ground(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    const SIDES: u32 = 64;
+    const RADIUS: f32 = 420.0;
+    let first = vertices.len() as u32;
+    let mut corner = |position: [f32; 3]| {
+        vertices.push(Vertex {
+            position,
+            normal: [0.0, 1.0, 0.0],
+            tangent: [1.0, 0.0, 0.0],
+            // Far below any leaf's or bark's: how the ground is known.
+            uv: [-100.0, 0.0],
+        });
+    };
+    corner([0.0; 3]);
+    for side in 0..SIDES {
+        let (sin, cos) = (side as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos();
+        corner([cos * RADIUS, 0.0, sin * RADIUS]);
+    }
+    for side in 0..SIDES {
+        indices.extend([first, first + 1 + (side + 1) % SIDES, first + 1 + side]);
+    }
+}

@@ -10,12 +10,15 @@ struct Scene {
     // The lamp's own view, for shadows.
     lamp_view: mat4x4<f32>,
     // x: seconds, y: how hard it blows, z: 0 one leaf, 1 the twig, 2 the
-    // limb; w: how much nearer a thing must be to cast a shadow.
+    // limb, 3 the tree; w: how much nearer a thing must be to cast a shadow.
     wind: vec4<f32>,
     // Where a leaf's stalk ends, which it flutters about.
     stalk_end: vec4<f32>,
     // Where the limb joins the tree.
-    limb_base: vec4<f32>,
+    // Across, up and into the screen, for telling where the sky is looked at.
+    sky_right: vec4<f32>,
+    sky_up: vec4<f32>,
+    sky_forward: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -40,6 +43,7 @@ struct Corner {
     @location(7) place: vec4<f32>,
     @location(8) look: vec4<f32>,
     @location(9) root: vec4<f32>,
+    @location(10) bough: vec4<f32>,
 }
 
 struct Varying {
@@ -76,29 +80,44 @@ fn push(t: f32) -> vec3<f32> {
     );
 }
 
-// The limb bends slowly from where it joins the tree.
-fn limb_sway(at: vec3<f32>) -> vec3<f32> {
-    let out = length(at - scene.limb_base.xyz) / 24.0;
-    return push(scene.wind.x * 0.55) * out * out * gust() * 0.7;
+// The limb bends slowly from where it joins the tree, each in its own time.
+fn limb_sway(at: vec3<f32>, bough: vec4<f32>) -> vec3<f32> {
+    let out = length(at - bough.xyz) / (24.0 * bough.w);
+    let phase = dot(bough.xyz, vec3<f32>(0.9, 0.4, 1.7)) * max(scene.wind.z - 2.0, 0.0);
+    return push(scene.wind.x * 0.55 + phase) * out * out * gust() * 0.7 * bough.w;
 }
 
-// A twig bends from where it joins, further the further out, and the limb
-// carries it. Everything at one place moves alike, so nothing comes apart.
-fn sway(at: vec3<f32>, root: vec4<f32>) -> vec3<f32> {
+// The whole tree leans a little, more toward the top.
+fn trunk_sway(at: vec3<f32>) -> vec3<f32> {
+    let up = max(at.y, 0.0) / 40.0;
+    return push(scene.wind.x * 0.35 + 1.0) * vec3<f32>(0.7, 0.1, 0.7) * up * up * gust();
+}
+
+// A twig bends from where it joins, further the further out; its limb carries
+// it, and the trunk the limb. Everything at one place moves alike, so nothing
+// comes apart.
+fn sway(at: vec3<f32>, root: vec4<f32>, bough: vec4<f32>) -> vec3<f32> {
     let mode = scene.wind.z;
     if mode < 0.5 {
         return at;
     }
-    // The limb's own wood.
-    if root.w == 0.0 {
-        return at + select(vec3<f32>(0.0), limb_sway(at), mode > 1.5);
+    var moved = at;
+    // What the limb and trunk are asked about: the wood asks for itself, a
+    // twig for the place where it joins.
+    var held = at;
+    if root.w > 0.0 {
+        // On a limb every twig has its own time.
+        let phase = dot(root.xyz, vec3<f32>(1.3, 2.1, 0.7)) * min(mode - 1.0, 1.0);
+        let out = length(at - root.xyz) / (6.5 * root.w);
+        moved += push(scene.wind.x + phase) * out * out * gust() * 0.24 * root.w;
+        held = root.xyz;
     }
-    // On a limb every twig has its own time.
-    let phase = dot(root.xyz, vec3<f32>(1.3, 2.1, 0.7)) * (mode - 1.0);
-    let out = length(at - root.xyz) / (6.5 * root.w);
-    var moved = at + push(scene.wind.x + phase) * out * out * gust() * 0.24 * root.w;
-    if mode > 1.5 {
-        moved += limb_sway(root.xyz);
+    if mode > 1.5 && bough.w > 0.0 {
+        moved += limb_sway(held, bough);
+        held = bough.xyz;
+    }
+    if mode > 2.5 {
+        moved += trunk_sway(held);
     }
     return moved;
 }
@@ -129,7 +148,7 @@ fn place(corner: Corner) -> Varying {
         tangent = turn(turn(tangent, y, twist), x, nod);
     }
     var out: Varying;
-    out.world = sway(axes * (at * vec3<f32>(width * size, size, size)) + corner.place.xyz, corner.root);
+    out.world = sway(axes * (at * vec3<f32>(width * size, size, size)) + corner.place.xyz, corner.root, corner.bough);
     out.clip = scene.view_projection * vec4<f32>(out.world, 1.0);
     out.normal = axes * (normal / vec3<f32>(width, 1.0, 1.0));
     out.tangent = axes * (tangent * vec3<f32>(width, 1.0, 1.0));
@@ -165,6 +184,10 @@ fn shadow_fragment(in: Cast) {
 fn lamp_reaches(world: vec3<f32>) -> f32 {
     let seen = scene.lamp_view * vec4<f32>(world, 1.0);
     let uv = seen.xy * vec2<f32>(0.5, -0.5) + 0.5;
+    // Out of the lamp's picture: nothing is in the way.
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || seen.z > 1.0 {
+        return 1.0;
+    }
     var reached = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
@@ -175,18 +198,21 @@ fn lamp_reaches(world: vec3<f32>) -> f32 {
     return reached / 9.0;
 }
 
+// A number from 0 to 1 for a square, worked out in whole numbers so that two
+// squares never disagree about the corner they share.
+fn chance(square: vec2<i32>) -> f32 {
+    var n = u32(square.x) * 0x8da6b343u + u32(square.y) * 0xd8163841u;
+    n = (n ^ (n >> 13u)) * 0x5bd1e995u;
+    return f32((n ^ (n >> 15u)) & 0xffffu) / 65535.0;
+}
+
 fn grain(at: vec2<f32>) -> f32 {
-    let cell = floor(at);
+    let cell = vec2<i32>(floor(at));
     let f = fract(at);
     let s = f * f * (3.0 - 2.0 * f);
-    let h = vec4<f32>(
-        dot(cell, vec2<f32>(127.1, 311.7)),
-        dot(cell + vec2<f32>(1.0, 0.0), vec2<f32>(127.1, 311.7)),
-        dot(cell + vec2<f32>(0.0, 1.0), vec2<f32>(127.1, 311.7)),
-        dot(cell + vec2<f32>(1.0, 1.0), vec2<f32>(127.1, 311.7)),
-    );
-    let v = fract(sin(h) * 43758.55);
-    return mix(mix(v.x, v.y, s.x), mix(v.z, v.w, s.x), s.y);
+    let low = mix(chance(cell), chance(cell + vec2<i32>(1, 0)), s.x);
+    let high = mix(chance(cell + vec2<i32>(0, 1)), chance(cell + vec2<i32>(1, 1)), s.x);
+    return mix(low, high, s.y);
 }
 
 // How high the bark stands, at a turn about the twig and a way along it:
@@ -206,6 +232,40 @@ fn bark(turn: f32, along: f32, close: f32) -> vec2<f32> {
     return vec2<f32>(ridges * 0.6 + kept - furrow * 0.6 - crack * 0.3, pore * close);
 }
 
+// The sky the way `toward` points.
+fn sky_color(toward: vec3<f32>) -> vec3<f32> {
+    let up = max(toward.y, 0.0);
+    let pale = vec3<f32>(0.55, 0.66, 0.74);
+    var color = mix(pale, vec3<f32>(0.13, 0.27, 0.55), pow(up, 0.55));
+    // Soft, broad clouds.
+    let at = toward.xz / (up + 0.18);
+    let turned = mat2x2<f32>(0.8, 0.6, -0.6, 0.8) * at;
+    let cloud = grain(at * 1.3) * 0.55 + grain(turned * 3.1) * 0.3 + grain(at * 7.0) * 0.15;
+    color = mix(color, vec3<f32>(0.8, 0.82, 0.85), smoothstep(0.52, 0.8, cloud) * smoothstep(0.0, 0.15, up) * 0.7);
+    return color;
+}
+
+// Grass seen from a distance: patches of green and dry, fading into the sky
+// at the horizon.
+fn grass(world: vec3<f32>, light: vec3<f32>, reached: f32, stage: i32) -> vec3<f32> {
+    var albedo = vec3<f32>(0.075, 0.15, 0.03);
+    if stage >= 2 {
+        let turned = mat2x2<f32>(0.8, 0.6, -0.6, 0.8) * world.xz;
+        let patch_ = grain(world.xz * 0.09) * 0.45 + grain(turned * 0.23) * 0.35 + grain(world.xz * 0.71) * 0.2;
+        albedo = mix(vec3<f32>(0.045, 0.11, 0.02), vec3<f32>(0.13, 0.19, 0.04), patch_);
+        albedo = mix(albedo, vec3<f32>(0.2, 0.16, 0.06), smoothstep(0.6, 0.9, grain(turned * 0.17 + 9.0) * 0.7 + grain(world.xz * 0.6) * 0.3) * 0.8);
+        // Tufts, faded out before they could sparkle.
+        let close = 1.0 - smoothstep(30.0, 90.0, length(scene.eye.xyz - world));
+        albedo *= 1.0 + (grain(world.xz * 3.2) - 0.5) * 0.9 * close;
+        // Bare earth where the roots are.
+        albedo = mix(vec3<f32>(0.09, 0.06, 0.035), albedo, smoothstep(2.0, 5.5, length(world.xz) + grain(world.xz * 1.1) * 2.0));
+    }
+    let sun = vec3<f32>(1.0, 0.93, 0.80) * 2.7;
+    let color = albedo * (vec3<f32>(0.36, 0.45, 0.60) + sun * max(light.y, 0.0) * 0.75 * reached);
+    let away = length(world.xz - scene.eye.xz);
+    return mix(color, sky_color(vec3<f32>(0.0)), smoothstep(90.0, 380.0, away));
+}
+
 // From light in a scene to what a screen shows, holding on to the highlights.
 fn film(color: vec3<f32>) -> vec3<f32> {
     let c = color * 1.05;
@@ -215,9 +275,10 @@ fn film(color: vec3<f32>) -> vec3<f32> {
 @fragment
 fn leaf_fragment(in: Varying, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let stage = i32(scene.stage.x + 0.5);
-    let wood = in.uv.x < -1.5;
+    let ground = in.uv.x < -50.0;
+    let wood = in.uv.x < -1.5 && !ground;
     let stalk = in.uv.x < -0.5 && !wood;
-    let blade = !stalk && !wood;
+    let blade = !stalk && !wood && !ground;
     // The pictures are read everywhere: the sampler needs neighbours.
     let spots = in.look.z;
     let paint = mix(
@@ -256,6 +317,9 @@ fn leaf_fragment(in: Varying, @builtin(front_facing) front: bool) -> @location(0
     if stage >= 6 {
         // A leaf in the way still lets some of the light through.
         reached = mix(0.32, 1.0, lamp_reaches(in.world + off));
+    }
+    if ground {
+        return vec4<f32>(film(grass(in.world, light, reached, stage)), 1.0);
     }
     var normal = flat_normal;
     var rind = vec2<f32>(0.5, 0.0);
@@ -372,6 +436,11 @@ fn random(n: f32) -> f32 {
 
 @fragment
 fn back_fragment(in: Screen) -> @location(0) vec4<f32> {
+    // The tree stands under a sky; the smaller things before a soft garden.
+    if scene.wind.z > 2.5 {
+        let toward = normalize(scene.sky_forward.xyz + scene.sky_right.xyz * in.at.x + scene.sky_up.xyz * in.at.y);
+        return vec4<f32>(film(sky_color(toward)), 1.0);
+    }
     var color = mix(vec3<f32>(0.006, 0.012, 0.008), vec3<f32>(0.045, 0.085, 0.085), in.at.y * 0.5 + 0.5);
     for (var i = 0; i < 26; i++) {
         let n = f32(i);

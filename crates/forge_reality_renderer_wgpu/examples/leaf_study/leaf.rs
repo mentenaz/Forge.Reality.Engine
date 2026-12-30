@@ -70,7 +70,7 @@ fn depth(x: f32, y: f32) -> f32 {
 /// Adds one leaf to a mesh: the surface as a grid over the whole picture
 /// (what is outside the outline is cut away when drawn), and the stalk. Many
 /// small leaves need far fewer squares than one seen close.
-pub fn add(model: &mut Model, [columns, rows]: [u32; 2]) {
+pub fn add(model: &mut Model, [columns, rows]: [u32; 2], stalk_detail: [u32; 2]) {
     let Model { vertices, indices } = model;
     let first = vertices.len() as u32;
     for row in 0..=rows {
@@ -96,7 +96,7 @@ pub fn add(model: &mut Model, [columns, rows]: [u32; 2]) {
             indices.extend([a, b, a + 1, a + 1, b, b + 1]);
         }
     }
-    stalk(vertices, indices);
+    stalk(vertices, indices, stalk_detail);
 }
 
 /// Where the stalk ends, away from the leaf: what joins it to a twig.
@@ -106,21 +106,19 @@ pub fn stalk_end() -> [f32; 3] {
 }
 
 /// A thin tube from the base of the leaf, curving away.
-fn stalk(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
-    const SIDES: u32 = 12;
-    const STEPS: u32 = 16;
+fn stalk(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, [sides, steps]: [u32; 2]) {
     let start = [middle(-0.96), -0.96, depth(middle(-0.96), -0.96) - 0.006];
     let first = vertices.len() as u32;
-    for step in 0..=STEPS {
-        let s = step as f32 / STEPS as f32;
+    for step in 0..=steps {
+        let s = step as f32 / steps as f32;
         let centre = [
             start[0] + 0.14 * s * s,
             start[1] - 0.42 * s,
             start[2] - 0.1 * s * s,
         ];
         let radius = 0.013 + 0.008 * s + 0.01 * smooth(0.85, 1.0, s);
-        for side in 0..SIDES {
-            let (sin, cos) = (side as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos();
+        for side in 0..sides {
+            let (sin, cos) = (side as f32 / sides as f32 * std::f32::consts::TAU).sin_cos();
             vertices.push(Vertex {
                 position: [
                     centre[0] + cos * radius,
@@ -133,12 +131,12 @@ fn stalk(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
             });
         }
     }
-    for step in 0..STEPS {
-        for side in 0..SIDES {
-            let next = (side + 1) % SIDES;
-            let a = first + step * SIDES + side;
-            let b = first + step * SIDES + next;
-            indices.extend([a, b, a + SIDES, b, b + SIDES, a + SIDES]);
+    for step in 0..steps {
+        for side in 0..sides {
+            let next = (side + 1) % sides;
+            let a = first + step * sides + side;
+            let b = first + step * sides + next;
+            indices.extend([a, b, a + sides, b, b + sides, a + sides]);
         }
     }
 }
