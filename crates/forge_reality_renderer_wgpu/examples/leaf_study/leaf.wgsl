@@ -9,10 +9,13 @@ struct Scene {
     stage: vec4<f32>,
     // The lamp's own view, for shadows.
     lamp_view: mat4x4<f32>,
-    // x: seconds, y: how hard it blows, z: 1 if the twig sways.
+    // x: seconds, y: how hard it blows, z: 0 one leaf, 1 the twig, 2 the
+    // limb; w: how much nearer a thing must be to cast a shadow.
     wind: vec4<f32>,
     // Where a leaf's stalk ends, which it flutters about.
     stalk_end: vec4<f32>,
+    // Where the limb joins the tree.
+    limb_base: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -36,6 +39,7 @@ struct Corner {
     @location(6) face: vec4<f32>,
     @location(7) place: vec4<f32>,
     @location(8) look: vec4<f32>,
+    @location(9) root: vec4<f32>,
 }
 
 struct Varying {
@@ -63,17 +67,40 @@ fn turn(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
     return v * cos(angle) + cross(axis, v) * sin(angle) + axis * dot(axis, v) * (1.0 - cos(angle));
 }
 
-// The twig bends from its thick end, further the further out. Everything at
-// one place moves alike, so the leaves stay on the wood.
-fn sway(world: vec3<f32>) -> vec3<f32> {
-    let out = length(world.xy - vec2<f32>(-2.7, -2.9)) / 6.5;
-    let t = scene.wind.x;
-    let way = vec3<f32>(
+// How something is pushed at a time of its own.
+fn push(t: f32) -> vec3<f32> {
+    return vec3<f32>(
         0.75 * sin(t * 1.7) + 0.35 * sin(t * 3.1 + 1.0),
         -0.35 * sin(t * 1.7 + 0.6),
         0.6 * sin(t * 1.3 + 2.0) + 0.3 * sin(t * 2.6),
     );
-    return world + way * out * out * gust() * 0.22 * scene.wind.z;
+}
+
+// The limb bends slowly from where it joins the tree.
+fn limb_sway(at: vec3<f32>) -> vec3<f32> {
+    let out = length(at - scene.limb_base.xyz) / 24.0;
+    return push(scene.wind.x * 0.55) * out * out * gust() * 0.7;
+}
+
+// A twig bends from where it joins, further the further out, and the limb
+// carries it. Everything at one place moves alike, so nothing comes apart.
+fn sway(at: vec3<f32>, root: vec4<f32>) -> vec3<f32> {
+    let mode = scene.wind.z;
+    if mode < 0.5 {
+        return at;
+    }
+    // The limb's own wood.
+    if root.w == 0.0 {
+        return at + select(vec3<f32>(0.0), limb_sway(at), mode > 1.5);
+    }
+    // On a limb every twig has its own time.
+    let phase = dot(root.xyz, vec3<f32>(1.3, 2.1, 0.7)) * (mode - 1.0);
+    let out = length(at - root.xyz) / (6.5 * root.w);
+    var moved = at + push(scene.wind.x + phase) * out * out * gust() * 0.24 * root.w;
+    if mode > 1.5 {
+        moved += limb_sway(root.xyz);
+    }
+    return moved;
 }
 
 // The corner of one leaf where it hangs, as the eye or the lamp wants it.
@@ -102,7 +129,7 @@ fn place(corner: Corner) -> Varying {
         tangent = turn(turn(tangent, y, twist), x, nod);
     }
     var out: Varying;
-    out.world = sway(axes * (at * vec3<f32>(width * size, size, size)) + corner.place.xyz);
+    out.world = sway(axes * (at * vec3<f32>(width * size, size, size)) + corner.place.xyz, corner.root);
     out.clip = scene.view_projection * vec4<f32>(out.world, 1.0);
     out.normal = axes * (normal / vec3<f32>(width, 1.0, 1.0));
     out.tangent = axes * (tangent * vec3<f32>(width, 1.0, 1.0));
@@ -141,8 +168,8 @@ fn lamp_reaches(world: vec3<f32>) -> f32 {
     var reached = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            let at = uv + vec2<f32>(f32(x), f32(y)) * (1.5 / 2048.0);
-            reached += textureSampleCompareLevel(shadow_map, shadow_sampler, at, seen.z - 0.003);
+            let at = uv + vec2<f32>(f32(x), f32(y)) * (1.3 / 4096.0);
+            reached += textureSampleCompareLevel(shadow_map, shadow_sampler, at, seen.z - scene.wind.w);
         }
     }
     return reached / 9.0;
@@ -164,12 +191,19 @@ fn grain(at: vec2<f32>) -> f32 {
 
 // How high the bark stands, at a turn about the twig and a way along it:
 // long ridges, fine grain, and short pale pores lying across.
-fn bark(turn: f32, along: f32) -> vec2<f32> {
-    let around = abs(turn * 2.0 - 1.0) * 9.0;
+// `close` is how much of the fine grain and pores to keep, from 0 to 1.
+fn bark(turn: f32, along: f32, close: f32) -> vec2<f32> {
+    let around = abs(fract(turn) * 2.0 - 1.0) * 9.0;
     let ridges = grain(vec2<f32>(around * 1.3, along * 3.0));
+    // Deep furrows, running mostly along the wood and breaking up.
+    let wander = grain(vec2<f32>(around * 0.6, along * 2.2)) * 1.6;
+    let furrow = 1.0 - smoothstep(0.02, 0.16, abs(grain(vec2<f32>(around * 1.5 + wander, along * 0.9)) - 0.5));
+    // And short cracks across, which cut the ridges into plates.
+    let crack = 1.0 - smoothstep(0.01, 0.09, abs(grain(vec2<f32>(around * 0.8, along * 5.0 + wander)) - 0.5));
     let fine = grain(vec2<f32>(around * 5.0, along * 22.0));
     let pore = smoothstep(0.72, 0.8, grain(vec2<f32>(around * 1.4, along * 17.0)));
-    return vec2<f32>(ridges * 0.65 + fine * 0.35 + pore * 0.3, pore);
+    let kept = mix(0.25, fine * 0.45 + pore * 0.25, close);
+    return vec2<f32>(ridges * 0.6 + kept - furrow * 0.6 - crack * 0.3, pore * close);
 }
 
 // From light in a scene to what a screen shows, holding on to the highlights.
@@ -196,6 +230,9 @@ fn leaf_fragment(in: Varying, @builtin(front_facing) front: bool) -> @location(0
         textureSample(detail_picture, picture_sampler, in.uv),
         spots,
     );
+    // How much of the bark's finest grain fits in a pixel: far off it would
+    // only sparkle.
+    let near_enough = 1.0 - smoothstep(0.012, 0.05, fwidth(in.uv.y));
     var cover = 1.0;
     if blade {
         // Sharpen the outline to about a pixel however near the leaf is.
@@ -224,13 +261,13 @@ fn leaf_fragment(in: Varying, @builtin(front_facing) front: bool) -> @location(0
     var rind = vec2<f32>(0.5, 0.0);
     if wood {
         let turn = -in.uv.x - 2.0;
-        rind = bark(turn, in.uv.y);
+        rind = bark(turn, in.uv.y, near_enough);
         if stage >= 3 {
             let along = normalize(in.tangent);
             let round = cross(flat_normal, along);
-            let slope_along = bark(turn, in.uv.y + 0.012).x - rind.x;
-            let slope_round = bark(turn + 0.008, in.uv.y).x - rind.x;
-            normal = normalize(flat_normal - along * slope_along * 1.4 - round * slope_round * 1.4);
+            let slope_along = bark(turn, in.uv.y + 0.012, near_enough).x - rind.x;
+            let slope_round = bark(turn + 0.008, in.uv.y, near_enough).x - rind.x;
+            normal = normalize(flat_normal - along * slope_along * 2.6 - round * slope_round * 2.6);
         }
     }
     if stage >= 3 && blade {
@@ -253,7 +290,7 @@ fn leaf_fragment(in: Varying, @builtin(front_facing) front: bool) -> @location(0
     if wood {
         albedo = vec3<f32>(0.095, 0.055, 0.032);
         if stage >= 2 {
-            albedo = mix(vec3<f32>(0.035, 0.022, 0.015), vec3<f32>(0.17, 0.115, 0.075), smoothstep(0.2, 0.9, rind.x));
+            albedo = mix(vec3<f32>(0.035, 0.022, 0.015), vec3<f32>(0.17, 0.115, 0.075), smoothstep(-0.15, 0.85, rind.x));
             albedo = mix(albedo, vec3<f32>(0.24, 0.19, 0.13), rind.y * 0.6);
         }
     } else if stalk {

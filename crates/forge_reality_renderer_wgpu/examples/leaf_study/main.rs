@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A study: how real can a leaf look, and then a twig of them? Steps toward
-//! a lifelike tree. It has its own drawing program and touches nothing else.
+//! A study: how real can a leaf look, then a twig of them, then a whole
+//! limb? Steps toward a lifelike tree. It has its own drawing program and touches nothing else.
 //!
 //! `cargo run --release -p forge-reality-renderer-wgpu --example leaf_study`
 //!
 //! Drag to turn it, right-drag to move the lamp, scroll to come nearer. Keys
-//! 1 to 6 add one thing at a time; T changes between the twig and one leaf.
+//! 1 to 6 add one thing at a time; T goes round the twig, one leaf and the
+//! limb; L draws the limb's leaves in full detail or simply.
 //! W stops and starts the wind, the up and down arrows change its strength.
 
+mod branch;
 mod leaf;
 mod twig;
 
 use std::{
+    ops::Range,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -29,7 +32,10 @@ use winit::{
 
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SHADOW_SIZE: u32 = 2048;
+const SHADOW_SIZE: u32 = 4096;
+/// Squares across and down a leaf seen close, and one of many.
+const FINE: [u32; 2] = [72, 110];
+const SIMPLE: [u32; 2] = [20, 30];
 const STAGES: [&str; 6] = [
     "1: one flat colour, as the town is drawn",
     "2: with a picture of the leaf",
@@ -49,6 +55,102 @@ struct Uniforms {
     lamp_view: [[f32; 4]; 4],
     wind: [f32; 4],
     stalk_end: [f32; 4],
+    limb_base: [f32; 4],
+}
+
+/// Times the drawing on the graphics card: the wait for the screen's next
+/// refresh is no part of it.
+struct Clock {
+    stamps: wgpu::QuerySet,
+    resolved: wgpu::Buffer,
+    read: wgpu::Buffer,
+    /// Time spent drawing, and how many frames it is over.
+    total: f64,
+    frames: u32,
+    milliseconds: f64,
+}
+
+impl Clock {
+    fn new(device: &wgpu::Device) -> Self {
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("leaf_study_clock"),
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            stamps: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("leaf_study_clock"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }),
+            resolved: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+            total: 0.0,
+            frames: 0,
+            milliseconds: 0.0,
+        }
+    }
+
+    /// Writes the time at the start (0) or end (1) of a pass.
+    fn stamp(&self, which: u32) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.stamps,
+            beginning_of_pass_write_index: (which == 0).then_some(0),
+            end_of_pass_write_index: (which == 1).then_some(1),
+        }
+    }
+
+    /// Waits for the two times of the frame just sent, `period` being the
+    /// nanoseconds in a tick. True when there is a new average to show.
+    fn read(&mut self, device: &wgpu::Device, period: f32) -> bool {
+        let slice = self.read.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
+            return false;
+        }
+        let Ok(bytes) = slice.get_mapped_range() else {
+            return false;
+        };
+        let times: [u64; 2] = bytemuck::pod_read_unaligned(&bytes);
+        drop(bytes);
+        self.read.unmap();
+        self.total += times[1].saturating_sub(times[0]) as f64 * f64::from(period) / 1.0e6;
+        self.frames += 1;
+        if self.frames < 30 {
+            return false;
+        }
+        self.milliseconds = self.total / f64::from(self.frames);
+        (self.total, self.frames) = (0.0, 0);
+        true
+    }
+}
+
+/// What is looked at.
+#[derive(Clone, Copy, PartialEq)]
+enum Subject {
+    Twig,
+    Leaf,
+    Limb,
+}
+
+/// Where each thing is in the list of indices.
+struct Parts {
+    fine: Range<u32>,
+    simple: Range<u32>,
+    twig_wood: Range<u32>,
+    limb_wood: Range<u32>,
+}
+
+/// Where each thing is in the list of places.
+struct Places {
+    as_made: u32,
+    twig_leaves: Range<u32>,
+    limb_leaves: Range<u32>,
+    limb_twigs: Range<u32>,
+    limb: u32,
 }
 
 struct Study {
@@ -65,17 +167,18 @@ struct Study {
     uniforms: wgpu::Buffer,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    /// How many indices are one leaf; the wood's follow.
-    leaf_indices: u32,
-    index_count: u32,
-    /// Where each leaf is drawn: first one as it was made, then the twig's.
+    parts: Parts,
+    /// Where each leaf and each piece of wood is drawn.
     placings: wgpu::Buffer,
-    on_twig: u32,
+    places: Places,
     shadow: wgpu::RenderPipeline,
     shadow_bindings: wgpu::BindGroup,
     shadow_map: wgpu::TextureView,
-    /// The twig, or one leaf on its own.
-    twig: bool,
+    subject: Subject,
+    /// The limb's leaves in full detail, to see what that costs.
+    full_detail: bool,
+    /// The graphics card's own clock, if it can be read.
+    clock: Option<Clock>,
     windy: bool,
     /// How hard it blows when it does; 1 is a breeze.
     strength: f32,
@@ -104,8 +207,12 @@ impl Study {
             ..Default::default()
         }))
         .context("No graphics adapter")?;
+        let timed = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: timed,
+                ..Default::default()
+            }))?;
         let size = window.inner_size();
         let mut configuration = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
@@ -127,7 +234,8 @@ impl Study {
             attributes: &attributes,
         };
         let placed = wgpu::vertex_attr_array![
-            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4
+            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
+            9 => Float32x4
         ];
         let placing = wgpu::VertexBufferLayout {
             array_stride: size_of::<Placing>() as u64,
@@ -304,11 +412,33 @@ impl Study {
                 },
             ],
         });
-        let mut model = leaf::model();
-        let leaf_indices = model.indices.len() as u32;
-        twig::wood(&mut model.vertices, &mut model.indices);
+        let mut model = leaf::Model::default();
+        // Each part's indices run from where the last one's ended.
+        let mut add = |part: &dyn Fn(&mut leaf::Model)| {
+            let from = model.indices.len() as u32;
+            part(&mut model);
+            from..model.indices.len() as u32
+        };
+        let parts = Parts {
+            fine: add(&|model| leaf::add(model, FINE)),
+            simple: add(&|model| leaf::add(model, SIMPLE)),
+            twig_wood: add(&|model| twig::wood(&mut model.vertices, &mut model.indices)),
+            limb_wood: add(&|model| branch::wood(&mut model.vertices, &mut model.indices)),
+        };
         let mut all = vec![Placing::AS_MADE];
-        all.extend(twig::placings());
+        let mut hold = |more: Vec<Placing>| {
+            let from = all.len() as u32;
+            all.extend(more);
+            from..all.len() as u32
+        };
+        let foliage = branch::foliage();
+        let places = Places {
+            as_made: 0,
+            twig_leaves: hold(twig::placings()),
+            limb_leaves: hold(foliage.leaves),
+            limb_twigs: hold(foliage.twigs),
+            limb: hold(vec![Placing::LIMB]).start,
+        };
         let placings = filled(
             &device,
             &queue,
@@ -329,9 +459,12 @@ impl Study {
         );
         let targets = targets(&device, &configuration, format);
         println!("Drag: turn | Right drag: lamp | Scroll: nearer | Keys 1-6: add detail");
-        println!("T: twig or one leaf | B: lamp behind | R: start again | Esc: close");
+        println!("T: twig, leaf or limb | B: lamp behind | R: start again | Esc: close");
+        println!("L: the limb's leaves simple or in full detail");
         println!("W: wind on or off | Up/Down: stronger or gentler");
 
+        let clock = (!timed.is_empty()).then(|| Clock::new(&device));
+        println!("Drawing on {}", adapter.get_info().name);
         let mut study = Self {
             window,
             surface,
@@ -345,14 +478,15 @@ impl Study {
             uniforms,
             vertices,
             indices,
-            leaf_indices,
-            index_count: model.indices.len() as u32,
+            parts,
             placings,
-            on_twig: all.len() as u32 - 1,
+            places,
             shadow,
             shadow_bindings,
             shadow_map,
-            twig: true,
+            subject: Subject::Twig,
+            full_detail: false,
+            clock,
             windy: true,
             strength: 1.0,
             started: Instant::now(),
@@ -371,7 +505,11 @@ impl Study {
     fn reset(&mut self) {
         self.view = [0.25, 0.08];
         self.lamp = [-0.65, 0.6];
-        self.distance = if self.twig { 15.0 } else { 4.4 };
+        self.distance = match self.subject {
+            Subject::Twig => 15.0,
+            Subject::Leaf => 4.4,
+            Subject::Limb => 58.0,
+        };
         self.windy = true;
         self.strength = 1.0;
         self.set_stage(STAGES.len());
@@ -379,9 +517,27 @@ impl Study {
 
     fn set_stage(&mut self, stage: usize) {
         self.stage = stage;
+        self.title();
+    }
+
+    fn title(&self) {
+        let leaves = match self.subject {
+            Subject::Leaf => 1,
+            Subject::Twig => self.places.twig_leaves.len(),
+            Subject::Limb => self.places.limb_leaves.len(),
+        };
+        let detail = if self.subject == Subject::Limb && !self.full_detail {
+            "simple leaves"
+        } else {
+            "full detail"
+        };
+        let time = match &self.clock {
+            Some(clock) => format!("{:.1} ms to draw", clock.milliseconds),
+            None => "not timed".to_owned(),
+        };
         self.window.set_title(&format!(
-            "Leaf study - {}  (keys 1-6, T: twig or leaf)",
-            STAGES[stage - 1]
+            "Leaf study - {}  (keys 1-6, T) - {leaves} leaves, {detail}, {time}",
+            STAGES[self.stage - 1],
         ));
     }
 
@@ -409,11 +565,11 @@ impl Study {
         let aspect = self.configuration.width as f32 / self.configuration.height as f32;
         let eye = direction(self.view).map(|value| value * self.distance);
         // What is looked at, and how far round it the shadows reach.
-        let (target, reach) = if self.twig {
-            ([-0.1, 0.1, 0.0], 5.0)
-        } else {
+        let (target, reach) = match self.subject {
+            Subject::Twig => ([-0.1, 0.1, 0.0], 5.0),
             // The leaf and its stalk are centred a little below 0.
-            ([0.0, -0.15, 0.0], 1.8)
+            Subject::Leaf => ([0.0, -0.15, 0.0], 1.8),
+            Subject::Limb => ([-0.5, 1.0, 0.0], 17.0),
         };
         let eye = [0, 1, 2].map(|i| eye[i] + target[i]);
         let light = direction(self.lamp);
@@ -426,9 +582,15 @@ impl Study {
             wind: [
                 self.started.elapsed().as_secs_f32(),
                 if self.windy { self.strength } else { 0.0 },
-                if self.twig { 1.0 } else { 0.0 },
-                0.0,
+                match self.subject {
+                    Subject::Leaf => 0.0,
+                    Subject::Twig => 1.0,
+                    Subject::Limb => 2.0,
+                },
+                // A little more than the surface itself, in the lamp's depth.
+                (reach * 0.006).max(0.012) / (2.0 * reach),
             ],
+            limb_base: [branch::BASE[0], branch::BASE[1], branch::BASE[2], 0.0],
             stalk_end: {
                 let [x, y, z] = leaf::stalk_end();
                 [x, y, z, 0.0]
@@ -455,7 +617,7 @@ impl Study {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.clock.as_ref().map(|clock| clock.stamp(0)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -483,7 +645,7 @@ impl Study {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.clock.as_ref().map(|clock| clock.stamp(1)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -493,21 +655,49 @@ impl Study {
             pass.set_bind_group(0, &self.bindings, &[]);
             self.plants(&mut pass);
         }
+        if let Some(clock) = &self.clock {
+            encoder.resolve_query_set(&clock.stamps, 0..2, &clock.resolved, 0);
+            encoder.copy_buffer_to_buffer(&clock.resolved, 0, &clock.read, 0, 16);
+        }
         self.queue.submit([encoder.finish()]);
+        let period = self.queue.get_timestamp_period();
+        if let Some(clock) = &mut self.clock
+            && clock.read(&self.device, period)
+        {
+            self.title();
+        }
         self.window.pre_present_notify();
         self.queue.present(surface_texture);
     }
 
-    /// Draws the twig and its leaves, or the one leaf.
+    /// Draws whichever is looked at.
     fn plants(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.placings.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        if self.twig {
-            pass.draw_indexed(0..self.leaf_indices, 0, 1..self.on_twig + 1);
-            pass.draw_indexed(self.leaf_indices..self.index_count, 0, 0..1);
-        } else {
-            pass.draw_indexed(0..self.leaf_indices, 0, 0..1);
+        let Parts {
+            fine,
+            simple,
+            twig_wood,
+            limb_wood,
+        } = &self.parts;
+        let places = &self.places;
+        let mut draw = |part: &Range<u32>, at: Range<u32>| {
+            pass.draw_indexed(part.clone(), 0, at);
+        };
+        let one = places.as_made..places.as_made + 1;
+        match self.subject {
+            Subject::Leaf => draw(fine, one),
+            Subject::Twig => {
+                draw(fine, places.twig_leaves.clone());
+                draw(twig_wood, one);
+            }
+            Subject::Limb => {
+                let leaf = if self.full_detail { fine } else { simple };
+                draw(leaf, places.limb_leaves.clone());
+                draw(twig_wood, places.limb_twigs.clone());
+                draw(limb_wood, places.limb..places.limb + 1);
+            }
         }
     }
 
@@ -545,7 +735,7 @@ impl Study {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(at) => at.y as f32 / 60.0,
                 };
-                self.distance = (self.distance * 0.88_f32.powf(notches)).clamp(0.6, 30.0);
+                self.distance = (self.distance * 0.88_f32.powf(notches)).clamp(0.6, 120.0);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 match event.logical_key {
@@ -561,8 +751,16 @@ impl Study {
                         self.strength = (self.strength - 0.25).max(0.25);
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("t") => {
-                        self.twig = !self.twig;
+                        self.subject = match self.subject {
+                            Subject::Twig => Subject::Leaf,
+                            Subject::Leaf => Subject::Limb,
+                            Subject::Limb => Subject::Twig,
+                        };
                         self.reset();
+                    }
+                    Key::Character(key) if key.eq_ignore_ascii_case("l") => {
+                        self.full_detail = !self.full_detail;
+                        self.title();
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("b") => {
                         self.lamp = [self.view[0] + std::f32::consts::PI - 0.35, 0.25];
@@ -605,7 +803,7 @@ fn view_projection(eye: [f32; 3], target: [f32; 3], aspect: f32) -> [[f32; 4]; 4
     let right = leaf::unit(cross(forward, [0.0, 1.0, 0.0]));
     let up = cross(right, forward);
     let focal = 1.0 / (0.55_f32 / 2.0).tan();
-    let (near, far) = (0.05_f32, 40.0_f32);
+    let (near, far) = (0.1_f32, 300.0_f32);
     let depth = far / (far - near);
     // Column by column.
     let column = |i: usize| {

@@ -26,6 +26,7 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
+#[derive(Default)]
 pub struct Model {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -66,16 +67,15 @@ fn depth(x: f32, y: f32) -> f32 {
     fold + droop + ripple
 }
 
-/// The surface as a grid over the whole picture (what is outside the outline
-/// is cut away when drawn), and the stalk.
-pub fn model() -> Model {
-    const COLUMNS: u32 = 72;
-    const ROWS: u32 = 110;
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-    for row in 0..=ROWS {
-        for column in 0..=COLUMNS {
-            let uv = [column as f32 / COLUMNS as f32, row as f32 / ROWS as f32];
+/// Adds one leaf to a mesh: the surface as a grid over the whole picture
+/// (what is outside the outline is cut away when drawn), and the stalk. Many
+/// small leaves need far fewer squares than one seen close.
+pub fn add(model: &mut Model, [columns, rows]: [u32; 2]) {
+    let Model { vertices, indices } = model;
+    let first = vertices.len() as u32;
+    for row in 0..=rows {
+        for column in 0..=columns {
+            let uv = [column as f32 / columns as f32, row as f32 / rows as f32];
             let x = (uv[0] * 2.0 - 1.0) * HALF_PICTURE;
             let y = 1.0 - uv[1] * 2.0;
             let step = 0.004;
@@ -89,15 +89,14 @@ pub fn model() -> Model {
             });
         }
     }
-    for row in 0..ROWS {
-        for column in 0..COLUMNS {
-            let a = row * (COLUMNS + 1) + column;
-            let b = a + COLUMNS + 1;
+    for row in 0..rows {
+        for column in 0..columns {
+            let a = first + row * (columns + 1) + column;
+            let b = a + columns + 1;
             indices.extend([a, b, a + 1, a + 1, b, b + 1]);
         }
     }
-    stalk(&mut vertices, &mut indices);
-    Model { vertices, indices }
+    stalk(vertices, indices);
 }
 
 /// Where the stalk ends, away from the leaf: what joins it to a twig.
