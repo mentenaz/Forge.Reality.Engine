@@ -24,6 +24,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - The schema and workflow viewer is now a library, `forge-reality-viewer` (`open`, `Viewer`,
   `ViewerOptions`, `ViewerOutput`), so that another application can show it.
   `forge-reality-graph-gpui` is the window around it and behaves as before.
+- The viewer fills the element it is put in, not the whole window, so it can sit in a panel or a
+  tab. It leaves the keyboard where the application has put it, and the key help wraps beside the
+  map when there is little room. `examples/gpui_demo/examples/embedded.rs` shows it beside a
+  sidebar.
 
 ### Materials
 

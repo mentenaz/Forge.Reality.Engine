@@ -335,13 +335,17 @@ pub(crate) fn caption_element(
 }
 
 /// The frame shared by the inspector and the search list.
-fn panel(id: (&'static str, usize), height: f32, palette: Palette) -> gpui::Stateful<gpui::Div> {
+fn panel(
+    id: (&'static str, usize),
+    [width, height]: [f32; 2],
+    palette: Palette,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .absolute()
         .top(px(PANEL_MARGIN))
         .right(px(PANEL_MARGIN))
-        .w(px(PANEL_WIDTH))
+        .w(px(width))
         .max_h(px((height - 2.0 * PANEL_MARGIN).max(80.0)))
         .p_3()
         .bg(rgba(palette.panel))
@@ -420,6 +424,7 @@ impl Viewer {
                 // Once this frame is laid out, and only if it moved.
                 cx.defer(move |cx| {
                     host.update(cx, |host, cx| {
+                        let bottom = bottom - host.origin[1];
                         if host.panel_bottom != bottom {
                             host.panel_bottom = bottom;
                             cx.notify();
@@ -461,6 +466,8 @@ impl Viewer {
                     .icon(IconName::Close)
                     .tooltip("Close (Esc)")
                     .on_click(cx.listener(|host, _, window, cx| {
+                        // The button goes with the panel, and the keys with it.
+                        window.focus(&host.focus, cx);
                         host.select(None, window, cx);
                     })),
             );
@@ -489,7 +496,7 @@ impl Viewer {
                 InspectorLine::Text { indent, text } => row(indent).child(text.to_owned()),
             }
         });
-        panel(("inspector", 0), height, palette)
+        panel(("inspector", 0), [self.panel_width(), height], palette)
             .flex()
             .flex_col()
             .gap_1()
@@ -521,7 +528,7 @@ impl Viewer {
         // One line less, as the text field is taller than a line.
         let rows = Self::search_rows(height).saturating_sub(1);
         let lines = self.search.lines(rows);
-        panel(("search", 0), height, palette)
+        panel(("search", 0), [self.panel_width(), height], palette)
             .overflow_hidden()
             .child(Self::panel_measure(cx))
             .on_scroll(cx.listener(Self::scroll_search))
@@ -594,7 +601,7 @@ impl Viewer {
         let rows = Self::search_rows(height).saturating_sub(3).max(1);
         // Scrolled only as far as keeps the highlight in sight.
         let first = (cursor + 1).saturating_sub(rows);
-        panel(("flows", 0), height, palette)
+        panel(("flows", 0), [self.panel_width(), height], palette)
             .overflow_hidden()
             .child(Self::panel_measure(cx))
             .child(div().text_color(rgb(palette.title)).child("WORKFLOWS"))

@@ -5,8 +5,9 @@
 //! `docs/GPUI_INTEGRATION.md`.
 //!
 //! [`open`] reads a file or a folder of workflows, and [`Viewer`] shows what
-//! it read. The viewer expects to fill its window, and `gpui_component` to
-//! have been initialised. What only the application can do, it asks for with a
+//! it read, filling whatever element it is put in: a whole window, or a panel
+//! or tab beside other things. It expects `gpui_component` to have been
+//! initialised. What only the application can do, it asks for with a
 //! [`ViewerOutput`].
 //!
 //! A `*.flow.json` file is a workflow (with the layout file beside it, if
@@ -37,10 +38,11 @@ use forge_reality_engine::{
 };
 use forge_reality_renderer_wgpu::{FrameTarget, GpuMeshRenderer};
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, ImageSource,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point,
-    Render, RenderImage, ScrollDelta, ScrollEvent, ScrollHandle, Subscription, Window,
-    WindowAppearance, div, img, prelude::*, px, rgb, rgba,
+    AppContext as _, Bounds, ClipboardItem, Context, DispatchPhase, Entity, EventEmitter,
+    FocusHandle, ImageSource, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent,
+    ScrollHandle, Subscription, Window, WindowAppearance, canvas, div, img, prelude::*, px, rgb,
+    rgba,
 };
 use gpui_component::{
     Theme, ThemeMode,
@@ -90,7 +92,7 @@ const MEASURED_FRAMES: usize = 240;
 /// one and a half refreshes. Anything shorter is jitter in when the frame was
 /// noted, which an early frame beside it makes up for.
 const LATE_FRAME: Duration = Duration::from_millis(25);
-/// Windows narrower than this wrap the key help.
+/// The width the key help needs to fit on one line.
 const HELP_ONE_LINE: f32 = 830.0;
 const HELP: &str = "/ search   F T I views   A fit all   R reset   Enter focus   N next   Shift+arrows move   Shift+click/drag select   M map   L light/dark   right click menu";
 
@@ -458,7 +460,13 @@ pub struct Viewer {
     shown: Option<Request>,
     camera: Option<Camera>,
     /// Logical width and height, and the display scale, as last seen.
+    /// The viewer's own size in the window, and the window's scale factor.
     window: ([f32; 2], f32),
+    /// Where the viewer's top left corner is in the window.
+    origin: [f32; 2],
+    /// The search field or the menu had the keys when last drawn. True at
+    /// first, so that a new viewer takes them.
+    keys_lent: bool,
     revision: usize,
     pending: Changes,
     /// Drawn for a light window rather than a dark one.
@@ -596,6 +604,8 @@ impl Viewer {
             shown: None,
             camera: None,
             window: ([0.0; 2], 1.0),
+            origin: [0.0; 2],
+            keys_lent: true,
             revision: 0,
             pending: Changes::default(),
             panel_bottom: 0.0,
@@ -634,15 +644,83 @@ impl Viewer {
         [(width * scale).round(), (height * scale).round()]
     }
 
-    /// A window position in the renderer's pixels.
+    /// A window position as a position in the viewer.
+    fn local(&self, at: Point<Pixels>) -> [f32; 2] {
+        [
+            at.x.as_f32() - self.origin[0],
+            at.y.as_f32() - self.origin[1],
+        ]
+    }
+
+    /// Notes where the viewer has been laid out.
+    fn placed(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let origin = [bounds.origin.x.as_f32(), bounds.origin.y.as_f32()];
+        let size = [bounds.size.width.as_f32(), bounds.size.height.as_f32()];
+        if (origin, size) != (self.origin, self.window.0) {
+            self.origin = origin;
+            self.window.0 = size;
+            cx.notify();
+        }
+    }
+
+    /// An unseen child filling the viewer. It learns where the viewer is and
+    /// how big, and hears a drag or a release that has left it.
+    fn surface(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let placing = cx.entity();
+        let following = placing.clone();
+        canvas(
+            move |bounds, _, cx| {
+                // Once this frame is laid out.
+                cx.defer(move |cx| {
+                    placing.update(cx, |host, cx| host.placed(bounds, cx));
+                });
+            },
+            move |_, _, window, _| {
+                let moving = following.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        moving.update(cx, |host, cx| {
+                            if host.press.is_some() {
+                                host.mouse_move(event, window, cx);
+                            }
+                        });
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        following.update(cx, |host, cx| match event.button {
+                            MouseButton::Left => host.left_up(event, window, cx),
+                            MouseButton::Right => host.right_up(event, window, cx),
+                            _ => {}
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// The width of the panel on the right: less in a narrow viewer.
+    fn panel_width(&self) -> f32 {
+        PANEL_WIDTH
+            .min(self.window.0[0] - 2.0 * PANEL_MARGIN)
+            .max(0.0)
+    }
+
+    /// A position in the viewer in the renderer's pixels.
     fn pixel(&self, at: [f32; 2]) -> [f32; 2] {
         at.map(|value| value * self.window.1)
     }
 
     /// Physical pixels the inspector covers on the right.
     fn covered(&self) -> f32 {
-        if self.state.has_selection() {
-            (PANEL_WIDTH + 2.0 * PANEL_MARGIN) * self.window.1
+        let taken = self.panel_width() + 2.0 * PANEL_MARGIN;
+        // A panel over most of the view leaves too little to fit things into.
+        if self.state.has_selection() && taken < 0.6 * self.window.0[0] {
+            taken * self.window.1
         } else {
             0.0
         }
@@ -733,11 +811,7 @@ impl Viewer {
     /// Starts rendering if the picture is out of date and nothing is being
     /// rendered already.
     fn request_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let viewport = window.viewport_size();
-        self.window = (
-            [viewport.width.as_f32(), viewport.height.as_f32()],
-            window.scale_factor(),
-        );
+        self.window.1 = window.scale_factor();
         let [width, height] = self.physical();
         if width < 1.0 || height < 1.0 {
             return;
@@ -1392,7 +1466,7 @@ impl Viewer {
     }
 
     fn left_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.pointer = [event.position.x.as_f32(), event.position.y.as_f32()];
+        self.pointer = self.local(event.position);
         // With a menu open, a click outside it only closes it.
         if self.menu.take().is_some() {
             cx.notify();
@@ -1464,7 +1538,7 @@ impl Viewer {
     }
 
     fn right_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.pointer = [event.position.x.as_f32(), event.position.y.as_f32()];
+        self.pointer = self.local(event.position);
         self.menu = None;
         self.flight = None;
         self.press = Some(Press {
@@ -1477,7 +1551,7 @@ impl Viewer {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.pointer;
-        self.pointer = [event.position.x.as_f32(), event.position.y.as_f32()];
+        self.pointer = self.local(event.position);
         let Some(mut press) = self.press else {
             if event.pressed_button.is_none() {
                 self.update_hover(cx);
@@ -1663,6 +1737,8 @@ impl Viewer {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A host that scrolls must not move under the wheel as well.
+        cx.stop_propagation();
         self.menu = None;
         self.flight = None;
         if let Some(camera) = self.camera.as_mut() {
@@ -1701,7 +1777,7 @@ impl Viewer {
     fn panel_corner(&self) -> Option<[f32; 2]> {
         (self.searching || self.picker.is_some() || self.state.has_selection()).then(|| {
             [
-                self.window.0[0] - PANEL_WIDTH - PANEL_MARGIN,
+                self.window.0[0] - self.panel_width() - PANEL_MARGIN,
                 self.panel_bottom,
             ]
         })
@@ -1778,11 +1854,24 @@ impl Render for Viewer {
         self.request_frame(window, cx);
         let [_, height] = self.window.0;
         // However the search or a menu was closed, the keys belong to the
-        // view again.
-        if !self.searching && self.menu.is_none() && !self.focus.is_focused(window) {
+        // view again. Otherwise they are left where the host has put them.
+        let lent = self.searching || self.menu.is_some();
+        if !lent && self.keys_lent && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
+        self.keys_lent = lent;
         let mut root = div()
+            .id("forge-reality-viewer")
+            // Nothing is under a pointer that has left the viewer.
+            .on_hover(cx.listener(|host, over: &bool, _, cx| {
+                if !over && host.press.is_none() {
+                    host.hovered = None;
+                    host.hovered_link = None;
+                    host.grip = None;
+                    cx.notify();
+                }
+            }))
+            .child(Self::surface(cx))
             .size_full()
             .relative()
             .overflow_hidden()
@@ -1793,9 +1882,12 @@ impl Render for Viewer {
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::left_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::left_up))
-            .on_mouse_up(MouseButton::Right, cx.listener(Self::right_up))
+            // A drag is followed by the surface, wherever it goes.
+            .on_mouse_move(cx.listener(|host, event, window, cx| {
+                if host.press.is_none() {
+                    host.mouse_move(event, window, cx);
+                }
+            }))
             .on_scroll(cx.listener(Self::scroll));
         if let (Some(frame), Some(shown)) = (self.frames.current(), self.shown) {
             let [wide, tall] = shown.size.map(|value| value as f32 / shown.scale);
@@ -1848,8 +1940,11 @@ impl Render for Viewer {
                     .child(map_overlay(self.map_view(&map, &shown.camera), palette));
             }
         }
-        // The panels on the right end above the key help.
-        let above_help = height - help_room(self.window.0[0]);
+        // The key help stays clear of the map, and the panels on the right
+        // end above it.
+        let map_edge = self.map().map_or(0.0, |map| map.area()[2]);
+        let help_width = (self.window.0[0] - map_edge - 2.0 * PANEL_MARGIN).max(120.0);
+        let above_help = height - help_room(help_width);
         if let Some(cursor) = self.picker {
             root = root.child(self.picker_element(cursor, above_help, cx));
         } else if self.searching {
@@ -1959,6 +2054,7 @@ impl Render for Viewer {
                     .absolute()
                     .right_3()
                     .bottom_2()
+                    .max_w(px(help_width))
                     .px_2()
                     .py_1()
                     .rounded_sm()
@@ -1989,10 +2085,11 @@ fn ring_around([left, top, right, bottom]: [f32; 4]) -> Option<[f32; 3]> {
     ])
 }
 
-/// The height the key help takes at the bottom of a window this wide: it
-/// wraps onto a second line in a narrow one.
+/// The height the key help takes at the bottom when it has this much width:
+/// it wraps onto more lines in less.
 fn help_room(width: f32) -> f32 {
-    if width < HELP_ONE_LINE { 64.0 } else { 40.0 }
+    let lines = (HELP_ONE_LINE / width).ceil().clamp(1.0, 6.0);
+    16.0 + 24.0 * lines
 }
 
 fn is_light(appearance: WindowAppearance) -> bool {
