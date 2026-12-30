@@ -51,3 +51,7 @@ path = "examples/instancing.rs"
 [[example]]
 name = "camera"
 path = "examples/camera.rs"
+
+[[example]]
+name = "leaf_study"
+path = "examples/leaf_study/main.rs"
