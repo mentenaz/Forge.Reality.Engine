@@ -149,7 +149,7 @@ Effort is in focused working days for one developer. Tick an item here when it i
 
 ### M3: A richer engine (18 to 30 days)
 
-- [ ] Labels in 3D (decide D2 first).
+- [x] Labels in 3D: D2 decided, names stay GPUI text; covered boxes have none. (30 Dec 2026)
 - [x] Materials and transparency. (29 Dec 2026)
 - [ ] Level of detail.
 - [x] Hover, box select, move, rotate and scale handles, in `forge-reality-graph-gpui`. Handles are for one

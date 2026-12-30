@@ -100,7 +100,8 @@ impl GraphView {
     /// Names for the boxes large enough on screen to carry them, for a font
     /// whose characters are `character` pixels wide and `line` pixels high.
     /// Names never overlap; boxes without contents are served first, and at
-    /// most `limit` are returned.
+    /// most `limit` are returned. A box with another in front of the middle of
+    /// its top goes without.
     pub fn labels(
         &self,
         camera: &Camera,
@@ -147,6 +148,8 @@ impl GraphView {
         });
         let mut taken: Vec<[f32; 4]> = Vec::new();
         let mut labels = Vec::new();
+        // Built when the first name needs it.
+        let mut index = None;
         for (container, node, name, room, [left, right, up, down]) in candidates {
             if labels.len() >= limit {
                 break;
@@ -167,6 +170,10 @@ impl GraphView {
             if taken.iter().any(|other| {
                 area[0] < other[1] && other[0] < area[1] && area[2] < other[3] && other[2] < area[3]
             }) {
+                continue;
+            }
+            let index = index.get_or_insert_with(|| self.screen_index(camera, width, height));
+            if self.is_covered(node, index, camera, width, height) {
                 continue;
             }
             taken.push(area);
@@ -347,6 +354,45 @@ mod tests {
         let mut camera = Camera::top();
         camera.fit_to_points(&view.corners(), width, height, 0.05);
         camera
+    }
+
+    #[test]
+    fn a_box_behind_another_has_no_name() {
+        let mut state = crate::GraphState::new(schema()).expect("drawable");
+        let (width, height) = (1200.0, 800.0);
+        let camera = all_boxes(state.view(), width, height);
+        let named = |view: &GraphView| -> Vec<usize> {
+            let labels = view.labels(&camera, width, height, [7.0, 16.0], 100);
+            let mut nodes: Vec<usize> = labels.iter().map(|label| label.node).collect();
+            nodes.sort_unstable();
+            nodes
+        };
+        assert_eq!(named(state.view()), [0, 1]);
+        // The second table lifted to just above the first, seen from the top.
+        let under = state.view().transform(0).expect("placed").translation;
+        let over = state.view().transform(1).expect("placed").translation;
+        let lift = [under[0] - over[0], 1.0, under[2] - over[2]];
+        state.move_node(1, lift).expect("moved");
+        let index = state.view().screen_index(&camera, width, height);
+        assert!(state.view().is_covered(0, &index, &camera, width, height));
+        assert!(!state.view().is_covered(1, &index, &camera, width, height));
+        assert_eq!(named(state.view()), [1]);
+    }
+
+    #[test]
+    fn what_a_container_holds_does_not_cover_it() {
+        let view = workflow();
+        let (width, height) = (1600.0, 1000.0);
+        let camera = all_boxes(&view, width, height);
+        let index = view.screen_index(&camera, width, height);
+        for node in 0..view.node_count() {
+            if view.is_container(node) {
+                assert!(
+                    !view.is_covered(node, &index, &camera, width, height),
+                    "{node}"
+                );
+            }
+        }
     }
 
     #[test]

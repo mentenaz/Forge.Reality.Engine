@@ -8,7 +8,7 @@ use glam::{Quat, Vec3};
 
 use crate::{
     Arrow, Camera, Connection, ConnectionBatch, ConnectionPath, ContainerKind, LaneKind, Mesh,
-    NodeKind, SchemaScene, Transform, Workflow, WorkflowScene,
+    NodeKind, SchemaScene, ScreenIndex, Transform, Workflow, WorkflowScene,
 };
 
 /// How close, in world units, connection curves are followed.
@@ -447,6 +447,46 @@ impl GraphView {
             Source::Schema(scene) => scene.pick(camera, x, y, width, height),
             Source::Workflow(scene) => scene.pick(camera, x, y, width, height),
         }
+    }
+
+    /// Where each box is on screen, for picking many points of one view.
+    pub(crate) fn screen_index(&self, camera: &Camera, width: f32, height: f32) -> ScreenIndex {
+        match &self.source {
+            Source::Schema(scene) => scene.screen_index(camera, width, height),
+            Source::Workflow(scene) => scene.screen_index(camera, width, height),
+        }
+    }
+
+    /// Whether a box that is not inside `node` is in front of the middle of
+    /// `node`'s top. `index` is [`Self::screen_index`] of the same view.
+    pub(crate) fn is_covered(
+        &self,
+        node: usize,
+        index: &ScreenIndex,
+        camera: &Camera,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        let Some(transform) = self.transform(node) else {
+            return false;
+        };
+        let [x, y] =
+            camera.project_point(transform.transform_point([0.0, 1.0, 0.0]), width, height);
+        let hit = match &self.source {
+            Source::Schema(scene) => scene.pick_with_index(index, camera, x, y, width, height),
+            Source::Workflow(scene) => scene.pick_with_index(index, camera, x, y, width, height),
+        };
+        let Some(mut at) = hit else {
+            return false;
+        };
+        // Up from the box in front: covered unless that leads to `node`.
+        while at != node {
+            match self.parent(at) {
+                Some(parent) => at = parent,
+                None => return true,
+            }
+        }
+        false
     }
 
     /// The boxes wholly inside a rectangle of the screen, given as any two

@@ -181,8 +181,9 @@ Not covered: other GPUs, larger windows, smoothing of edges (no multisampling).
 
 ### M3: A richer engine (about 18 to 30 days, medium to high risk)
 
-- [ ] **Labels in 3D** (6 to 10 days, high risk). Text must stay sharp and readable at distance.
-  Decision D2.
+- [x] **Labels in 3D**: not built. Decision D2, 30 Dec 2026: names stay GPUI text over the picture,
+  and a box with another in front of it goes without. Names drawn by the renderer would be needed
+  only to show them without GPUI.
 - [x] **Materials and transparency** (split from level of detail on 29 Dec 2026).
   Done 29 Dec 2026 in the engine (`Material`), the WGPU renderer and the window viewer. Transparent
   objects are ordered by their centres, so ones that intersect or contain each other can be drawn in
@@ -287,7 +288,7 @@ renderer's CPU timings are directional only (see `ENGINE_CONTEXT.md`).
 | # | Decision | When | Notes |
 |---|---|---|---|
 | D1 | Math: keep own `[f32; 3]` helpers, or adopt a library such as `glam` | Start of M1 | **Decided 1 Dec 2026: `glam` (0.34).** Re-exported as `forge_reality_engine::glam` so every user shares one version. Why: quaternions and matrices are easy to get subtly wrong, and `glam` is the common, well-tested choice (MIT OR Apache-2.0, passes `cargo deny`). Public data (`Transform` fields, `Mesh` vertices) keeps `[f32; 3]` arrays for now; conversion happens at the edge, so existing code and the Euler API keep working. |
-| D2 | Text in 3D: an existing text-rendering library, or an own glyph or signed-distance atlas | Before M3 text | A dependency needs a written reason. |
+| D2 | Text in 3D: an existing text-rendering library, or an own glyph or signed-distance atlas | Before M3 text | **Decided 30 Dec 2026: neither.** Names stay GPUI text over the picture. |
 | D3 | Licence of new crates. Today the workspace is GPL-3.0-or-later; Forge Super's vendored `gpui_flow` is MIT | Before moving any code between them | If the goal is a library other Rust developers can use, GPL limits adoption. Do not silently change an existing crate's licence. |
 | D4 | GPUI integration path | After the M5 spike | **Decided 5 Dec 2026: keep readback.** It holds 60 fps at the sizes measured and needs nothing unsafe or platform-specific. Revisit for windows of 2560x1440 or more, several 3D views at once, or if power use matters. |
 | D5 | Where a future graph core lives: this repository or Forge Super | Before the domain stage | Suggested: inside Forge Super first, with no GPUI or WGPU dependency. |

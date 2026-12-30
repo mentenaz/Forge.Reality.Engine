@@ -111,6 +111,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
   rows.
 - On the light theme a selected box is bright gold, as on the dark theme, instead of a dull brown.
   `GraphTheme::selected_face`, and in the renderer `set_selected_face_color`.
+- A box behind another no longer has its name drawn over the one in front. In the engine,
+  `GraphView::labels`.
 
 ### Added
 
