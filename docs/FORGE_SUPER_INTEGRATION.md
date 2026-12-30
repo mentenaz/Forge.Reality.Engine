@@ -24,7 +24,8 @@ Forge Super. It is the demo's viewer moved as it was, so most of section 4.2 is 
   (31 nodes, 18 connections), and the layout sidecar uses the same format and node paths.
 - **The main work is packaging**: the viewer lives in this repository's demo program and has to
   become a GPUI component that follows Forge Super's rules.
-- **Two decisions come first**: the licence of the new code and where it lives (section 7).
+- **Both first decisions are made**: the licence stays GPL-3.0-or-later and the code lives here
+  (section 7).
 
 ## 2. Where Forge Super would use it
 
@@ -195,6 +196,10 @@ typed errors from M4; leave the rest of M3 and M4 until a use appears.
 ## 7. Decisions to make first
 
 ### Licence (roadmap D3)
+
+**Decided 30 December 2026: these crates stay GPL-3.0-or-later**, so option C is not taken. Whether
+Forge Super's panels depend on the viewer directly (B) or reach it without depending on it (A) is
+settled when it is wired in.
 
 This repository is GPL-3.0-or-later. Forge Super's `zed` application is GPL-3.0-or-later, while
 `gpui`, `designer_panel` and `database_panel` are Apache-2.0 and `gpui_flow` is MIT.
