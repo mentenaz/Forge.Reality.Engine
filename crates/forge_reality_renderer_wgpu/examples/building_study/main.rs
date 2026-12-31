@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A study: how real can a window in a wall of brick or plaster look? The first of the
-//! building elements, taken as the leaf study took a leaf before a tree. It has
+//! A study: how real can a window or a door in a wall of brick or plaster look?
+//! The first of the building elements, taken as the leaf study took a leaf before a tree. It has
 //! its own drawing program and touches nothing else.
 //!
 //! `cargo run --release -p forge-reality-renderer-wgpu --example building_study`
 //!
 //! Drag to look round it, right-drag to move the sun, scroll to come nearer.
 //! Click a window to open or shut it, or press O for all of them.
+//! D goes from windows to doors, to doors that slide, turn, roll, part and
+//! fold, and back. The sliding glass doors open of themselves when the pointer
+//! comes near.
 //! It starts with six kinds in one wall; T goes through them one by one. Keys 1
 //! to 6 add one thing at a time, P changes the wall's colour and V how its
 //! plaster is worked, B puts the sun low, R starts again.
@@ -53,6 +56,42 @@ const KINDS: [&str; 7] = [
     "all six",
 ];
 const ALL: usize = 6;
+/// The kinds of door, likewise.
+const DOORS: [&str; 7] = [
+    "plank door",
+    "panelled door with a fanlight",
+    "arched double door",
+    "stable door",
+    "modern door",
+    "french doors",
+    "all six",
+];
+/// The doors that move in other ways.
+const MOVING: [&str; 7] = [
+    "automatic sliding doors",
+    "revolving door",
+    "sliding barn door",
+    "roller shutter",
+    "lift doors",
+    "folding doors",
+    "all six",
+];
+/// The sets of openings, in the order the drawing program numbers them.
+const SETS: [[&str; 7]; 3] = [KINDS, DOORS, MOVING];
+/// Among all the openings, the doors that open of themselves and the one that
+/// turns round and round.
+const AUTOMATIC: usize = 2 * ALL;
+const REVOLVING: usize = 2 * ALL + 1;
+/// How long the automatic doors wait after the pointer has gone, and how fast
+/// the revolving door turns, in radians a second.
+const LINGER: Duration = Duration::from_millis(1500);
+const TURN_RATE: f32 = 1.1;
+/// The drawing program: the windows and the wall, then the doors.
+const SHADER: &str = concat!(
+    include_str!("window.wgsl"),
+    include_str!("doors.wgsl"),
+    include_str!("moving_doors.wgsl")
+);
 /// The finishes of the wall, in the order the drawing program numbers them.
 const FINISHES: [&str; 7] = [
     "brick",
@@ -112,15 +151,24 @@ struct Study {
     distance: f32,
     stage: usize,
     kind: usize,
+    /// Which set is shown: windows, doors or moving doors.
+    set: usize,
+    /// How far the revolving door has turned.
+    turned: f32,
+    /// Whether the pointer is by the automatic doors, and when they are to
+    /// shut after it has gone.
+    near: bool,
+    shut_at: Option<Instant>,
     finish: usize,
     style: usize,
     pointer: [f64; 2],
     held: Option<MouseButton>,
     /// When it was last moved, while it is still drawn quickly for that.
     moved: Option<Instant>,
-    /// How far open each window is, 0 to 1, and whether it should be.
-    open: [f32; 6],
-    wanted: [bool; 6],
+    /// How far open each window, door and moving door is, 0 to 1, and whether
+    /// it should be. For the revolving door, how fast it goes.
+    open: [f32; 3 * ALL],
+    wanted: [bool; 3 * ALL],
     /// When the windows were last moved on, while any is moving.
     swinging: Option<Instant>,
     /// Where the pointer was when the button went down.
@@ -151,7 +199,7 @@ impl Study {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("building_study"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("window.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("building_study"),
@@ -190,7 +238,7 @@ impl Study {
         });
         println!("Drag: look round | Right drag: sun | Scroll: nearer | Keys 1-6: add detail");
         println!(
-            "T: kind of window | P: wall colour | V: plaster | Click or O: open | B: sun low | R: start again | Esc: close"
+            "D: windows, doors, moving doors | T: which kind | P: wall colour | V: plaster | Click or O: open | B: sun low | R: start again | Esc: close"
         );
         println!("Drawing on {}", adapter.get_info().name);
         let mut study = Self {
@@ -208,13 +256,17 @@ impl Study {
             distance: DISTANCE,
             stage: STAGES.len(),
             kind: ALL,
+            set: 0,
+            turned: 0.0,
+            near: false,
+            shut_at: None,
             finish: 2,
             style: 0,
             pointer: [0.0; 2],
             held: None,
             moved: None,
-            open: [0.0; 6],
-            wanted: [false; 6],
+            open: [0.0; 3 * ALL],
+            wanted: [false; 3 * ALL],
             swinging: None,
             pressed_at: [0.0; 2],
         };
@@ -230,14 +282,18 @@ impl Study {
             self.view[0] = ALL_TURN;
             self.distance = ALL_DISTANCE;
         }
+        if self.set == 1 {
+            // Doors hang on the right: from the left they are seen to open.
+            self.view[0] = -self.view[0];
+        }
         self.set_stage(STAGES.len());
     }
 
     fn set_stage(&mut self, stage: usize) {
         self.stage = stage;
         self.window.set_title(&format!(
-            "Building study - {} in {}, {}: {}  (keys 1-6, T, P, V)",
-            KINDS[self.kind],
+            "Building study - {} in {}, {}: {}  (keys 1-6, D, T, P, V)",
+            SETS[self.set][self.kind],
             FINISHES[self.finish],
             STYLES[self.style],
             STAGES[stage - 1]
@@ -281,8 +337,8 @@ impl Study {
                 right[2] * wide,
                 self.style as f32,
             ],
-            up: [up[0] * half, up[1] * half, up[2] * half, 0.0],
-            forward: [forward[0], forward[1], forward[2], 0.0],
+            up: [up[0] * half, up[1] * half, up[2] * half, self.set as f32],
+            forward: [forward[0], forward[1], forward[2], self.turned],
             light: [sun_x, sun_y, sun_z, size[0]],
             stage: [
                 self.stage as f32,
@@ -297,7 +353,7 @@ impl Study {
             open: {
                 // Eased, so that a window starts and stops gently.
                 let ease = |i: usize| {
-                    let t: f32 = self.open[i];
+                    let t: f32 = self.open[self.first() + i];
                     t * t * (3.0 - 2.0 * t)
                 };
                 [
@@ -341,7 +397,12 @@ impl Study {
         self.queue.present(surface_texture);
     }
 
-    /// Which kind of window the pointer is over, if any.
+    /// Where the shown set's openings begin among `open` and `wanted`.
+    fn first(&self) -> usize {
+        self.set * ALL
+    }
+
+    /// Which kind of window or door the pointer is over, if any.
     fn window_under_pointer(&self) -> Option<usize> {
         let size = [self.configuration.width, self.configuration.height].map(|side| side as f32);
         let at = [
@@ -354,7 +415,7 @@ impl Study {
             self.distance,
             [at[0] * half * size[0] / size[1], at[1] * half],
         )?;
-        window_at(on_wall, self.kind)
+        opening_at(on_wall, self.kind, self.set > 0)
     }
 
     /// Moves opening and shutting windows on. True while any is still moving.
@@ -363,15 +424,37 @@ impl Study {
             return false;
         };
         let now = Instant::now();
-        let by = now.duration_since(last).as_secs_f32() / SWING;
+        let seconds = now.duration_since(last).as_secs_f32();
+        let by = seconds / SWING;
         let mut still = false;
         for (open, wanted) in self.open.iter_mut().zip(self.wanted) {
             let target = if wanted { 1.0 } else { 0.0 };
             *open += (target - *open).clamp(-by, by);
             still |= *open != target;
         }
+        let speed = self.open[REVOLVING];
+        self.turned = turn(self.turned, speed, seconds, self.wanted[REVOLVING]);
+        still |= self.wanted[REVOLVING] || self.turned != 0.0 && !at_rest(self.turned);
         self.swinging = still.then_some(now);
         still
+    }
+
+    /// Opens the automatic doors as the pointer comes to them, and sets the
+    /// time to shut them as it goes.
+    fn watch(&mut self) {
+        let near =
+            self.set == 2 && self.first() + self.window_under_pointer().unwrap_or(ALL) == AUTOMATIC;
+        if near == self.near {
+            return;
+        }
+        self.near = near;
+        if near {
+            self.shut_at = None;
+            self.wanted[AUTOMATIC] = true;
+            self.swinging.get_or_insert_with(Instant::now);
+        } else {
+            self.shut_at = Some(Instant::now() + LINGER);
+        }
     }
 
     /// Whether anything changed that needs drawing.
@@ -388,8 +471,12 @@ impl Study {
                         < 5.0
                     && let Some(window) = self.window_under_pointer()
                 {
-                    self.wanted[window] = !self.wanted[window];
-                    self.swinging = Some(Instant::now());
+                    let which = self.first() + window;
+                    // The automatic doors answer to nearness, not to clicks.
+                    if which != AUTOMATIC {
+                        self.wanted[which] = !self.wanted[which];
+                        self.swinging = Some(Instant::now());
+                    }
                 }
                 self.held = down.then_some(button);
                 // Letting go brings the whole picture at once.
@@ -411,9 +498,17 @@ impl Study {
                         self.sun[0] = (self.sun[0] + by[0]).clamp(-1.5, 1.5);
                         self.sun[1] = (self.sun[1] - by[1]).clamp(0.05, 1.45);
                     }
-                    _ => return false,
+                    _ => {
+                        self.watch();
+                        return false;
+                    }
                 }
                 self.moved = Some(Instant::now());
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer = [-1.0e6; 2];
+                self.watch();
+                return false;
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let notches = match delta {
@@ -432,6 +527,12 @@ impl Study {
                         self.reset();
                         self.set_stage(stage);
                     }
+                    Key::Character(key) if key.eq_ignore_ascii_case("d") => {
+                        self.set = (self.set + 1) % SETS.len();
+                        let stage = self.stage;
+                        self.reset();
+                        self.set_stage(stage);
+                    }
                     Key::Character(key) if key.eq_ignore_ascii_case("p") => {
                         self.finish = (self.finish + 1) % FINISHES.len();
                         self.set_stage(self.stage);
@@ -443,10 +544,11 @@ impl Study {
                         self.set_stage(self.stage);
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("o") => {
+                        let first = self.first();
                         let shown = if self.kind == ALL {
-                            0..ALL
+                            first..first + ALL
                         } else {
-                            self.kind..self.kind + 1
+                            first + self.kind..first + self.kind + 1
                         };
                         let open = shown.clone().any(|i| !self.wanted[i]);
                         for i in shown {
@@ -474,6 +576,29 @@ impl Study {
     }
 }
 
+/// Whether the revolving door stands where it may stop: its wings across the
+/// corners, which is every quarter turn.
+fn at_rest(angle: f32) -> bool {
+    (angle / std::f32::consts::FRAC_PI_2).fract() == 0.0
+}
+
+/// How far the revolving door has turned after `seconds` at a share `speed` of
+/// its full rate. Once no longer wanted it slows, then creeps on to the next
+/// place of rest.
+fn turn(angle: f32, speed: f32, seconds: f32, wanted: bool) -> f32 {
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let whole = std::f32::consts::TAU;
+    if wanted {
+        return (angle + seconds * TURN_RATE * speed) % whole;
+    }
+    if at_rest(angle) {
+        return angle;
+    }
+    let next = (angle / quarter).ceil() * quarter;
+    let on = angle + seconds * TURN_RATE * speed.max(0.25);
+    if on >= next { next % whole } else { on }
+}
+
 /// Where on the wall's face someone looking from `view` at `distance` sees a
 /// point of the screen, given in units of the screen's distance from the eye,
 /// right and down.
@@ -488,8 +613,9 @@ fn on_wall(view: [f32; 2], distance: f32, [right_by, down_by]: [f32; 2]) -> Opti
     (ray[2] < 0.0).then(|| [0, 1].map(|i| out[i] * distance + ray[i] * along))
 }
 
-/// The kind of window at a place on the wall, when `kind` is what is shown.
-fn window_at([x, y]: [f32; 2], kind: usize) -> Option<usize> {
+/// The kind of window or door at a place on the wall, when `kind` is what is
+/// shown.
+fn opening_at([x, y]: [f32; 2], kind: usize, doors: bool) -> Option<usize> {
     // As the drawing program lays them out.
     let [wide, tall] = [2.37, 2.436];
     let (found, x, y) = if kind == ALL {
@@ -501,7 +627,8 @@ fn window_at([x, y]: [f32; 2], kind: usize) -> Option<usize> {
     } else {
         (kind, x, y)
     };
-    (x.abs() < 0.9 && y.abs() < 0.85).then_some(found)
+    let tall = if doors { 1.05 } else { 0.85 };
+    (x.abs() < 0.9 && y.abs() < tall).then_some(found)
 }
 
 /// The unit vector at a turn about `y` and a height above the flat.
@@ -552,11 +679,25 @@ impl ApplicationHandler for App {
         let Some(study) = self.study.as_mut() else {
             return;
         };
+        if let Some(at) = study.shut_at
+            && Instant::now() >= at
+        {
+            study.shut_at = None;
+            study.wanted[AUTOMATIC] = false;
+            study.swinging.get_or_insert_with(Instant::now);
+        }
         if study.swinging.is_some() {
             study.swing();
             // Drawn once more when they stop, then with everything.
             study.window.request_redraw();
             event_loop.set_control_flow(ControlFlow::wait_duration(Duration::from_millis(16)));
+            return;
+        }
+        // Waiting to shut: look again then.
+        if let Some(at) = study.shut_at
+            && study.moved.is_none()
+        {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(at));
             return;
         }
         match study.moved {
@@ -599,23 +740,37 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ALL, on_wall, window_at};
+    use super::{ALL, SHADER, at_rest, on_wall, opening_at, turn};
 
     #[test]
-    fn a_click_finds_the_window_under_it() {
+    fn a_click_finds_what_is_under_it() {
+        // A door reaches nearer the ground than a window.
+        assert_eq!(opening_at([0.0, -0.95], 0, true), Some(0));
+        assert_eq!(opening_at([0.0, -0.95], 0, false), None);
         // Straight on, the middle of the screen is the middle of the wall.
         let [x, y] = on_wall([0.0, 0.0], 4.0, [0.0, 0.0]).unwrap_or([9.0; 2]);
         assert!(x.abs() < 1.0e-4 && y.abs() < 1.0e-4);
-        assert_eq!(window_at([0.1, 0.2], 3), Some(3));
-        assert_eq!(window_at([3.0, 0.0], 3), None);
-        assert_eq!(window_at([-2.4, 1.2], ALL), Some(0));
-        assert_eq!(window_at([2.4, -1.2], ALL), Some(5));
+        assert_eq!(opening_at([0.1, 0.2], 3, false), Some(3));
+        assert_eq!(opening_at([3.0, 0.0], 3, false), None);
+        assert_eq!(opening_at([-2.4, 1.2], ALL, false), Some(0));
+        assert_eq!(opening_at([2.4, -1.2], ALL, false), Some(5));
+    }
+
+    #[test]
+    fn the_revolving_door_comes_to_rest_square() {
+        let mut angle = turn(0.0, 1.0, 0.5, true);
+        assert!(angle > 0.0 && !at_rest(angle));
+        for _ in 0..200 {
+            angle = turn(angle, 0.0, 0.1, false);
+        }
+        assert!(at_rest(angle));
+        assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1.0e-6);
     }
 
     // There is no GPU in the tests, so the shader is checked on its own.
     #[test]
     fn the_shader_is_valid() -> Result<(), String> {
-        let source = include_str!("window.wgsl");
+        let source = SHADER;
         let module =
             naga::front::wgsl::parse_str(source).map_err(|error| error.emit_to_string(source))?;
         naga::valid::Validator::new(

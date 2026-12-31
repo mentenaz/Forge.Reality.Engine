@@ -8,6 +8,8 @@ struct Uniforms {
     // Where the screen points, scaled so that its edges are at -1 and 1. In
     // right's w, how the plaster is worked.
     right: vec4<f32>,
+    // In up's w, which set is shown: windows, doors, or the doors that move in
+    // other ways. In forward's w, how far the revolving door has turned.
     up: vec4<f32>,
     forward: vec4<f32>,
     // Toward the sun; w is the width of the picture in pixels.
@@ -116,6 +118,9 @@ fn rect(q: vec2<f32>, half: vec2<f32>) -> f32 {
 
 // How far a place on the wall is outside the window's outline.
 fn shape(q: vec2<f32>) -> f32 {
+    if doors() {
+        return door_shape(q);
+    }
     switch kind() {
         case 2u: {
             return min(rect(q - vec2<f32>(0.0, -0.225), vec2<f32>(0.5, 0.475)), length(q - vec2<f32>(0.0, 0.25)) - 0.5);
@@ -138,6 +143,10 @@ fn shape(q: vec2<f32>) -> f32 {
 // Half the width of the opening at its foot, the height of the foot, and half
 // the width of the sill under it; no sill where that is nothing.
 fn footing() -> vec3<f32> {
+    if doors() {
+        // No sill: a door has its step instead.
+        return vec3<f32>(door_half(), -1.0, 0.0);
+    }
     switch kind() {
         case 3u: {
             return vec3<f32>(0.42, -0.46, 0.52);
@@ -158,7 +167,12 @@ fn footing() -> vec3<f32> {
 fn face_brick(q: vec2<f32>) -> vec3<f32> {
     var from_middle = q;
     var inner = 0.0;
-    if kind() == ARCHED && q.y > 0.25 {
+    if doors() {
+        if !moving_set() && kind() == DOUBLE && q.y > 0.35 {
+            from_middle = q - vec2<f32>(0.0, 0.35);
+            inner = 0.62;
+        }
+    } else if kind() == ARCHED && q.y > 0.25 {
         from_middle = q - vec2<f32>(0.0, 0.25);
         inner = 0.5;
     } else if kind() == ROUND {
@@ -218,7 +232,9 @@ fn style() -> u32 {
 fn timbers(at: vec2<f32>) -> f32 {
     let q = at - round(at / (2.0 * CELL)) * 2.0 * CELL;
     let posts = abs(abs(q.x) - 1.11) - 0.065;
-    let rails = min(abs(abs(q.y) - 1.15) - 0.07, abs(q.y + 0.91) - 0.052);
+    // Doors have no rail at the height of a sill.
+    let sill = select(abs(q.y + 0.91) - 0.052, 1.0, doors());
+    let rails = min(abs(abs(q.y) - 1.15) - 0.07, sill);
     // A brace in each upper corner.
     let brace = line(vec2<f32>(abs(q.x), q.y), vec2<f32>(1.11, 0.55), vec2<f32>(0.72, 1.12)) - 0.045;
     return min(posts, min(rails, brace));
@@ -650,16 +666,27 @@ fn one_window(p: vec3<f32>) -> Hit {
         face = relief(p.xy);
         // Arches stand a little proud.
         let ring = shape(p.xy);
-        if (kind() == ROUND || (kind() == ARCHED && p.y > 0.25)) && ring < 0.24 {
+        if pale_surround(p.y) && ring < 0.24 {
             face += 0.012;
         }
     }
     // Away from the window there is only wall, and how far off the window is.
     let swung = openness_of_window() > 0.0;
-    let out = select(0.12, 0.34, swung);
-    // The foot of a tipped round light goes back into the room.
-    let back = select(0.32, 0.5, swung);
-    let window = box_of(p, vec3<f32>(0.0, 0.0, 0.5 * (out - back)), vec3<f32>(0.98, 1.02, 0.5 * (out + back)), 0.0);
+    let out = select(select(0.12, 0.24, doors()), 0.34, swung);
+    // The foot of a tipped round light goes back into the room, and a door
+    // swings far in.
+    var back = select(0.32, select(0.5, 1.3, doors()), swung);
+    var front = out;
+    var wide = 0.98;
+    let tall = select(1.02, 1.15, doors());
+    // A revolving door stands deep and proud even at rest, and a barn door
+    // slides well past its opening.
+    if moving_set() {
+        front = 0.32;
+        back = 1.35;
+        wide = 1.18;
+    }
+    let window = box_of(p, vec3<f32>(0.0, 0.0, 0.5 * (front - back)), vec3<f32>(wide, tall, 0.5 * (front + back)), 0.0);
     if window > 0.04 {
         return Hit(min(p.z - face, window), BRICK);
     }
@@ -678,6 +705,18 @@ fn one_window(p: vec3<f32>) -> Hit {
     // Behind the frame the opening goes on into the room.
     if p.z < -0.21 && opening < 0.02 {
         hit.away = max(hit.away, 0.01);
+    }
+    if moving_set() {
+        part_at = p;
+        return moving_door(hit, p, deep);
+    }
+    if doors() {
+        hit = door_frame(hit, p, deep);
+        if hit.away < 1.0 {
+            part_at = p;
+        }
+        hit = glaze(hit, door_fixed_glass(p), p, vec3<f32>(0.0, 0.0, 1.0), false);
+        return door_leaves(hit, p, deep);
     }
     let grainy = select(0.0, (grain(p.xy * 60.0) - 0.5) * 0.002, deep);
     let soft = select(0.001, 0.008, deep);
@@ -723,6 +762,25 @@ fn facing(p: vec3<f32>) -> vec3<f32> {
     let c = vec3<f32>(-1.0, 1.0, -1.0);
     let d = vec3<f32>(1.0, 1.0, 1.0);
     return normalize(a * scene(p + a * e).away + b * scene(p + b * e).away + c * scene(p + c * e).away + d * scene(p + d * e).away);
+}
+
+// Whether this part of the wall round an opening is smooth and pale.
+fn pale_surround(y: f32) -> bool {
+    if doors() {
+        return !moving_set() && kind() == DOUBLE && y > 0.35;
+    }
+    return kind() == ROUND || (kind() == ARCHED && y > 0.25);
+}
+
+// What is seen behind the glass or through an opening.
+fn inside(origin: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
+    if moving_set() && kind() == LIFT {
+        return car(origin, ray);
+    }
+    if doors() {
+        return hall(origin, ray);
+    }
+    return room(origin, ray);
 }
 
 fn sky(ray: vec3<f32>) -> vec3<f32> {
@@ -943,7 +1001,7 @@ fn surface(p: vec3<f32>, middle: vec2<f32>, normal: vec3<f32>, stuff: u32) -> Su
                         coat = mix(out.color, coat, 0.6 + 0.36 * smoothstep(0.35, 0.65, cloudy(wall * 2.6 + 2.0)));
                     }
                     // Arches have a smooth pale surround.
-                    if (kind() == ROUND || (kind() == ARCHED && p.y > 0.25)) && shape(p.xy) < 0.24 && normal.z > 0.7 {
+                    if pale_surround(p.y) && shape(p.xy) < 0.24 && normal.z > 0.7 {
                         coat = vec3<f32>(0.66, 0.63, 0.55) * (0.95 + 0.1 * cloudy(wall * 6.0));
                     }
                 }
@@ -977,7 +1035,13 @@ fn surface(p: vec3<f32>, middle: vec2<f32>, normal: vec3<f32>, stuff: u32) -> Su
             out.color = vec3<f32>(0.62, 0.62, 0.62);
             if colored {
                 var paint = vec3<f32>(0.74, 0.72, 0.65);
-                if kind() == SASH || kind() == ROUND {
+                if doors() {
+                    if kind() == PLAIN {
+                        paint = vec3<f32>(0.035, 0.04, 0.048);
+                    } else if kind() == DOUBLE {
+                        paint = vec3<f32>(0.09, 0.045, 0.022);
+                    }
+                } else if kind() == SASH || kind() == ROUND {
                     paint = vec3<f32>(0.78, 0.79, 0.78);
                 } else if kind() == ARCHED {
                     paint = vec3<f32>(0.035, 0.11, 0.075);
@@ -1007,6 +1071,17 @@ fn surface(p: vec3<f32>, middle: vec2<f32>, normal: vec3<f32>, stuff: u32) -> Su
                 out.color = mix(vec3<f32>(0.09, 0.045, 0.02), vec3<f32>(0.24, 0.13, 0.06), rings);
             }
         }
+        case 8u: {
+            out.color = vec3<f32>(0.4);
+            if colored {
+                out.color = door_colour(p);
+                out.shine = select(0.22, 0.08, kind() == DOUBLE);
+            }
+        }
+        case 9u: {
+            out.color = vec3<f32>(0.4, 0.41, 0.42) * (0.92 + 0.16 * grain(vec2<f32>(p.x * 500.0, p.y * 7.0)));
+            out.shine = 0.9;
+        }
         default: {}
     }
     if !aged {
@@ -1019,7 +1094,7 @@ fn surface(p: vec3<f32>, middle: vec2<f32>, normal: vec3<f32>, stuff: u32) -> Su
     let under = smoothstep(-0.8, -0.9, below) * smoothstep(-1.9, -0.9, below);
     let reach = max(foot.z, 0.3);
     let ends = exp(-pow((abs(p.x) - reach + 0.02) * 11.0, 2.0)) + 0.35 * smoothstep(reach, reach - 0.12, abs(p.x));
-    let streak = under * ends * smoothstep(0.35, 0.75, grain(vec2<f32>(p.x * 45.0, p.y * 3.0)));
+    let streak = select(under * ends * smoothstep(0.35, 0.75, grain(vec2<f32>(p.x * 45.0, p.y * 3.0))), 0.0, doors());
     if stuff == BRICK || stuff == STONE {
         out.color *= 1.0 - 0.6 * streak;
         out.color *= 1.0 - 0.3 * smoothstep(0.45, 0.8, cloudy(wall * 2.3 + 11.0));
@@ -1037,8 +1112,13 @@ fn surface(p: vec3<f32>, middle: vec2<f32>, normal: vec3<f32>, stuff: u32) -> Su
         let damp = exp(-pow((below + 0.95) * 3.0, 2.0)) * smoothstep(0.5, 0.75, cloudy(p.xy * 7.0));
         out.color = mix(out.color, vec3<f32>(0.06, 0.11, 0.025) * (0.5 + grain(p.xy * 300.0)), damp);
     }
-    if (stuff == PAINT && kind() != MODERN) || stuff == SHUTTER {
-        let low = smoothstep(-0.1, -0.68, p.y);
+    var new_paint = (doors() && kind() == PLAIN) || (!doors() && kind() == MODERN);
+    if moving_set() {
+        new_paint = kind() != BARN;
+    }
+    if ((stuff == PAINT || stuff == DOOR_WOOD) && !new_paint) || stuff == SHUTTER {
+        // Lifting worst at the foot, which on a door is near the ground.
+        let low = smoothstep(-0.1, -0.68, p.y + select(0.0, 0.3, doors()));
         let lifted = smoothstep(0.79, 0.83, cloudy(p.xy * 32.0) + 0.15 * low);
         out.color *= 1.0 - 0.3 * smoothstep(0.4, 0.8, cloudy(p.xy * 9.0)) * (0.4 + low);
         out.color = mix(out.color, vec3<f32>(0.17, 0.11, 0.065) * (0.6 + 0.8 * grain(vec2<f32>(p.x * 40.0, p.y * 500.0))), lifted);
@@ -1056,7 +1136,7 @@ fn shade(p: vec3<f32>, ray: vec3<f32>, stuff: u32) -> vec3<f32> {
         if view.stage.x < 4.0 {
             return select(vec3<f32>(0.09, 0.11, 0.14), vec3<f32>(0.035, 0.06, 0.09), view.stage.x >= 2.0);
         }
-        if kind() == COTTAGE {
+        if !doors() && kind() == COTTAGE {
             // Diamonds of glass held in lead.
             let a = abs(fract((q.x + q.y * 0.72) * 6.5) - 0.5);
             let b = abs(fract((q.x - q.y * 0.72) * 6.5) - 0.5);
@@ -1069,7 +1149,7 @@ fn shade(p: vec3<f32>, ray: vec3<f32>, stuff: u32) -> vec3<f32> {
         let normal = normalize(vec3<f32>(wave * 0.003 + floor((q.xy + 3.0) * vec2<f32>(2.2, 1.4)) * 0.002 - 0.006, 1.0));
         let shine = 0.09 + 0.91 * pow(1.0 - clamp(-dot(ray, normal), 0.0, 1.0), 5.0);
         let back = reflect(ray, normal);
-        var color = mix(room(q, ray), mirrored(back), shine + 0.08);
+        var color = mix(inside(q, ray), mirrored(back), shine + 0.08);
         color += vec3<f32>(8.0, 7.0, 5.5) * pow(max(dot(back, sun), 0.0), 900.0);
         if view.stage.x >= 5.0 {
             // Dirt gathered in the corners of each pane.
@@ -1081,12 +1161,17 @@ fn shade(p: vec3<f32>, ray: vec3<f32>, stuff: u32) -> vec3<f32> {
         }
         return color;
     }
+    if stuff == LAMP {
+        locate(p.xy);
+        return lamp_colour();
+    }
     let normal = facing(p);
     let middle = locate(p.xy);
     var on = p - vec3<f32>(middle, 0.0);
     // Paint weathers with the part it is on, so look once more to know where on
     // a moved part this is.
-    if (stuff == PAINT || stuff == BRASS) && openness_of_window() > 0.0 {
+    let moves = stuff == PAINT || stuff == BRASS || stuff == DOOR_WOOD || stuff == STEEL || stuff == IRON || stuff == METAL;
+    if moves && openness_of_window() > 0.0 {
         scene(p);
         on = part_at;
     }
@@ -1106,6 +1191,9 @@ fn shade(p: vec3<f32>, ray: vec3<f32>, stuff: u32) -> vec3<f32> {
         open = openness(p, normal);
         coarse = false;
     }
+    if stuff == METAL {
+        return metal(on, normal, ray, direct, open);
+    }
     let sky_light = mix(vec3<f32>(0.16, 0.13, 0.1), vec3<f32>(0.3, 0.42, 0.62), bumped.y * 0.5 + 0.5);
     var color = what.color * (vec3<f32>(1.5, 1.35, 1.12) * direct + sky_light * open * 1.15);
     if view.stage.x >= 4.0 {
@@ -1120,7 +1208,10 @@ fn trace(ray: vec3<f32>) -> vec3<f32> {
     // Nothing stands further out from the wall than this, open windows
     // included.
     let all_open = view.open[0] + view.open[1];
-    let out = select(0.12, 0.36, any(all_open > vec4<f32>(0.0)));
+    var out = select(select(0.12, 0.26, doors()), 0.36, any(all_open > vec4<f32>(0.0)));
+    if moving_set() {
+        out = 0.36;
+    }
     var along = max((out - eye.z) / min(ray.z, -0.01), 0.0);
     // What open glass mirrors on the way, and how much still comes through.
     var veil = vec3<f32>(0.0);
@@ -1129,12 +1220,12 @@ fn trace(ray: vec3<f32>) -> vec3<f32> {
         let p = eye + ray * along;
         // Gone in through an open window.
         // Nothing swings back further than this.
-        if p.z < -0.45 {
+        if p.z < select(-0.45, -1.25, doors()) {
             let middle = locate(p.xy);
             let q = p - vec3<f32>(middle, 0.0);
             if shape(q.xy) < 0.1 {
                 let at_window = q + ray * ((-0.2 - q.z) / ray.z);
-                return veil + through * room(at_window, ray);
+                return veil + through * inside(at_window, ray);
             }
             break;
         }
@@ -1146,11 +1237,11 @@ fn trace(ray: vec3<f32>) -> vec3<f32> {
                 let middle = locate(p.xy);
                 let q = p - vec3<f32>(middle, 0.0);
                 if shape(q.xy) < 0.1 {
-                    return veil + through * room(q + ray * ((-0.2 - q.z) / ray.z), ray);
+                    return veil + through * inside(q + ray * ((-0.2 - q.z) / ray.z), ray);
                 }
             }
             if hit.stuff == GLASS && pane_swung {
-                if kind() == COTTAGE && leaded(part_at.xy) {
+                if !doors() && kind() == COTTAGE && leaded(part_at.xy) {
                     return veil + through * vec3<f32>(0.1, 0.105, 0.11);
                 }
                 let facing_way = dot(ray, pane_normal);

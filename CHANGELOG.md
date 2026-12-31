@@ -22,7 +22,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 ### Building study
 
 - `cargo run --release -p forge-reality-renderer-wgpu --example building_study` shows a window
-  in a brick wall, six kinds of it, together or one by one (`T`), in brick or coloured plaster (`P`) worked seven ways (`V`), opening at a click (or `O` for all), built up in six steps to a lifelike one: brick and mortar, the depth of the
+  in a brick wall, six kinds of it, together or one by one (`T`), in brick or coloured plaster (`P`) worked seven ways (`V`), opening at a click (or `O` for all), and six doors in the same wall (`D`) opening onto a hall, and six that slide, turn, roll, part and fold, some of themselves, built up in six steps to a lifelike one: brick and mortar, the depth of the
   opening, glass that mirrors the street over a room, weather and shadows.
 
 ### Walk mode (a trial)
