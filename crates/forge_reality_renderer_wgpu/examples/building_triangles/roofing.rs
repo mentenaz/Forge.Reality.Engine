@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The cottage's roof: a gable laid with plain clay tiles. The tiles come from
 //! the roof study; the gable ends and the timbers are built here, so that the
-//! ends take the same brick or plaster as the walls.
+//! ends take the same brick or plaster as the walls. The chimney stands over
+//! the fireplace, through the back slope.
 
 use crate::cottage::{HALF_DEPTH, HALF_WIDTH, HEIGHT, THICK};
 use crate::shapes::{Builder, V, Vertex, add, scale, stuff, sub, unit};
@@ -14,6 +15,17 @@ const HALF_WIDE: f32 = HALF_WIDTH + VERGE_OUT;
 const HALF_DEEP: f32 = HALF_DEPTH + EAVES_OUT;
 
 const TIMBER: V = [0.16, 0.085, 0.035];
+const LEAD: V = [0.17, 0.18, 0.2];
+const CLAY: V = [0.45, 0.16, 0.07];
+
+/// The middle of the stack in plan, over the fireplace, and half its size.
+const STACK: [f32; 2] = [-1.66, -1.66];
+const STACK_HALF: [f32; 2] = [0.32, 0.2];
+/// How far the stack rises above the ridge, and how tall its pots are.
+const STACK_OVER: f32 = 0.3;
+const POT: f32 = 0.3;
+/// How far either side of the stack's middle the two pots stand.
+const POTS_APART: f32 = 0.14;
 
 /// How much of the roof is on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,8 +99,8 @@ pub fn covering() -> Covering {
     }
 }
 
-/// The parts of the roof drawn as the cottage is: what belongs to the front
-/// slope, and the rest.
+/// The parts of the roof drawn as the cottage is: what goes when the roof is
+/// opened (the front slope and the ceiling), and the rest.
 pub struct Shell {
     pub front: Vec<Vertex>,
     pub rest: Vec<Vertex>,
@@ -153,6 +165,138 @@ fn gable(b: &mut Builder, way: f32) {
     }
 }
 
+/// Where the smoke comes out: the height of the tops of the pots.
+pub fn pot_top() -> f32 {
+    ridge() + STACK_OVER + 0.05 + POT
+}
+
+/// The flue up from the fireplace, the brick stack through the roof, its cap
+/// and pots, and the lead round its foot.
+fn chimney(b: &mut Builder) {
+    let [x, z] = STACK;
+    let [wide, deep] = STACK_HALF;
+    let top = ridge() + STACK_OVER;
+    // The back slope falls away behind, so the stack is met lower there.
+    let low = over(z - deep);
+    let mut block = |from: f32, to: f32, more: f32, stuff: u32, color: V| {
+        b.block(
+            [x, (from + to) / 2.0, z],
+            [wide + more, (to - from) / 2.0, deep + more],
+            0.006,
+            stuff,
+            color,
+        );
+    };
+    block(low - 0.12, top, 0.0, stuff::BRICK, [1.0; 3]);
+    // Two courses stepped out, and a stone cap.
+    block(top - 0.2, top - 0.13, 0.025, stuff::BRICK, [1.0; 3]);
+    block(top - 0.07, top, 0.035, stuff::BRICK, [1.0; 3]);
+    block(top, top + 0.05, 0.05, stuff::STONE, [0.5, 0.45, 0.35]);
+    for side in [-1.0, 1.0] {
+        b.turned(
+            [x + side * POTS_APART, top + 0.05, z],
+            &[
+                [0.095, 0.0],
+                [0.075, 0.05],
+                [0.065, POT - 0.05],
+                [0.085, POT - 0.04],
+                [0.085, POT],
+                [0.055, POT],
+                [0.05, POT - 0.06],
+            ],
+            stuff::PLAIN,
+            CLAY,
+        );
+    }
+    // The flue, from the top of the chimney breast into the stack.
+    b.block(
+        [x, (1.8 + low) / 2.0, -HALF_DEPTH + THICK + 0.14],
+        [0.42, (low - 1.8) / 2.0, 0.14],
+        0.01,
+        stuff::WALL,
+        [1.0; 3],
+    );
+    // Lead dressed round where the tiles meet the brick.
+    let (left, right) = (x - wide - 0.02, x + wide + 0.02);
+    let (behind, before) = (z - deep - 0.02, z + deep + 0.02);
+    let (under, above) = (over(behind) + 0.05, over(before) + 0.05);
+    let corners = [
+        [left, under, behind],
+        [right, under, behind],
+        [right, above, before],
+        [left, above, before],
+    ];
+    for i in 0..4 {
+        b.rod(corners[i], corners[(i + 1) % 4], 0.035, stuff::PLAIN, LEAD);
+    }
+}
+
+/// A lamp on its cord over the table: a shade with the bulb showing beneath.
+/// The shader lights the room from the same place.
+fn lamp(b: &mut Builder) {
+    let [x, z] = [1.48, 0.2];
+    b.rod(
+        [x, HEIGHT - 0.14, z],
+        [x, 2.14, z],
+        0.008,
+        stuff::PLAIN,
+        LEAD,
+    );
+    // Down the inside of the shade and up the outside of it.
+    b.turned(
+        [x, 1.98, z],
+        &[
+            [0.0, 0.155],
+            [0.065, 0.14],
+            [0.175, 0.05],
+            [0.21, 0.0],
+            [0.19, 0.06],
+            [0.075, 0.165],
+            [0.0, 0.18],
+        ],
+        stuff::SHINY,
+        [0.05, 0.14, 0.11],
+    );
+    b.turned(
+        [x, 1.995, z],
+        &[
+            [0.0, 0.0],
+            [0.035, 0.012],
+            [0.05, 0.045],
+            [0.035, 0.085],
+            [0.018, 0.11],
+            [0.0, 0.145],
+        ],
+        stuff::BULB,
+        [1.0, 0.85, 0.6],
+    );
+}
+
+/// Boards across the tops of the walls, on beams that run from front to back.
+fn ceiling() -> Vec<Vertex> {
+    let mut b = Builder::default();
+    let (wide, deep) = (HALF_WIDTH - THICK, HALF_DEPTH - THICK);
+    let under = HEIGHT - 0.04;
+    b.block(
+        [0.0, HEIGHT - 0.02, 0.0],
+        [wide, 0.02, deep],
+        0.0,
+        stuff::BOARDS,
+        [1.0; 3],
+    );
+    for i in -3_i8..=3 {
+        b.block(
+            [f32::from(i) * 0.74, under - 0.06, 0.0],
+            [0.055, 0.06, deep],
+            0.012,
+            stuff::WOOD,
+            TIMBER,
+        );
+    }
+    lamp(&mut b);
+    b.solid
+}
+
 pub fn shell() -> Shell {
     let mut ends = Builder::default();
     gable(&mut ends, -1.0);
@@ -170,10 +314,12 @@ pub fn shell() -> Shell {
         TIMBER,
     );
     rest.extend(board.solid);
-    Shell {
-        front: timbers(1.0),
-        rest,
-    }
+    let mut stack = Builder::default();
+    chimney(&mut stack);
+    rest.extend(stack.solid);
+    let mut front = timbers(1.0);
+    front.extend(ceiling());
+    Shell { front, rest }
 }
 
 /// Whether the roof stands between an eye and a place.
@@ -204,13 +350,23 @@ pub fn hides(cover: Cover, eye: V, place: V) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cover, HALF_DEPTH, HEIGHT, covering, eaves, hides, over, shell};
+    use super::{
+        Cover, HALF_DEPTH, HEIGHT, STACK, STACK_HALF, covering, eaves, hides, over, pot_top, ridge,
+        shell,
+    };
 
     #[test]
     fn the_roof_clears_the_walls_and_the_windows() {
         assert!(over(HALF_DEPTH) > HEIGHT);
         // The highest window reaches a little over two metres.
         assert!(eaves() > 2.3);
+    }
+
+    #[test]
+    fn the_chimney_stands_clear_of_the_ridge_within_the_walls() {
+        assert!(pot_top() > ridge() + 0.4);
+        assert!(STACK[1] - STACK_HALF[1] > -HALF_DEPTH);
+        assert!(STACK[1] + STACK_HALF[1] < 0.0);
     }
 
     #[test]

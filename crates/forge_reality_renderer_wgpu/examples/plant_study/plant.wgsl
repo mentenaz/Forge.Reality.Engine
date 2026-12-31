@@ -293,15 +293,39 @@ fn plant_fragment(corner: Corner) -> @location(0) vec4<f32> {
     }
     let direct = max(facing, 0.0) * lit;
     let sky_light = mix(vec3<f32>(0.18, 0.15, 0.11), vec3<f32>(0.3, 0.42, 0.62), normal.y * 0.5 + 0.5);
-    var color = what.color * (vec3<f32>(1.5, 1.35, 1.12) * direct + sky_light * 1.15);
+    // In w of the sun, 1 while a house has its ceiling on: pots standing in it
+    // see less of the sky.
+    var open = 1.0;
+    let at = corner.world;
+    if view.sun.w > 0.5 && abs(at.x) < 2.6 && abs(at.z) < 1.89 && at.y < 2.6 {
+        open = 0.55;
+    }
+    // A house drawing its garden at night gives w of the eye below 0, and
+    // below -1.5 with its lamp lit.
+    let night = view.eye.w < 0.0;
+    var sunshine = vec3<f32>(1.5, 1.35, 1.12);
+    var skyshine = sky_light * open * 1.15;
+    if night {
+        sunshine = vec3<f32>(0.16, 0.23, 0.4);
+        skyshine = mix(vec3<f32>(0.012, 0.012, 0.016), vec3<f32>(0.05, 0.075, 0.14), normal.y * 0.5 + 0.5) * open;
+    }
+    var color = what.color * (sunshine * direct + skyshine);
+    if night {
+        if abs(at.x) > 2.82 || abs(at.z) > 2.11 {
+            color += what.color * spill(at);
+        } else if view.eye.w < -1.5 && view.sun.w > 0.5 && at.y < 2.6 {
+            let to = vec3<f32>(1.48, 2.02, 0.2) - at;
+            color += what.color * vec3<f32>(1.0, 0.72, 0.4) * 3.0 / (1.0 + 0.8 * dot(to, to));
+        }
+    }
     if added >= 3.0 {
         let half = normalize(sun - ray);
-        color += vec3<f32>(1.0, 0.95, 0.85) * what.shine * direct * pow(max(dot(normal, half), 0.0), 45.0);
+        color += vec3<f32>(1.0, 0.95, 0.85) * what.shine * direct * select(1.0, 0.2, night) * pow(max(dot(normal, half), 0.0), 45.0);
     }
     if added >= 4.0 {
         // The sun behind a thin leaf comes through it, warmed.
         let behind = max(-facing, 0.0) * lit;
-        color += what.color * vec3<f32>(2.4, 2.6, 0.9) * what.through * behind;
+        color += what.color * vec3<f32>(2.4, 2.6, 0.9) * what.through * behind * select(1.0, 0.08, night);
     }
     // Indoors the floor fades toward the walls of the room; out of doors, far
     // things fade into the sky.
@@ -311,7 +335,8 @@ fn plant_fragment(corner: Corner) -> @location(0) vec4<f32> {
         color = mix(color, vec3<f32>(0.42, 0.47, 0.52), smoothstep(haze, haze + 6.0, away));
     } else {
         let away = length(corner.world - view.eye.xyz);
-        color = mix(color, vec3<f32>(0.55, 0.68, 0.85), smoothstep(22.0, 55.0, away));
+        let far_off = select(vec3<f32>(0.55, 0.68, 0.85), vec3<f32>(0.02, 0.03, 0.065), night);
+        color = mix(color, far_off, smoothstep(22.0, 55.0, away));
     }
     return vec4<f32>(color / (1.0 + color * 0.22) * 1.12, 1.0);
 }
@@ -343,4 +368,33 @@ fn shadow_fragment(falling: Cast) {
     if cut(falling.kind, falling.uv, falling.built) {
         discard;
     }
+}
+
+// ---- Light out of the windows at night ----
+
+// What the lamp and the fire throw out of doors: a warm patch before each
+// window and door, fading with distance.
+fn spill(p: vec3<f32>) -> vec3<f32> {
+    var places = array<vec3<f32>, 5>(
+        vec3<f32>(-1.896, 1.4, 2.133),
+        vec3<f32>(1.896, 1.4, 2.133),
+        vec3<f32>(0.0, 1.1, -2.133),
+        vec3<f32>(2.844, 1.4, 0.0),
+        vec3<f32>(-2.844, 1.4, 0.0),
+    );
+    var ways = array<vec3<f32>, 5>(
+        vec3<f32>(0.0, 0.0, 1.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+        vec3<f32>(0.0, 0.0, -1.0),
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(-1.0, 0.0, 0.0),
+    );
+    var reach = 0.0;
+    for (var i = 0; i < 5; i++) {
+        let off = p - places[i];
+        let far = dot(off, off);
+        let out_way = dot(off, ways[i]) / sqrt(max(far, 0.0001));
+        reach += smoothstep(0.15, 0.85, out_way) / (1.0 + 0.45 * far);
+    }
+    return vec3<f32>(1.0, 0.6, 0.24) * reach * 2.4;
 }

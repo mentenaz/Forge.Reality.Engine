@@ -65,9 +65,11 @@ const VIEW: [f32; 2] = [0.5, 0.62];
 const DISTANCE: f32 = 18.0;
 const SUN: [f32; 2] = [0.95, 0.8];
 /// The point looked at.
-const TARGET: V = [0.0, 0.9, 0.0];
+const TARGET: V = [0.0, 1.6, 0.0];
 /// How long a window or door takes to open.
 const SWING: f32 = 0.7;
+/// How many puffs of smoke there are; the shader counts the same.
+const PUFFS: u32 = 90;
 /// How often the fire is drawn anew.
 const FLICKER: Duration = Duration::from_millis(33);
 /// The side of the sun's map of shadows, and how far from the middle it sees.
@@ -265,6 +267,7 @@ struct Pipelines {
     solid: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
     fire: wgpu::RenderPipeline,
+    smoke: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
@@ -356,6 +359,17 @@ impl Pipelines {
                 "solid_vertex",
                 Some("glass_fragment"),
                 &corners,
+                shaded,
+                SAMPLES,
+                false,
+                less,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+            ),
+            // Smoke is thin, and hides nothing behind it from the depth.
+            smoke: make(
+                "smoke_vertex",
+                Some("smoke_fragment"),
+                &[],
                 shaded,
                 SAMPLES,
                 false,
@@ -502,6 +516,10 @@ struct Viewer {
     swung_at: Instant,
     /// Whether the fire burns and the keys are listed.
     lit: bool,
+    /// Whether the lamp over the table is on.
+    lamp: bool,
+    /// Whether it is night.
+    night: bool,
     listed: bool,
     opened: Instant,
     drawn_at: Instant,
@@ -675,6 +693,8 @@ impl Viewer {
         Ok(Self {
             keys,
             lit: true,
+            lamp: true,
+            night: false,
             listed: true,
             opened: Instant::now(),
             drawn_at: Instant::now(),
@@ -718,6 +738,8 @@ impl Viewer {
     fn reset(&mut self) {
         self.walker = None;
         self.lit = true;
+        self.lamp = true;
+        self.night = false;
         self.planted = true;
         self.cover = Cover::On;
         self.view = VIEW;
@@ -845,9 +867,18 @@ impl Viewer {
         let uniforms = Uniforms {
             screen: perspective(eye, right, up, forward, half),
             shadow: sunward(sun),
-            eye: wide(eye, 1.0),
-            sun: wide(sun, 0.0),
-            right: wide(scale(right, half[0]), 0.0),
+            // The shaders read the hour from w: 1 by day, -1 at night, and -2
+            // at night with the lamp lit.
+            eye: wide(
+                eye,
+                match (self.night, self.lamp) {
+                    (false, _) => 1.0,
+                    (true, false) => -1.0,
+                    (true, true) => -2.0,
+                },
+            ),
+            sun: wide(sun, f32::from(u8::from(self.cover == Cover::On))),
+            right: wide(scale(right, half[0]), f32::from(u8::from(self.lamp))),
             up: wide(scale(up, half[1]), 0.0),
             forward: wide(forward, 0.0),
             finish: [
@@ -855,7 +886,7 @@ impl Viewer {
                 // Kept small, so that the fire's swirls stay smooth.
                 self.opened.elapsed().as_secs_f32() % 3600.0,
                 f32::from(u8::from(self.lit)),
-                0.0,
+                roofing::pot_top(),
             ],
             parts,
         };
@@ -955,6 +986,11 @@ impl Viewer {
             pass.set_pipeline(&self.pipelines.glass);
             pass.set_vertex_buffer(0, self.glass.0.slice(..));
             pass.draw(0..self.glass.1, 0..1);
+            // The chimney is part of the roof, and goes when it does.
+            if self.lit && self.cover != Cover::Off {
+                pass.set_pipeline(&self.pipelines.smoke);
+                pass.draw(0..6, 0..PUFFS);
+            }
         }
         if self.listed {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1076,6 +1112,10 @@ impl Viewer {
                 match event.logical_key {
                     Key::Character(key) if key.eq_ignore_ascii_case("r") => self.reset(),
                     Key::Character(key) if key.eq_ignore_ascii_case("f") => self.lit = !self.lit,
+                    Key::Character(key) if key.eq_ignore_ascii_case("l") => self.lamp = !self.lamp,
+                    Key::Character(key) if key.eq_ignore_ascii_case("n") => {
+                        self.night = !self.night
+                    }
                     Key::Character(key) if key.eq_ignore_ascii_case("g") => {
                         self.planted = !self.planted;
                     }

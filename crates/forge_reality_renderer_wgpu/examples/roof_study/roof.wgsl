@@ -200,6 +200,10 @@ fn sunlit(world: vec3<f32>) -> f32 {
 }
 
 fn sky(up: f32) -> vec3<f32> {
+    // A house at night gives w of the eye below 0.
+    if view.eye.w < 0.0 {
+        return vec3<f32>(0.02, 0.03, 0.065);
+    }
     return mix(vec3<f32>(0.55, 0.68, 0.85), vec3<f32>(0.16, 0.31, 0.64), pow(clamp(up, 0.0, 1.0), 0.6));
 }
 
@@ -217,8 +221,13 @@ fn tile_fragment(corner: Corner) -> @location(0) vec4<f32> {
     let direct = max(dot(normal, sun), 0.0) * lit;
     let sky_light = mix(vec3<f32>(0.17, 0.14, 0.1), vec3<f32>(0.3, 0.42, 0.62), normal.y * 0.5 + 0.5);
     var color = what.color * (vec3<f32>(1.55, 1.38, 1.12) * direct + sky_light * 1.1);
+    let night = view.eye.w < 0.0;
+    if night {
+        let sky_night = mix(vec3<f32>(0.012, 0.012, 0.016), vec3<f32>(0.05, 0.075, 0.14), normal.y * 0.5 + 0.5);
+        color = what.color * (vec3<f32>(0.16, 0.23, 0.4) * direct + sky_night);
+    }
     let half = normalize(sun - ray);
-    color += vec3<f32>(1.0, 0.94, 0.82) * what.shine * direct * pow(max(dot(normal, half), 0.0), 40.0);
+    color += vec3<f32>(1.0, 0.94, 0.82) * what.shine * direct * select(1.0, 0.2, night) * pow(max(dot(normal, half), 0.0), 40.0);
     let away = length(corner.world - view.eye.xyz);
     color = mix(color, sky(0.05), smoothstep(22.0, 55.0, away));
     return vec4<f32>(color / (1.0 + color * 0.22) * 1.12, 1.0);

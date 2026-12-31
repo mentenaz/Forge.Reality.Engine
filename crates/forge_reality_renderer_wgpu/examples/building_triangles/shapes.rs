@@ -16,6 +16,8 @@ pub mod stuff {
     pub const GROUND: u32 = 9;
     pub const BOARDS: u32 = 10;
     pub const RUG: u32 = 11;
+    pub const BRICK: u32 = 12;
+    pub const BULB: u32 = 13;
 }
 
 #[repr(C)]

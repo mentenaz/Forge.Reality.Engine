@@ -6,15 +6,17 @@ struct Uniforms {
     // From the world to the screen, and to the sun's map of shadows.
     screen: mat4x4<f32>,
     shadow: mat4x4<f32>,
-    // The eye; then the way to the sun.
+    // The eye, with w below 0 at night and below -1.5 with the lamp lit then;
+    // then the way to the sun, or the moon, and in its w 1 while the roof and
+    // ceiling are on.
     eye: vec4<f32>,
     sun: vec4<f32>,
     // The ways of the screen, right and up scaled to reach its edges.
     right: vec4<f32>,
     up: vec4<f32>,
     forward: vec4<f32>,
-    // In x the finish of the walls, 0 for brick; in y the seconds gone by and
-    // in z 1 while the fire is lit.
+    // In x the finish of the walls, 0 for brick; in y the seconds gone by, in
+    // z 1 while the fire is lit, and in w how high the chimney pots reach.
     finish: vec4<f32>,
     // Where each moving part now is.
     parts: array<mat4x4<f32>, 16>,
@@ -34,12 +36,17 @@ const LEADED: u32 = 8u;
 const GROUND: u32 = 9u;
 const BOARDS: u32 = 10u;
 const RUG: u32 = 11u;
+const BRICK: u32 = 12u;
+const BULB: u32 = 13u;
+// Where the bulb of the lamp over the table hangs.
+const LAMP: vec3<f32> = vec3<f32>(1.48, 2.02, 0.2);
 
 const HALF_WIDTH: f32 = 2.844;
 const HALF_DEPTH: f32 = 2.133;
 const THICK: f32 = 0.25;
 const WINDOW_AT: f32 = 1.392;
 const DOOR_AT: f32 = 1.044;
+const HEIGHT: f32 = 2.61;
 
 struct Corner {
     @builtin(position) screen: vec4<f32>,
@@ -289,6 +296,14 @@ fn surface(corner: Corner) -> Surface {
             }
             return Surface(rug * (0.85 + 0.3 * grain(p.xz * 260.0)), 0.01, vec2<f32>(0.0));
         }
+        case 12u: {
+            // The chimney stays brick whatever the walls are finished in.
+            var uv = p.xy;
+            if abs(corner.built_normal.x) > 0.7 {
+                uv = p.zy;
+            }
+            return Surface(brickwork(uv), 0.02, vec2<f32>(0.0));
+        }
         default: {
             return Surface(color, 0.15, vec2<f32>(0.0));
         }
@@ -313,6 +328,22 @@ fn sunlit(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     return lit / 9.0;
 }
 
+// How near a place is to one of the windows or the glazed doors, from 0 to 1.
+fn by_a_window(p: vec3<f32>) -> f32 {
+    var openings = array<vec3<f32>, 5>(
+        vec3<f32>(-1.896, WINDOW_AT, HALF_DEPTH),
+        vec3<f32>(1.896, WINDOW_AT, HALF_DEPTH),
+        vec3<f32>(0.0, DOOR_AT, -HALF_DEPTH),
+        vec3<f32>(HALF_WIDTH, WINDOW_AT, 0.0),
+        vec3<f32>(-HALF_WIDTH, WINDOW_AT, 0.0),
+    );
+    var near = 0.0;
+    for (var i = 0; i < 5; i++) {
+        near = max(near, 1.0 - smoothstep(0.3, 2.4, distance(p, openings[i])));
+    }
+    return near;
+}
+
 // How open a place is to the sky: a little less in the corners of the room and
 // at the foot of the walls.
 fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -321,6 +352,10 @@ fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
         return 0.65 + 0.35 * smoothstep(0.0, 0.25, p.y + max(normal.y, 0.0));
     }
     var open = 1.0;
+    // Under a ceiling the sky is only seen through the windows.
+    if view.sun.w > 0.5 && p.y < HEIGHT {
+        open = mix(0.34, 0.85, by_a_window(p));
+    }
     if abs(normal.x) < 0.5 {
         open *= 0.6 + 0.4 * smoothstep(0.0, 0.35, within.x);
     }
@@ -333,8 +368,26 @@ fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
     return open;
 }
 
+fn night() -> bool {
+    return view.eye.w < 0.0;
+}
+
 fn sky(ray: vec3<f32>) -> vec3<f32> {
     let up = clamp(ray.y, 0.0, 1.0);
+    if night() {
+        var dark = mix(vec3<f32>(0.02, 0.03, 0.065), vec3<f32>(0.003, 0.006, 0.022), pow(up, 0.5));
+        let way = normalize(ray);
+        // Stars, one to a small cell of the sky at most.
+        let cell = floor(way * 190.0);
+        let pick = chance(cell.xy + cell.z * 37.0);
+        let middle = length(fract(way * 190.0) - 0.5);
+        dark += vec3<f32>(0.9, 0.93, 1.0) * step(0.985, pick) * (1.0 - smoothstep(0.05, 0.4, middle)) * fract(pick * 91.0) * 2.2 * step(0.04, ray.y);
+        // The moon, where the sun would be.
+        let toward = dot(way, normalize(view.sun.xyz));
+        dark += vec3<f32>(1.5, 1.55, 1.6) * smoothstep(0.99975, 0.99985, toward) * (0.75 + 0.4 * cloudy(way.xz * 140.0));
+        dark += vec3<f32>(0.12, 0.15, 0.22) * pow(max(toward, 0.0), 220.0);
+        return dark;
+    }
     var color = mix(vec3<f32>(0.55, 0.68, 0.85), vec3<f32>(0.13, 0.27, 0.62), pow(up, 0.6));
     let at = ray.xz / (ray.y + 0.25);
     color = mix(color, vec3<f32>(0.85, 0.87, 0.9), smoothstep(0.45, 0.8, cloudy(at * 2.0)) * smoothstep(0.0, 0.15, ray.y));
@@ -509,12 +562,36 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     direct *= lit;
     let sky_light = mix(vec3<f32>(0.18, 0.15, 0.11), vec3<f32>(0.3, 0.42, 0.62), bumped.y * 0.5 + 0.5);
     var color = what.color * (vec3<f32>(1.5, 1.35, 1.12) * direct + sky_light * openness(corner.world, normal) * 1.15);
+    if night() {
+        let sky_night = mix(vec3<f32>(0.012, 0.012, 0.016), vec3<f32>(0.05, 0.075, 0.14), bumped.y * 0.5 + 0.5);
+        color = what.color * (vec3<f32>(0.16, 0.23, 0.4) * direct + sky_night * openness(corner.world, normal));
+        let outside = abs(corner.world.x) > HALF_WIDTH - 0.02 || abs(corner.world.z) > HALF_DEPTH - 0.02;
+        if outside && (view.eye.w < -1.5 || view.finish.z > 0.5) {
+            color += what.color * spill(corner.world);
+        }
+    }
     let ray = normalize(corner.world - view.eye.xyz);
     let half = normalize(sun - ray);
-    color += vec3<f32>(1.0, 0.93, 0.8) * what.shine * direct * pow(max(dot(normal, half), 0.0), 60.0);
+    color += vec3<f32>(1.0, 0.93, 0.8) * what.shine * direct * select(1.0, 0.2, night()) * pow(max(dot(normal, half), 0.0), 60.0);
     // Far off, the ground fades into the sky.
     let away = length(corner.world - view.eye.xyz);
     color = mix(color, sky(vec3<f32>(ray.x, 0.02, ray.z)), smoothstep(22.0, 55.0, away));
+    // In w of the way to the right, 1 while the lamp is on. It lights only what
+    // is indoors, under its own ceiling.
+    let lamp = view.right.w * view.sun.w;
+    let within = vec2<f32>(HALF_WIDTH - THICK, HALF_DEPTH - THICK) - abs(corner.world.xz);
+    if lamp > 0.5 && min(within.x, within.y) > -0.001 && corner.world.y < HEIGHT {
+        let to = LAMP - corner.world;
+        let far = dot(to, to);
+        var reach = 3.0 / (1.0 + 0.8 * far);
+        // The shade keeps most of the light off what is above it.
+        reach *= mix(1.0, 0.25, smoothstep(-0.05, 0.15, -to.y));
+        let facing = 0.35 + 0.65 * max(dot(bumped, to / sqrt(max(far, 0.0001))), 0.0);
+        color += what.color * vec3<f32>(1.0, 0.72, 0.4) * reach * facing;
+    }
+    if corner.look == BULB && lamp > 0.5 {
+        color = vec3<f32>(3.2, 2.5, 1.4);
+    }
     var seen = rolled(color);
     if view.finish.z > 0.5 {
         seen = firelit(seen, corner.world);
@@ -559,4 +636,80 @@ fn sky_vertex(@builtin(vertex_index) vertex: u32) -> Behind {
 fn sky_fragment(behind: Behind) -> @location(0) vec4<f32> {
     let ray = normalize(view.forward.xyz + view.right.xyz * behind.at.x + view.up.xyz * behind.at.y);
     return vec4<f32>(rolled(sky(vec3<f32>(ray.x, max(ray.y, 0.02), ray.z))), 1.0);
+}
+
+// ---- Smoke from the chimney ----
+
+// How many puffs are in the air, from both pots together.
+const PUFFS: f32 = 90.0;
+
+struct Puff {
+    @builtin(position) screen: vec4<f32>,
+    // Across the puff from -1 to 1, how old it is, and its own number.
+    @location(0) at: vec2<f32>,
+    @location(1) age: f32,
+    @location(2) own: f32,
+};
+
+@vertex
+fn smoke_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) puff: u32) -> Puff {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    let own = chance(vec2<f32>(f32(puff), 3.7));
+    // Each puff rises for five seconds and begins again. A fifth of a turn a
+    // second comes out whole when the clock goes round.
+    let age = fract(view.finish.y * 0.2 + f32(puff) / PUFFS);
+    let side = select(-0.14, 0.14, puff % 2u == 1u);
+    var place = vec3<f32>(-1.66 + side, view.finish.w, -1.66);
+    // Up, slowing as it cools, and off with the wind, curling.
+    place.y += 2.6 * age - 0.7 * age * age;
+    place.x += 1.5 * age * age + 0.22 * age * sin(age * 9.0 + own * 6.3 + view.finish.y * 0.9);
+    place.z += 0.3 * age * age + 0.2 * age * cos(age * 7.0 + own * 6.3 + view.finish.y * 0.7);
+    let size = 0.06 + 0.36 * age * (0.7 + 0.6 * own);
+    let corner = corners[vertex];
+    let world = place + (normalize(view.right.xyz) * corner.x + normalize(view.up.xyz) * corner.y) * size;
+    return Puff(view.screen * vec4<f32>(world, 1.0), corner, age, own);
+}
+
+@fragment
+fn smoke_fragment(puff: Puff) -> @location(0) vec4<f32> {
+    let churn = cloudy(puff.at * 2.2 + puff.own * 40.0 + vec2<f32>(0.0, -view.finish.y * 0.6));
+    let round = 1.0 - smoothstep(0.35, 1.0, length(puff.at) + 0.55 * (churn - 0.5));
+    let fade = smoothstep(0.0, 0.08, puff.age) * (1.0 - puff.age) * (1.0 - puff.age);
+    var grey = mix(vec3<f32>(0.2, 0.19, 0.19), vec3<f32>(0.62, 0.64, 0.68), puff.age) * (0.85 + 0.35 * churn);
+    if night() {
+        grey *= 0.2;
+    }
+    return vec4<f32>(rolled(grey), round * fade * 0.5);
+}
+
+// ---- Light out of the windows at night ----
+
+// What the lamp and the fire throw out of doors: a warm patch before each
+// window and door, fading with distance.
+fn spill(p: vec3<f32>) -> vec3<f32> {
+    var places = array<vec3<f32>, 5>(
+        vec3<f32>(-1.896, 1.4, 2.133),
+        vec3<f32>(1.896, 1.4, 2.133),
+        vec3<f32>(0.0, 1.1, -2.133),
+        vec3<f32>(2.844, 1.4, 0.0),
+        vec3<f32>(-2.844, 1.4, 0.0),
+    );
+    var ways = array<vec3<f32>, 5>(
+        vec3<f32>(0.0, 0.0, 1.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+        vec3<f32>(0.0, 0.0, -1.0),
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(-1.0, 0.0, 0.0),
+    );
+    var reach = 0.0;
+    for (var i = 0; i < 5; i++) {
+        let off = p - places[i];
+        let far = dot(off, off);
+        let out_way = dot(off, ways[i]) / sqrt(max(far, 0.0001));
+        reach += smoothstep(0.15, 0.85, out_way) / (1.0 + 0.45 * far);
+    }
+    return vec3<f32>(1.0, 0.6, 0.24) * reach * 2.4;
 }
