@@ -8,13 +8,17 @@
 //!
 //! Drag to turn it, right-drag to move the sun, scroll to come nearer. Keys 1
 //! to 6 add one thing at a time, T goes round the park path, the street, the
-//! patch and one stone, B puts the sun low behind, R starts again.
+//! patch and one stone, B puts the sun low behind, R starts again. W stops and
+//! starts the wind, the up and down arrows change its strength.
 
 mod park;
 mod stone;
 mod street;
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context as _;
 use stone::Ground;
@@ -109,6 +113,7 @@ struct Uniforms {
     sky_up: [f32; 4],
     sky_forward: [f32; 4],
     detail: [f32; 4],
+    wind: [f32; 4],
 }
 
 struct Subject {
@@ -156,6 +161,10 @@ struct Study {
     sun: [f32; 2],
     distance: f32,
     stage: usize,
+    windy: bool,
+    /// How hard it blows when it does; 1 is a breeze.
+    strength: f32,
+    started: Instant,
     pointer: [f64; 2],
     held: Option<MouseButton>,
 }
@@ -254,6 +263,7 @@ impl Study {
         });
         let targets = targets(&device, &configuration, format);
         println!("Drag: turn | Right drag: sun | Scroll: nearer | Keys 1-6: add detail");
+        println!("W: wind on or off | Up/Down: stronger or gentler");
         println!(
             "T: park path, street, patch or one stone | B: sun low behind | R: start again | Esc: close"
         );
@@ -279,6 +289,9 @@ impl Study {
             sun: [0.0; 2],
             distance: 0.0,
             stage: 0,
+            windy: true,
+            strength: 1.0,
+            started: Instant::now(),
             pointer: [0.0; 2],
             held: None,
         };
@@ -410,6 +423,12 @@ impl Study {
                     Ground::Park => 2.0,
                 },
             ],
+            wind: [
+                self.started.elapsed().as_secs_f32(),
+                if self.windy { self.strength } else { 0.0 },
+                0.0,
+                0.0,
+            ],
         };
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -453,12 +472,21 @@ impl Study {
             let grid = subject.grid;
             pass.draw(0..(grid * grid + 4 * grid) * 6, 0..1);
             // Grass grows where the relief does, three squares to a blade.
+            let blades = TUFTS * BLADES;
             if subject.ground == Ground::Park && self.stage >= 3 {
                 pass.set_pipeline(&self.grass);
                 pass.set_bind_group(0, &self.grass_bindings, &[]);
-                let blades = TUFTS * BLADES;
                 pass.draw(0..18, 0..blades);
                 pass.draw(0..DAISY_VERTICES, blades..blades + DAISIES);
+            }
+            // Loose leaves come with the years, as many as the ground has room
+            // for.
+            if self.windy && self.stage >= 5 {
+                pass.set_pipeline(&self.grass);
+                pass.set_bind_group(0, &self.grass_bindings, &[]);
+                let loose = (subject.reach * subject.reach * 6.0) as u32;
+                let first = blades + DAISIES;
+                pass.draw(0..6, first..first + loose);
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -507,6 +535,16 @@ impl Study {
                         self.subject = (self.subject + 1) % SUBJECTS.len();
                         self.paint();
                         self.reset();
+                    }
+                    Key::Character(key) if key.eq_ignore_ascii_case("w") => {
+                        self.windy = !self.windy;
+                    }
+                    Key::Named(NamedKey::ArrowUp) => {
+                        self.windy = true;
+                        self.strength = (self.strength + 0.25).min(3.0);
+                    }
+                    Key::Named(NamedKey::ArrowDown) => {
+                        self.strength = (self.strength - 0.25).max(0.25);
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("b") => {
                         self.sun = [self.view[0] + std::f32::consts::PI - 0.35, 0.22];
@@ -675,6 +713,19 @@ impl ApplicationHandler for App {
                 self.failed = Some(error);
                 event_loop.exit();
             }
+        }
+    }
+
+    // With wind there is always a new picture to draw, about 60 a second.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        match &self.study {
+            Some(study) if study.windy => {
+                study.window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    Instant::now() + Duration::from_millis(16),
+                ));
+            }
+            _ => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 

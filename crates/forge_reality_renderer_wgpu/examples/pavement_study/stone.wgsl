@@ -17,6 +17,8 @@ struct View {
     // tells how high the ground stands round a point, how far apart the steps
     // toward the sun begin, and 1 with a road or 2 with a park path.
     detail: vec4<f32>,
+    // Seconds gone by, and how hard it blows: 0 is still, 1 a breeze.
+    wind: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -237,7 +239,13 @@ fn stone_fragment(in: Drawn) -> @location(0) vec4<f32> {
         // Still water shows the sky.
         let water = 1.0 - smoothstep(0.04, 0.12, rough);
         if water > 0.0 {
-            let mirrored = reflect(-toward_eye, vec3<f32>(0.0, 1.0, 0.0));
+            // The wind ruffles it.
+            let t = view.wind.x;
+            let ruffle = vec2<f32>(
+                sin(in.world.x * 70.0 - t * 7.0 + sin(in.world.z * 31.0)) + sin(in.world.z * 53.0 + t * 4.3),
+                sin(in.world.z * 61.0 - t * 5.0 + sin(in.world.x * 43.0)),
+            ) * 0.012 * view.wind.y * gust(in.world.xz);
+            let mirrored = reflect(-toward_eye, normalize(vec3<f32>(ruffle.x, 1.0, ruffle.y)));
             let clouds = smoothstep(0.45, 0.75, soil_noise(mirrored.xz / (mirrored.y + 0.25) * 6.0));
             let above = mix(vec3<f32>(0.16, 0.28, 0.55), vec3<f32>(0.75, 0.78, 0.82), clouds);
             let shine = 0.14 + 0.86 * pow(1.0 - max(toward_eye.y, 0.0), 4.0);
@@ -256,9 +264,22 @@ fn path_middle(along: f32) -> f32 {
 }
 
 // Tufts and their blades, as the program draws them; past the last blade come
-// the daisies.
+// the daisies, and past those the leaves the wind carries.
 const TUFTS: u32 = 9000u;
 const BLADES: u32 = 16u;
+const DAISIES: u32 = 220u;
+
+// The way the wind goes.
+const DOWNWIND: vec2<f32> = vec2<f32>(0.95, 0.31);
+
+// How hard it is blowing at a place just now: gusts that travel downwind.
+fn gust(at: vec2<f32>) -> f32 {
+    let along = dot(at, DOWNWIND);
+    let across = dot(at, vec2<f32>(-DOWNWIND.y, DOWNWIND.x));
+    let t = view.wind.x;
+    return max(0.55 + 0.5 * sin(t * 1.9 - along * 1.6 + sin(across * 1.3))
+        + 0.3 * sin(t * 3.7 - along * 3.4 + across * 1.9), 0.0);
+}
 
 fn pick(number: u32, salt: i32) -> f32 {
     return soil_chance(vec2<i32>(i32(number), salt));
@@ -275,6 +296,48 @@ struct Blade {
     @location(3) own: vec2<f32>,
 };
 
+// A dry leaf tumbling along the ground with the wind.
+fn leaf_vertex(index: u32, number: u32) -> Blade {
+    let reach = view.stage.y;
+    let time = view.wind.x;
+    let strength = view.wind.y;
+    let speed = (0.25 + 0.5 * pick(number, 40)) * strength;
+    // Across the square and round again.
+    let start = vec2<f32>(pick(number, 41), pick(number, 42)) * 2.0 - 1.0;
+    var at = start * reach + DOWNWIND * speed * time;
+    at += vec2<f32>(-DOWNWIND.y, DOWNWIND.x) * sin(time * 1.7 + pick(number, 43) * 6.0) * 0.16;
+    at = (fract(at / (2.0 * reach) + 0.5) - 0.5) * 2.0 * reach;
+
+    // What it blows over: the road lies low, and grass holds it high.
+    var ground = 0.012;
+    if view.detail.w > 0.5 && view.detail.w < 1.5 && at.y > FACE_TO {
+        ground = -0.18;
+    }
+    if view.detail.w > 1.5 && abs(at.x - path_middle(at.y)) > PATH_HALF + PATH_BRICK {
+        ground = 0.13;
+    }
+    // Lifted in hops by the gusts, and turning over as it goes.
+    let phase = time * (3.0 + 3.0 * pick(number, 44)) + pick(number, 45) * 6.2832;
+    let hop = max(sin(phase * 0.5), 0.0) * max(gust(at) - 0.45, 0.0) * strength * 0.22;
+    let spin = phase * (0.6 + pick(number, 46));
+    let roll = sin(phase) * 1.3 * min(hop * 14.0, 1.0);
+    let along = vec3<f32>(cos(spin), 0.0, sin(spin));
+    let side = vec3<f32>(-along.z * cos(roll), sin(roll), along.x * cos(roll));
+    let half = 0.045 + 0.035 * pick(number, 47);
+    let corner = square(index);
+    let flat = corner * 2.0 - 1.0;
+    let lift = abs(sin(roll)) * half * 0.6;
+
+    var out: Blade;
+    out.world = vec3<f32>(at.x, ground + hop + lift, at.y)
+        + along * flat.y * half + side * flat.x * half * 0.62;
+    out.normal = normalize(cross(side, along));
+    out.uv = corner;
+    out.own = vec2<f32>(pick(number, 48), 4.0);
+    out.position = view.view_projection * vec4<f32>(out.world, 1.0);
+    return out;
+}
+
 // A daisy: a stem, a ring of petals and a domed yellow middle.
 const PETALS: u32 = 15u;
 
@@ -289,7 +352,10 @@ fn daisy_vertex(index: u32, number: u32) -> Blade {
     let gone = off < 0.06 || max(abs(root.x), abs(root.y)) > reach - 0.05;
 
     let size = 0.024 + 0.012 * pick(number, 24);
-    let head = vec3<f32>(root.x, 0.095 + pick(number, 25) * 0.055, root.y);
+    let height = 0.095 + pick(number, 25) * 0.055;
+    // The stalk gives and the head rides with it.
+    let push = view.wind.y * (0.3 * gust(root) + 0.05 * sin(view.wind.x * 6.0 + pick(number, 31) * 6.0));
+    let head = vec3<f32>(root.x + DOWNWIND.x * push * height, height * (1.0 - 0.3 * push * push), root.y + DOWNWIND.y * push * height);
     // Nodding a little, each its own way.
     let up = normalize(vec3<f32>(pick(number, 26) - 0.5, 1.6, pick(number, 27) - 0.3));
     let first = normalize(cross(up, vec3<f32>(0.0, 0.0, 1.0)));
@@ -331,7 +397,8 @@ fn daisy_vertex(index: u32, number: u32) -> Blade {
         let corner = square(index - PETALS * 6u - 24u);
         let toward = view.eye.xyz - head;
         let side = normalize(vec3<f32>(-toward.z, 0.0, toward.x));
-        world = vec3<f32>(head.x, head.y * corner.y - 0.006, head.z) + side * (corner.x - 0.5) * 0.005;
+        let foot = vec3<f32>(root.x, -0.006, root.y);
+        world = mix(foot, head, corner.y) + side * (corner.x - 0.5) * 0.005;
         out.normal = normalize(vec3<f32>(toward.x, 0.0, toward.z));
     }
     out.world = world;
@@ -345,6 +412,9 @@ fn daisy_vertex(index: u32, number: u32) -> Blade {
 
 @vertex
 fn grass_vertex(@builtin(vertex_index) index: u32, @builtin(instance_index) number: u32) -> Blade {
+    if number >= TUFTS * BLADES + DAISIES {
+        return leaf_vertex(index, number - TUFTS * BLADES - DAISIES);
+    }
     if number >= TUFTS * BLADES {
         return daisy_vertex(index, number - TUFTS * BLADES);
     }
@@ -370,7 +440,14 @@ fn grass_vertex(@builtin(vertex_index) index: u32, @builtin(instance_index) numb
     let across = vec2<f32>(-lean.y, lean.x) * (corner.x - 0.5) * 2.0 * wide;
     let out_by = tall * bend * t * t * 0.8;
     let up = tall * t * (1.0 - 0.35 * bend * t);
-    let world = vec3<f32>(root.x + lean.x * out_by + across.x, up - 0.008, root.y + lean.y * out_by + across.y);
+    // The wind bends it, the tip furthest, and sets it trembling.
+    let push = view.wind.y * (0.55 * gust(root) + 0.07 * sin(view.wind.x * 9.0 + f32(number) * 1.7));
+    let blown = DOWNWIND * tall * push * t * t;
+    let world = vec3<f32>(
+        root.x + lean.x * out_by + across.x + blown.x,
+        up * (1.0 - 0.28 * push * push * t) - 0.008,
+        root.y + lean.y * out_by + across.y + blown.y,
+    );
     out.uv = vec2<f32>(corner.x, t);
     out.normal = normalize(vec3<f32>(-lean.x * (1.0 - 0.6 * bend * t), bend * t * 1.4 + 0.25, -lean.y * (1.0 - 0.6 * bend * t)));
     out.world = world;
@@ -396,7 +473,16 @@ fn grass_fragment(in: Blade) -> @location(0) vec4<f32> {
     if in.own.y > 0.5 {
         let facing = max(dot(normal, toward_sun), 0.0);
         var albedo = vec3<f32>(0.035, 0.09, 0.012);
-        if in.own.y < 1.5 {
+        if in.own.y > 3.5 {
+            // Pointed at both ends, with a rib down the middle.
+            let at = in.uv * 2.0 - 1.0;
+            if abs(at.x) > (1.0 - at.y * at.y) * (0.9 - 0.15 * at.y) {
+                discard;
+            }
+            albedo = mix(vec3<f32>(0.36, 0.25, 0.05), vec3<f32>(0.20, 0.09, 0.025), in.own.x);
+            albedo *= 0.7 + 0.6 * soil_noise(in.uv * 9.0 + in.own.x * 40.0);
+            albedo *= 1.0 + 0.6 * (1.0 - smoothstep(0.02, 0.1, abs(at.x)));
+        } else if in.own.y < 1.5 {
             // Rounded at both ends, white with a faint crease, some blushed
             // pink at the tip.
             let at = in.uv * 2.0 - 1.0;
