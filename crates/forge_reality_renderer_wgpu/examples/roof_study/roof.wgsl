@@ -220,7 +220,7 @@ fn tile_fragment(corner: Corner) -> @location(0) vec4<f32> {
     let half = normalize(sun - ray);
     color += vec3<f32>(1.0, 0.94, 0.82) * what.shine * direct * pow(max(dot(normal, half), 0.0), 40.0);
     let away = length(corner.world - view.eye.xyz);
-    color = mix(color, sky(0.05), smoothstep(20.0, 50.0, away));
+    color = mix(color, sky(0.05), smoothstep(22.0, 55.0, away));
     return vec4<f32>(color / (1.0 + color * 0.22) * 1.12, 1.0);
 }
 

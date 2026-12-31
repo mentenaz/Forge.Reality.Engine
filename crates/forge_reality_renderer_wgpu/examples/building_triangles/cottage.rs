@@ -93,6 +93,8 @@ pub struct Part {
 pub struct Cottage {
     pub solid: Vec<crate::shapes::Vertex>,
     pub glass: Vec<crate::shapes::Vertex>,
+    /// The stones along the wall tops, which a roof takes the place of.
+    pub coping: Vec<crate::shapes::Vertex>,
     pub parts: Vec<Part>,
 }
 
@@ -817,6 +819,7 @@ pub fn build() -> Cottage {
         stuff::BOARDS,
         [1.0; 3],
     );
+    let mut coping = Builder::default();
     for side in 0..4 {
         // The front and back run the whole width; the sides fit between them.
         let whole = side == 0 || side == 2;
@@ -849,7 +852,8 @@ pub fn build() -> Cottage {
         b.frame = Some(frame);
         wall(&mut b, length, &holes, round);
         // The stone along the top.
-        b.stone(
+        coping.frame = Some(frame);
+        coping.stone(
             [0.0, HEIGHT + 0.035, -0.11],
             [length / 2.0 + if whole { 0.05 } else { 0.0 }, 0.035, 0.18],
         );
@@ -887,6 +891,7 @@ pub fn build() -> Cottage {
     bookcase(&mut b);
 
     Cottage {
+        coping: coping.solid,
         solid: b.solid,
         glass: b.glass,
         parts,

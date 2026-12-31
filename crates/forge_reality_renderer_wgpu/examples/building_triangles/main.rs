@@ -11,7 +11,8 @@
 //! a window or a door to open or shut it; O does all of them. P changes the
 //! wall from brick to plaster of several colours. F puts the fire out or
 //! lights it, G takes the garden away or brings it back, and H hides the list
-//! of keys. B puts the sun low, R starts again. The title says how long the last picture took.
+//! of keys. C takes the front of the roof off, then all of it, then puts it
+//! back. B puts the sun low, R starts again. The title says how long the last picture took.
 
 mod cottage;
 mod garden;
@@ -22,7 +23,14 @@ mod planting;
 #[allow(dead_code)]
 #[path = "../plant_study/plants.rs"]
 mod plants;
+mod roofing;
 mod shapes;
+#[allow(dead_code)]
+#[path = "../roof_study/tiles.rs"]
+mod tiles;
+#[allow(dead_code)]
+#[path = "../roof_study/tiling.rs"]
+mod tiling;
 mod walk;
 
 use std::{
@@ -45,7 +53,9 @@ use cottage::{
     DOOR_AT, HALF_DEPTH, HALF_WIDTH, HEIGHT, Motion, OPENINGS, PARTS, Part, WINDOW_AT, wall_frame,
 };
 use planting::Planting;
+use roofing::{Cover, Covering};
 use shapes::{V, Vertex, add, cross, dot, scale, sub, unit};
+use tiling::Tiling;
 use walk::Walker;
 
 /// How wide an angle is seen, top to bottom.
@@ -179,7 +189,7 @@ fn direction([turn, height]: [f32; 2]) -> V {
 }
 
 /// The window or door a ray meets first, if wall does not get in the way.
-fn picked(eye: V, ray: V) -> Option<usize> {
+fn picked(eye: V, ray: V) -> Option<(usize, V)> {
     let met = |wall: usize| {
         let frame = wall_frame(wall);
         let half = if wall == 0 || wall == 2 {
@@ -197,13 +207,15 @@ fn picked(eye: V, ray: V) -> Option<usize> {
         (away > 0.0 && place[0].abs() <= half && (0.0..=HEIGHT).contains(&place[1]))
             .then_some((wall, away, place))
     };
-    let (wall, _, [along, height]) = (0..4).filter_map(met).min_by(|a, b| a.1.total_cmp(&b.1))?;
-    OPENINGS.iter().position(|o| {
+    let (wall, away, [along, height]) =
+        (0..4).filter_map(met).min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let which = OPENINGS.iter().position(|o| {
         let middle = if o.door { DOOR_AT } else { WINDOW_AT };
         o.wall == wall
             && (along - o.along).abs() <= o.half[0]
             && (height - middle).abs() <= o.half[1]
-    })
+    })?;
+    Some((which, add(eye, scale(ray, away))))
 }
 
 /// What is drawn into each time, sized to the window.
@@ -465,6 +477,13 @@ struct Viewer {
     solid: (wgpu::Buffer, u32),
     glass: (wgpu::Buffer, u32),
     parts: Vec<Part>,
+    /// The roof: its tiles, the timbers and gables of its front slope and of
+    /// the rest, the stones the walls have without it, and how much is on.
+    tiling: Tiling,
+    covering: Covering,
+    shell: [(wgpu::Buffer, u32); 2],
+    coping: (wgpu::Buffer, u32),
+    cover: Cover,
     /// The plants, what of them is in a walker's way, and whether they are
     /// there.
     planting: Planting,
@@ -623,12 +642,18 @@ impl Viewer {
         };
         let solid = corners(&built.solid);
         let glass = corners(&built.glass);
+        let coping = corners(&built.coping);
+        let shell = roofing::shell();
+        let shell = [corners(&shell.front), corners(&shell.rest)];
+        let covering = roofing::covering();
+        let mut tiling = Tiling::new(&device, format, SAMPLES, &shadow_map);
+        tiling.load(&device, &covering.batches);
         let targets = Targets::new(&device, format, [configuration.width, configuration.height]);
         println!(
             "Tab: walk (WASD, Shift runs) | Drag: look round | Right drag: sun | Scroll: nearer | Click: open or shut"
         );
         println!(
-            "O: all of them | P: wall | F: fire | H: key list | B: sun low | G: garden | R: again | Esc: close"
+            "O: all of them | P: wall | F: fire | H: key list | B: sun low | G: garden | C: roof | R: again | Esc: close"
         );
         println!(
             "Drawing {} triangles on {}",
@@ -668,6 +693,11 @@ impl Viewer {
             solid,
             glass,
             parts: built.parts,
+            tiling,
+            covering,
+            shell,
+            coping,
+            cover: Cover::On,
             planting,
             blocked,
             planted: true,
@@ -689,6 +719,7 @@ impl Viewer {
         self.walker = None;
         self.lit = true;
         self.planted = true;
+        self.cover = Cover::On;
         self.view = VIEW;
         self.sun = SUN;
         self.distance = DISTANCE;
@@ -755,7 +786,9 @@ impl Viewer {
             forward,
             sub(scale(right, x * half[0]), scale(up, y * half[1])),
         );
-        if let Some(which) = picked(eye, ray) {
+        let cover = self.cover;
+        let seen = picked(eye, ray).filter(|&(_, at)| !roofing::hides(cover, eye, at));
+        if let Some((which, _)) = seen {
             self.wanted[which] = if self.wanted[which] > 0.5 { 0.0 } else { 1.0 };
             self.swung_at = Instant::now();
             println!("{}", OPENINGS[which].name);
@@ -770,6 +803,21 @@ impl Viewer {
         self.configuration.height = size.height;
         self.surface.configure(&self.device, &self.configuration);
         self.targets = Targets::new(&self.device, self.format, [size.width, size.height]);
+    }
+
+    /// The wall tops as they are now: capped with stone, or carrying as much of
+    /// the roof as is on. Drawn with whichever cottage pipeline is set.
+    fn draw_shell(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let [front, rest] = &self.shell;
+        let worn = match self.cover {
+            Cover::On => [Some(front), Some(rest)],
+            Cover::Open => [None, Some(rest)],
+            Cover::Off => [Some(&self.coping), None],
+        };
+        for (buffer, corners) in worn.into_iter().flatten() {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..*corners, 0..1);
+        }
     }
 
     fn draw(&mut self) {
@@ -813,6 +861,17 @@ impl Viewer {
         };
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        self.tiling.set(
+            &self.queue,
+            &tiling::Uniforms {
+                screen: uniforms.screen,
+                shadow: uniforms.shadow,
+                eye: uniforms.eye,
+                sun: uniforms.sun,
+                // Weathered a little.
+                settings: [0.45, 0.0, 0.0, 0.0],
+            },
+        );
         self.planting.set(
             &self.queue,
             &planting::Uniforms {
@@ -852,9 +911,12 @@ impl Viewer {
             pass.set_bind_group(0, &self.plain, &[]);
             pass.set_vertex_buffer(0, self.solid.0.slice(..));
             pass.draw(0..self.solid.1, 0..1);
+            self.draw_shell(&mut pass);
             if self.planted {
                 self.planting.draw_shadows(&mut pass);
             }
+            self.tiling
+                .draw_shadows(&mut pass, |i| self.covering.shown(self.cover, i));
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -879,10 +941,13 @@ impl Viewer {
             pass.set_pipeline(&self.pipelines.solid);
             pass.set_vertex_buffer(0, self.solid.0.slice(..));
             pass.draw(0..self.solid.1, 0..1);
+            self.draw_shell(&mut pass);
             if self.planted {
                 self.planting.draw(&mut pass);
-                pass.set_bind_group(0, &self.shaded, &[]);
             }
+            self.tiling
+                .draw(&mut pass, |i| self.covering.shown(self.cover, i));
+            pass.set_bind_group(0, &self.shaded, &[]);
             if self.lit {
                 pass.set_pipeline(&self.pipelines.fire);
                 pass.draw(0..6, 0..1);
@@ -921,8 +986,13 @@ impl Viewer {
             "Tab to walk; click to open; O, P"
         };
         self.window.set_title(&format!(
-            "Building in triangles - {}, drawn in {:.1} ms  ({keys})",
+            "Building in triangles - {}, roof {}, drawn in {:.1} ms  ({keys})",
             WALLS[self.finish],
+            match self.cover {
+                Cover::On => "on",
+                Cover::Open => "open",
+                Cover::Off => "off",
+            },
             timed.elapsed().as_secs_f64() * 1000.0
         ));
         self.window.pre_present_notify();
@@ -1008,6 +1078,9 @@ impl Viewer {
                     Key::Character(key) if key.eq_ignore_ascii_case("f") => self.lit = !self.lit,
                     Key::Character(key) if key.eq_ignore_ascii_case("g") => {
                         self.planted = !self.planted;
+                    }
+                    Key::Character(key) if key.eq_ignore_ascii_case("c") => {
+                        self.cover = self.cover.next();
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("h") => {
                         self.listed = !self.listed;
@@ -1111,10 +1184,10 @@ mod tests {
     #[test]
     fn a_click_finds_what_is_there() {
         let ahead = [0.0, 0.0, -1.0];
-        let door = picked([0.0, 1.0, 8.0], ahead).map(|i| OPENINGS[i].name);
+        let door = picked([0.0, 1.0, 8.0], ahead).map(|(i, _)| OPENINGS[i].name);
         assert_eq!(door, Some("panelled front door"));
-        assert_eq!(picked([0.9, 1.0, 8.0], ahead), None);
-        let back = picked([0.0, 1.0, -8.0], [0.0, 0.0, 1.0]).map(|i| OPENINGS[i].name);
+        assert!(picked([0.9, 1.0, 8.0], ahead).is_none());
+        let back = picked([0.0, 1.0, -8.0], [0.0, 0.0, 1.0]).map(|(i, _)| OPENINGS[i].name);
         assert_eq!(back, Some("french doors"));
     }
 

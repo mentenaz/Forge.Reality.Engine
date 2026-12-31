@@ -16,6 +16,7 @@ mod legend;
 #[path = "../building_triangles/shapes.rs"]
 mod shapes;
 mod tiles;
+mod tiling;
 
 use std::{sync::Arc, time::Instant};
 
@@ -31,7 +32,8 @@ use winit::{
 };
 
 use shapes::{V, add, cross, dot, scale, unit};
-use tiles::{Lie, SORTS, Scene, Vertex};
+use tiles::{SORTS, Scene};
+use tiling::{Matrix, Tiling, Uniforms};
 
 /// How wide an angle is seen, top to bottom.
 const FIELD: f32 = 0.55;
@@ -41,7 +43,6 @@ const SUN: [f32; 2] = [0.85, 0.7];
 const SHADOW_SIDE: u32 = 4096;
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SHADER: &str = include_str!("roof.wgsl");
 
 /// How weathered, as the key M goes round.
 const AGES: [(&str, f32); 3] = [("new", 0.0), ("weathered", 0.45), ("old", 1.0)];
@@ -62,55 +63,6 @@ const KEYS: &[[&str; 2]] = &[
     ["R", "start again"],
     ["H", "hide this"],
 ];
-
-type Matrix = [[f32; 4]; 4];
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Uniforms {
-    screen: Matrix,
-    shadow: Matrix,
-    eye: [f32; 4],
-    sun: [f32; 4],
-    settings: [f32; 4],
-}
-
-/// One shape on the graphics card, and its copies.
-struct Batch {
-    vertices: wgpu::Buffer,
-    lies: wgpu::Buffer,
-    corners: u32,
-    copies: u32,
-}
-
-fn uploaded(device: &wgpu::Device, scene: &Scene) -> Vec<Batch> {
-    let buffer = |contents: &[u8]| {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("roof_study_vertices"),
-            contents,
-            usage: wgpu::BufferUsages::VERTEX,
-        })
-    };
-    scene
-        .batches
-        .iter()
-        .filter(|(shape, lies)| !shape.is_empty() && !lies.is_empty())
-        .map(|(shape, lies)| Batch {
-            vertices: buffer(bytemuck::cast_slice(shape)),
-            lies: buffer(bytemuck::cast_slice(lies)),
-            corners: shape.len() as u32,
-            copies: lies.len() as u32,
-        })
-        .collect()
-}
-
-fn draw_batches(pass: &mut wgpu::RenderPass<'_>, batches: &[Batch]) {
-    for batch in batches {
-        pass.set_vertex_buffer(0, batch.vertices.slice(..));
-        pass.set_vertex_buffer(1, batch.lies.slice(..));
-        pass.draw(0..batch.corners, 0..batch.copies);
-    }
-}
 
 fn scene_of(view: usize, sort: usize) -> Scene {
     match view {
@@ -212,13 +164,7 @@ struct Study {
     queue: wgpu::Queue,
     configuration: wgpu::SurfaceConfiguration,
     format: wgpu::TextureFormat,
-    shadow_pipeline: wgpu::RenderPipeline,
-    sky_pipeline: wgpu::RenderPipeline,
-    tile_pipeline: wgpu::RenderPipeline,
-    plain: wgpu::BindGroup,
-    shaded: wgpu::BindGroup,
-    uniforms: wgpu::Buffer,
-    batches: Vec<Batch>,
+    tiling: Tiling,
     middle: V,
     reach: f32,
     triangles: usize,
@@ -267,127 +213,6 @@ impl Study {
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             })
         };
-        let shader = module(SHADER);
-        let uniform_entry = wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let plain_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("roof_study_plain"),
-            entries: &[uniform_entry],
-        });
-        let shaded_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("roof_study_shaded"),
-            entries: &[
-                uniform_entry,
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-            ],
-        });
-        let shape = wgpu::vertex_attr_array![
-            0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x3, 4 => Uint32
-        ];
-        let lying = wgpu::vertex_attr_array![
-            5 => Float32x3, 6 => Float32x3, 7 => Float32x3, 8 => Float32x3, 9 => Float32
-        ];
-        let corners = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &shape,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Lie>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &lying,
-            }),
-        ];
-        let pipeline = |layout: &wgpu::BindGroupLayout,
-                        vertex: &str,
-                        fragment: Option<&str>,
-                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                        samples: u32,
-                        write: bool| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("roof_study"),
-                bind_group_layouts: &[Some(layout)],
-                immediate_size: 0,
-            });
-            let targets = [Some(format.into())];
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("roof_study"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex),
-                    buffers,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: fragment.map(|entry| wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    targets: &targets,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(write),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    ..Default::default()
-                },
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let shadow_pipeline = pipeline(&plain_layout, "shadow_vertex", None, &corners, 1, true);
-        let sky_pipeline = pipeline(
-            &shaded_layout,
-            "sky_vertex",
-            Some("sky_fragment"),
-            &[],
-            SAMPLES,
-            false,
-        );
-        let tile_pipeline = pipeline(
-            &shaded_layout,
-            "tile_vertex",
-            Some("tile_fragment"),
-            &corners,
-            SAMPLES,
-            true,
-        );
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("roof_study_uniforms"),
-            size: size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let shadow_map = texture(
             &device,
             [SHADOW_SIDE; 2],
@@ -395,36 +220,7 @@ impl Study {
             1,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
-        let bound = wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniforms.as_entire_binding(),
-        };
-        let plain = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("roof_study_plain"),
-            layout: &plain_layout,
-            entries: std::slice::from_ref(&bound),
-        });
-        let shaded = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("roof_study_shaded"),
-            layout: &shaded_layout,
-            entries: &[
-                bound,
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadow_map),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
+        let mut tiling = Tiling::new(&device, format, SAMPLES, &shadow_map);
         let first = scene_of(0, 0);
 
         // The list of keys, drawn over the finished picture.
@@ -491,7 +287,7 @@ impl Study {
             SORTS.len(),
             adapter.get_info().name
         );
-        let batches = uploaded(&device, &first);
+        tiling.load(&device, &first.batches);
         Ok(Self {
             window,
             surface,
@@ -499,13 +295,7 @@ impl Study {
             queue,
             configuration,
             format,
-            shadow_pipeline,
-            sky_pipeline,
-            tile_pipeline,
-            plain,
-            shaded,
-            uniforms,
-            batches,
+            tiling,
             middle: first.middle,
             reach: first.reach,
             triangles: first.triangles(),
@@ -529,7 +319,7 @@ impl Study {
     fn show(&mut self, shown: usize, sort: usize) {
         (self.shown, self.sort) = (shown, sort);
         let scene = scene_of(shown, sort);
-        self.batches = uploaded(&self.device, &scene);
+        self.tiling.load(&self.device, &scene.batches);
         (self.middle, self.reach, self.distance) = (scene.middle, scene.reach, scene.distance);
         self.triangles = scene.triangles();
     }
@@ -566,8 +356,7 @@ impl Study {
             sun: [sun[0], sun[1], sun[2], 0.0],
             settings: [AGES[self.age].1, 0.0, 0.0, 0.0],
         };
-        self.queue
-            .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        self.tiling.set(&self.queue, &uniforms);
         let shown = surface_texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor {
@@ -592,9 +381,7 @@ impl Study {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.shadow_pipeline);
-            pass.set_bind_group(0, &self.plain, &[]);
-            draw_batches(&mut pass, &self.batches);
+            self.tiling.draw_shadows(&mut pass, |_| true);
         }
         let [color, deep] = &self.targets;
         {
@@ -614,11 +401,8 @@ impl Study {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.shaded, &[]);
-            pass.set_pipeline(&self.sky_pipeline);
-            pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.tile_pipeline);
-            draw_batches(&mut pass, &self.batches);
+            self.tiling.draw_sky(&mut pass);
+            self.tiling.draw(&mut pass, |_| true);
         }
         if self.listed {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -776,21 +560,7 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEYS, SHADER, legend};
-
-    // There is no GPU in the tests, so the shader is checked on its own.
-    #[test]
-    fn the_shader_is_valid() -> Result<(), String> {
-        let module =
-            naga::front::wgsl::parse_str(SHADER).map_err(|error| error.emit_to_string(SHADER))?;
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .map_err(|error| error.emit_to_string(SHADER))?;
-        Ok(())
-    }
+    use super::{KEYS, legend};
 
     #[test]
     fn the_keys_fit_their_picture() {

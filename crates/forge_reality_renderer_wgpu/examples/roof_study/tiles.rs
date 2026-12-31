@@ -383,10 +383,13 @@ pub fn shapes(sort: &Sort) -> Vec<Vec<Vertex>> {
     }
 }
 
+/// A shape, and where copies of it lie.
+pub type Batch = (Vec<Vertex>, Vec<Lie>);
+
 /// What to draw: shapes, and where copies of each lie.
 #[derive(Default)]
 pub struct Scene {
-    pub batches: Vec<(Vec<Vertex>, Vec<Lie>)>,
+    pub batches: Vec<Batch>,
     /// The point looked at, how far round it matters, and a good distance to
     /// see it from.
     pub middle: V,
@@ -585,7 +588,7 @@ fn rising(sort: &Sort, foot: V, width: f32, length: f32) -> Slope {
     }
 }
 
-fn hung(scene: &mut Scene, sort: &Sort, slopes: &[Slope]) {
+fn hung(scene: &mut Scene, sort: &Sort, slopes: &[Slope], seed: u32) {
     // Laid on a roof a tile's underside is never seen, so it is left out.
     let mut shapes = shapes(sort);
     for shape in &mut shapes {
@@ -598,7 +601,7 @@ fn hung(scene: &mut Scene, sort: &Sort, slopes: &[Slope]) {
     }
     let mut lies = vec![Vec::new(); shapes.len()];
     for (i, slope) in slopes.iter().enumerate() {
-        lay(sort, *slope, 1000 + i as u32 * 50_000, &mut lies);
+        lay(sort, *slope, seed + i as u32 * 50_000, &mut lies);
     }
     scene.batches.extend(shapes.into_iter().zip(lies));
 }
@@ -639,7 +642,7 @@ pub fn patch(sort: &Sort) -> Scene {
         distance: width.max(length) * 2.3,
         ..Scene::default()
     };
-    hung(&mut scene, sort, &[slope]);
+    hung(&mut scene, sort, &[slope], 1000);
     let above = Slope {
         length: length + sort.gauge * 2.5,
         ..slope
@@ -647,6 +650,57 @@ pub fn patch(sort: &Sort) -> Scene {
     boards(&mut scene, sort, above, true);
     ground(&mut scene, 0.0);
     scene
+}
+
+/// The two slopes of a gable, their lower edges at `eaves`.
+fn gable(sort: &Sort, half_wide: f32, half_deep: f32, eaves: f32) -> [Slope; 2] {
+    let length = half_deep / sort.pitch.to_radians().cos();
+    let front = rising(sort, [0.0, eaves, half_deep], 2.0 * half_wide, length);
+    let back = Slope {
+        corner: [half_wide, eaves, -half_deep],
+        right: [-1.0, 0.0, 0.0],
+        up: [front.up[0], front.up[1], -front.up[2]],
+        out: [front.out[0], front.out[1], -front.out[2]],
+        ..front
+    };
+    [front, back]
+}
+
+/// Half rounds along the ridge, each lapping the next.
+fn capping(sort: &Sort, half_wide: f32, height: f32) -> Batch {
+    let long = 0.36;
+    let count = (2.0 * half_wide / (long - 0.04)).ceil() as usize;
+    let step = (2.0 * half_wide - long) / (count - 1) as f32;
+    let cap = arch(sort, long, [0.14, 0.125], false, sort.ridge);
+    let top = height + 0.6 * sort.lift - 0.055;
+    let lies = (0..count)
+        .map(|i| Lie {
+            // The arch runs along the ridge, its hollow downward.
+            right: [0.0, 0.0, 1.0],
+            up: [1.0, -0.02, 0.0],
+            out: [0.02, 1.0, 0.0],
+            origin: [-half_wide + i as f32 * step, top + 0.008, 0.0],
+            seed: chance(i as u32 + 5),
+        })
+        .collect();
+    (cap, lies)
+}
+
+/// A gabled roof on its own: the front slope, the back one, and the ridge.
+pub fn covering(sort: &Sort, half_wide: f32, half_deep: f32, eaves: f32) -> [Vec<Batch>; 3] {
+    let [front, back] = gable(sort, half_wide, half_deep, eaves);
+    let laid = |slope: Slope, seed: u32| {
+        let mut scene = Scene::default();
+        hung(&mut scene, sort, &[slope], seed);
+        boards(&mut scene, sort, slope, false);
+        scene.batches
+    };
+    let height = eaves + half_deep * sort.pitch.to_radians().tan();
+    [
+        laid(front, 1000),
+        laid(back, 51_000),
+        vec![capping(sort, half_wide, height)],
+    ]
 }
 
 const HALF_WIDE: f32 = 2.95;
@@ -657,42 +711,16 @@ const EAVES: f32 = 2.2;
 pub fn roof(sort: &Sort) -> Scene {
     let pitch = sort.pitch.to_radians();
     let rise = HALF_DEEP * pitch.tan();
-    let length = HALF_DEEP / pitch.cos();
-    let front = rising(sort, [0.0, EAVES, HALF_DEEP], 2.0 * HALF_WIDE, length);
-    let back = Slope {
-        corner: [HALF_WIDE, EAVES, -HALF_DEEP],
-        right: [-1.0, 0.0, 0.0],
-        up: [front.up[0], front.up[1], -front.up[2]],
-        out: [front.out[0], front.out[1], -front.out[2]],
-        ..front
-    };
     let mut scene = Scene {
         middle: [0.0, EAVES * 0.7 + rise / 2.0, 0.0],
         reach: 4.8,
         distance: 14.0,
         ..Scene::default()
     };
-    hung(&mut scene, sort, &[front, back]);
-    boards(&mut scene, sort, front, false);
-    boards(&mut scene, sort, back, false);
-
-    // Half rounds along the ridge, each lapping the next.
-    let long = 0.36;
-    let count = (2.0 * HALF_WIDE / (long - 0.04)).ceil() as usize;
-    let step = (2.0 * HALF_WIDE - long) / (count - 1) as f32;
-    let cap = arch(sort, long, [0.14, 0.125], false, sort.ridge);
-    let top = EAVES + rise + 0.6 * sort.lift - 0.055;
-    let lies = (0..count)
-        .map(|i| Lie {
-            // The arch runs along the ridge, its hollow downward.
-            right: [0.0, 0.0, 1.0],
-            up: [1.0, -0.02, 0.0],
-            out: [0.02, 1.0, 0.0],
-            origin: [-HALF_WIDE + i as f32 * step, top + 0.008, 0.0],
-            seed: chance(i as u32 + 5),
-        })
+    scene.batches = covering(sort, HALF_WIDE, HALF_DEEP, EAVES)
+        .into_iter()
+        .flatten()
         .collect();
-    scene.batches.push((cap, lies));
 
     // The house under it: walls, the two gables, and boards at the edges.
     let mut walls = Builder::default();
@@ -771,7 +799,7 @@ pub fn all() -> Scene {
         let x = ((i % 4) as f32 - 1.5) * 1.75;
         let z = if i < 4 { -0.45 } else { 1.45 };
         let slope = rising(sort, [x, 0.12, z], 1.4, 1.2);
-        hung(&mut scene, sort, &[slope]);
+        hung(&mut scene, sort, &[slope], 1000);
         boards(&mut scene, sort, slope, false);
     }
     ground(&mut scene, 0.0);

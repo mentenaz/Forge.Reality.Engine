@@ -28,6 +28,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - `roof_study` draws eight sorts of roof tile as triangles (plain, fish-scale, slate, cedar
   shingle, pantile, barrel, Roman and interlocking), each as one tile, a patch on its battens
   and a whole gabled roof, new, weathered or old.
+- `building_triangles` has a gabled roof of plain clay tiles, with gable ends in the walls'
+  finish and timbers beneath; `C` lifts off its front, then all of it.
 
 ### Plant study and garden
 
