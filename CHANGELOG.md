@@ -14,6 +14,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Brick study
+
+- `cargo run --release -p forge-reality-renderer-wgpu --example brick_study` shows one brick,
+  built up in six steps to a lifelike old one. Its shape is made once and then drawn.
+
 ### Building study
 
 - `cargo run --release -p forge-reality-renderer-wgpu --example building_study` shows a window
