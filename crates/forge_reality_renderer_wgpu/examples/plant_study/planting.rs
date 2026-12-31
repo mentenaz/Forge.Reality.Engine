@@ -46,6 +46,8 @@ pub struct Planting {
     batches: Vec<(Range<u32>, Range<u32>)>,
     /// The one batch drawn besides the first, or all of them.
     pub only: Option<usize>,
+    /// A batch too fine to be worth casting shadows, though it takes them.
+    pub shadowless: Option<usize>,
 }
 
 impl Planting {
@@ -225,6 +227,7 @@ impl Planting {
             stands: buffer(bytemuck::cast_slice(&stands)),
             batches,
             only: None,
+            shadowless: None,
         }
     }
 
@@ -232,11 +235,11 @@ impl Planting {
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(uniforms));
     }
 
-    fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>, left_out: Option<usize>) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.stands.slice(..));
         for (i, (corners, stands)) in self.batches.iter().enumerate() {
-            if i > 0 && self.only.is_some_and(|only| only != i) {
+            if left_out == Some(i) || (i > 0 && self.only.is_some_and(|only| only != i)) {
                 continue;
             }
             pass.draw(corners.clone(), stands.clone());
@@ -246,13 +249,13 @@ impl Planting {
     pub fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.shadow_pipeline);
         pass.set_bind_group(0, &self.plain, &[]);
-        self.draw_all(pass);
+        self.draw_all(pass, self.shadowless);
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.shaded, &[]);
-        self.draw_all(pass);
+        self.draw_all(pass, None);
     }
 }
 

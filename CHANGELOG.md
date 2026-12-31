@@ -28,7 +28,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - `plant_study` draws 25 kinds of plant built as the leaf study builds its leaves: pot plants,
   bushes, shrubs and flowers, all together or one at a time (`T`), with veins, shine, light
   through the leaves, shadows and a gentle wind.
-- `building_triangles` has a garden of them round the cottage, inside a hedge, with a few pot
+- `building_triangles` has a garden of them round the cottage, with a lawn of grass blades, inside a hedge, with a few pot
   plants indoors; they cannot be walked through, and `G` takes them away.
 
 ### Building

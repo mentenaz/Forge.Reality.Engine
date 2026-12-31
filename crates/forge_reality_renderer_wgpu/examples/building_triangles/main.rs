@@ -637,7 +637,7 @@ impl Viewer {
         );
         let keys = Keys::new(&device, &queue, format);
         let grown = plants::build();
-        let planting = Planting::new(
+        let mut planting = Planting::new(
             &device,
             format,
             SAMPLES,
@@ -645,6 +645,7 @@ impl Viewer {
             &grown.vertices,
             &garden::batches(&grown),
         );
+        planting.shadowless = garden::lawn_batch(&grown);
         let blocked = garden::solids(&grown);
         Ok(Self {
             keys,

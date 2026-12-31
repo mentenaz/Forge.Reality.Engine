@@ -30,6 +30,7 @@ const SUCCULENT: u32 = 8u;
 const ROUND: u32 = 9u;
 const PETAL: u32 = 10u;
 const CACTUS: u32 = 13u;
+const LAWN: u32 = 14u;
 
 struct Corner {
     @builtin(position) screen: vec4<f32>,
@@ -227,6 +228,11 @@ fn surface(corner: Corner) -> Surface {
             let spine = 1.0 - smoothstep(0.6, 1.0, length(dots));
             return Surface(mix(ribbed, vec3<f32>(0.7, 0.66, 0.5), spine), 0.12, 0.0);
         }
+        case 14u: {
+            // Patches of lighter and darker grass, as on the ground beneath.
+            let patchy = 0.6 + 0.8 * cloudy(corner.world.xz * 2.3);
+            return Surface(color * patchy * (0.55 + 0.75 * t), 0.0, 0.3);
+        }
         default: {
             return Surface(color, 0.1, 0.0);
         }
@@ -264,7 +270,12 @@ fn plant_fragment(corner: Corner) -> @location(0) vec4<f32> {
     let ray = normalize(corner.world - view.eye.xyz);
     var normal = normalize(corner.normal);
     // A thin leaf is seen from either side; the underside is paler.
-    let under = dot(normal, ray) > 0.0;
+    var under = dot(normal, ray) > 0.0;
+    // A lawn is lit as the ground is, whichever way its blades lean.
+    if corner.kind == LAWN {
+        normal = vec3<f32>(0.0, 1.0, 0.0);
+        under = false;
+    }
     if under {
         normal = -normal;
         if corner.kind >= MONSTERA && corner.kind != PETAL && corner.kind != CACTUS && added >= 2.0 {

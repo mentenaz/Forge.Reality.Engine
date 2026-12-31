@@ -21,6 +21,7 @@ pub mod kind {
     pub const BUSH: u32 = 11;
     pub const GRASS: u32 = 12;
     pub const CACTUS: u32 = 13;
+    pub const LAWN: u32 = 14;
 }
 
 #[repr(C)]
@@ -1154,6 +1155,28 @@ fn holly_edge(t: f32) -> f32 {
     oval(t) * (0.72 + 0.28 * ((t * 4.0).fract() * 2.0 - 1.0).abs())
 }
 
+/// A few short blades, to be stood thickly together as a lawn.
+fn lawn_tuft(g: &mut Garden) {
+    for i in 0..14 {
+        let out = round(i as f32 * GOLDEN);
+        g.leaf(Leaf {
+            base: scale(out, 0.085 * chance(i + 3).sqrt()),
+            way: add(UP, scale(out, 0.15 + 0.6 * chance(i + 31))),
+            length: 0.055 + 0.05 * chance(i + 9),
+            width: 0.007,
+            outline: sword,
+            droop: 0.25,
+            fold: 0.0,
+            thick: 0.0,
+            kind: kind::LAWN,
+            color: scale([0.1, 0.21, 0.035], 0.75 + 0.5 * chance(i + 15)),
+            root: 0.0,
+            sway: 0.3,
+            squares: [2, 1],
+        });
+    }
+}
+
 /// Builds every kind of plant, and a floor.
 pub fn build() -> Plants {
     let mut g = Garden::default();
@@ -1215,6 +1238,7 @@ pub fn build() -> Plants {
     grown(&mut g, "daisies", &daisies);
     grown(&mut g, "foxgloves", &foxgloves);
     grown(&mut g, "sunflowers", &sunflowers);
+    grown(&mut g, "lawn grass", &lawn_tuft);
 
     let first = g.vertices.len() as u32;
     let far = 14.0;
@@ -1249,7 +1273,7 @@ mod tests {
         for vertex in &plants.vertices {
             assert!(vertex.position.iter().all(|v| v.is_finite()));
             assert!(vertex.normal.iter().all(|v| v.is_finite()));
-            assert!(vertex.kind <= kind::CACTUS);
+            assert!(vertex.kind <= kind::LAWN);
         }
         for species in &plants.species {
             assert!(!species.corners.is_empty(), "{}", species.name);

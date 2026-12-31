@@ -152,6 +152,39 @@ fn indoors([x, z]: [f32; 2]) -> bool {
     x.abs() < 2.6 && z.abs() < 1.9
 }
 
+const LAWN: &str = "lawn grass";
+
+/// Tufts of grass thickly inside the hedge and more thinly beyond it, none on
+/// the path or under the house.
+fn lawn() -> Vec<Stand> {
+    let mut all = Vec::new();
+    let inside = |x: f32, z: f32| x.abs() < 6.5 && (-5.9..6.3).contains(&z);
+    for (apart, size, near) in [(0.13_f32, 1.0, true), (0.24, 1.5, false)] {
+        let steps = (20.0 / apart) as usize;
+        for i in 0..steps * steps {
+            // Shaken off the lines of the grid.
+            let x = -10.0 + ((i % steps) as f32 + chance(i)) * apart;
+            let z = -10.0 + ((i / steps) as f32 + chance(i + 77_777)) * apart;
+            let built_on = x.abs() < 2.93 && z.abs() < 2.22;
+            let path = x.abs() < 0.8 && z > 0.0;
+            if inside(x, z) != near || built_on || path {
+                continue;
+            }
+            all.push(Stand {
+                place: [x, 0.0, z],
+                turn: chance(i + 31) * 2.0 * PI,
+                size: size * (0.8 + 0.4 * chance(i + 99)),
+            });
+        }
+    }
+    all
+}
+
+/// Which of the batches is the lawn.
+pub fn lawn_batch(plants: &Plants) -> Option<usize> {
+    plants.species.iter().position(|s| s.name == LAWN)
+}
+
 /// Every plant of the garden, gathered by kind.
 pub fn batches(plants: &Plants) -> Vec<Batch> {
     let layout = layout();
@@ -159,6 +192,9 @@ pub fn batches(plants: &Plants) -> Vec<Batch> {
         .species
         .iter()
         .map(|species| {
+            if species.name == LAWN {
+                return (species.corners.clone(), lawn());
+            }
             let stands = layout
                 .iter()
                 .filter(|p| p.name == species.name)
@@ -193,14 +229,23 @@ pub fn solids(plants: &Plants) -> Vec<[f32; 4]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{batches, layout, solids};
+    use super::{batches, lawn, layout, solids};
     use crate::plants;
 
     #[test]
     fn every_plant_named_is_grown_and_stood() {
         let grown = plants::build();
         let stood: usize = batches(&grown).iter().map(|(_, stands)| stands.len()).sum();
-        assert_eq!(stood, layout().len());
+        assert_eq!(stood, layout().len() + lawn().len());
+    }
+
+    #[test]
+    fn no_grass_grows_on_the_path_or_indoors() {
+        for stand in lawn() {
+            let [x, _, z] = stand.place;
+            assert!(x.abs() >= 0.8 || z <= 0.0);
+            assert!(x.abs() >= 2.9 || z.abs() >= 2.2);
+        }
     }
 
     #[test]
