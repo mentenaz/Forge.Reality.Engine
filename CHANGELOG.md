@@ -30,6 +30,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
   shadows, to compare the two ways; its title says how long each picture took.
 - In both, `Tab` walks about the cottage (`W A S D`, `Shift` runs): walls, shut doors and
   furniture are in the way, and open doors let you through.
+- `building_triangles` has a fire burning in its fireplace (`F`) and lists its keys in the
+  corner (`H`).
 
 ### Building study
 

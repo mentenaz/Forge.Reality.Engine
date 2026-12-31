@@ -13,7 +13,8 @@ struct Uniforms {
     right: vec4<f32>,
     up: vec4<f32>,
     forward: vec4<f32>,
-    // In x the finish of the walls, 0 for brick.
+    // In x the finish of the walls, 0 for brick; in y the seconds gone by and
+    // in z 1 while the fire is lit.
     finish: vec4<f32>,
     // Where each moving part now is.
     parts: array<mat4x4<f32>, 16>,
@@ -344,6 +345,148 @@ fn rolled(light: vec3<f32>) -> vec3<f32> {
     return light / (1.0 + light * 0.22) * 1.12;
 }
 
+// ---- The fire, from the furniture study ----
+
+// Where the fireplace stands, on the boards.
+const HEARTH: vec3<f32> = vec3<f32>(-1.66, 0.03, -1.55);
+// The box the flames stay within, measured from there.
+const FLAMES_LOW: vec3<f32> = vec3<f32>(-0.36, 0.13, -0.14);
+const FLAMES_HIGH: vec3<f32> = vec3<f32>(0.36, 0.74, 0.11);
+
+// Smooth chance in three directions.
+fn drift(p: vec3<f32>) -> f32 {
+    let level = floor(p.y);
+    let t = fract(p.y);
+    let below = grain(p.xz + vec2<f32>(level * 17.3, level * 9.1));
+    let above = grain(p.xz + vec2<f32>((level + 1.0) * 17.3, (level + 1.0) * 9.1));
+    return mix(below, above, t * t * (3.0 - 2.0 * t));
+}
+
+fn flicker() -> f32 {
+    let time = view.finish.y;
+    return 0.7 + 0.45 * drift(vec3<f32>(0.3, time * 6.0, 0.7)) + 0.12 * sin(time * 13.0);
+}
+
+// What the fire adds to a surface: its light on the hearth and the floor, and
+// the cracks of ember in the logs.
+fn firelit(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let time = view.finish.y;
+    let p = world - HEARTH;
+    let off = (p - vec3<f32>(0.0, 0.3, 0.03)) * vec3<f32>(1.0, 1.3, 1.0);
+    var reach = 1.0 / (1.0 + 9.0 * dot(off, off));
+    reach *= smoothstep(-0.24, -0.1, p.z);
+    // The face of the surround looks away from the fire.
+    if p.z > 0.075 && p.z < 0.16 && p.y > 0.06 && (abs(p.x) > 0.408 || p.y > 0.728) {
+        reach *= 0.15;
+    }
+    var lit = color + (color * 2.6 + 0.02) * vec3<f32>(1.0, 0.42, 0.11) * reach * flicker();
+    if abs(p.x) < 0.33 && p.y > 0.105 && p.y < 0.23 && abs(p.z) < 0.125 {
+        let cracked = drift(p * 42.0);
+        let breathing = 0.65 + 0.35 * sin(time * 2.6 + cracked * 31.0 + p.x * 20.0);
+        lit += vec3<f32>(1.5, 0.3, 0.02) * smoothstep(0.5, 0.72, cracked) * breathing;
+    }
+    return lit;
+}
+
+// How hot the flame is at a place above the hearth, 0 where there is none.
+fn flame(q: vec3<f32>, time: f32) -> f32 {
+    let height = (q.y - 0.15) / 0.5;
+    let lift = max(height, 0.0);
+    // Bent by slow swirls, more the higher it reaches.
+    let low = vec3<f32>(q.x * 7.0, q.y * 6.0 - time * 2.2, q.z * 4.0);
+    let swirl = vec2<f32>(drift(low), drift(low + vec3<f32>(5.2, 0.0, 3.1))) - 0.5;
+    let bent = q + vec3<f32>(swirl.x * 0.17 * (lift + 0.15), swirl.y * 0.05, 0.0);
+    let x = bent.x / (0.29 - 0.1 * clamp(height, 0.0, 1.0));
+    let z = bent.z / 0.072;
+    let body = 0.6 * (1.0 - x * x - z * z) - 0.75 * height;
+    // Too far outside for anything below to make it burn.
+    if body < -1.6 {
+        return 0.0;
+    }
+    // Coarse, middling and fine, the finer rising the faster.
+    let coarse = drift(vec3<f32>(bent.x * 13.0, bent.y * 6.0 - time * 3.2, bent.z * 6.0));
+    let middle = drift(vec3<f32>(bent.x * 30.0 + 3.1, bent.y * 13.0 - time * 6.6, bent.z * 11.0));
+    let fine = drift(vec3<f32>(bent.x * 66.0 + 7.7, bent.y * 27.0 - time * 12.5, bent.z * 20.0));
+    let torn = coarse * 0.54 + middle * 0.31 + fine * 0.15;
+    // Upright streaks that part it into tongues.
+    let tongue = drift(vec3<f32>(bent.x * 24.0, bent.y * 3.0 - time * 2.6, 0.5));
+    let heat = body + (torn - 0.5) * 2.7 + (tongue - 0.5) * 1.3 * (0.3 + lift);
+    return clamp(heat, 0.0, 1.0) * smoothstep(-0.04, 0.1, height);
+}
+
+struct Burning {
+    @builtin(position) screen: vec4<f32>,
+    @location(0) world: vec3<f32>,
+};
+
+// The front of the box; the stone round the fireplace hides its other sides.
+@vertex
+fn fire_vertex(@builtin(vertex_index) vertex: u32) -> Burning {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let at = mix(FLAMES_LOW.xy, FLAMES_HIGH.xy, corners[vertex]);
+    let world = HEARTH + vec3<f32>(at, FLAMES_HIGH.z);
+    return Burning(view.screen * vec4<f32>(world, 1.0), world);
+}
+
+// Flames and sparks: their own light in the colour, and in the alpha how much
+// of what is behind still comes through.
+@fragment
+fn fire_fragment(burning: Burning) -> @location(0) vec4<f32> {
+    let time = view.finish.y;
+    let ray = normalize(burning.world - view.eye.xyz);
+    let origin = view.eye.xyz - HEARTH;
+    let one = (FLAMES_LOW - origin) / ray;
+    let other = (FLAMES_HIGH - origin) / ray;
+    let near = min(one, other);
+    let far = max(one, other);
+    let start = max(max(near.x, max(near.y, near.z)), 0.0);
+    let end = min(far.x, min(far.y, far.z));
+    var glow = vec3<f32>(0.0);
+    var through = 1.0;
+    if end > start {
+        let step = (end - start) / 56.0;
+        // Starting each pixel a little differently hides the steps.
+        var along = start + step * chance(burning.screen.xy);
+        for (var i = 0; i < 56; i++) {
+            let q = origin + ray * along;
+            let heat = flame(q, time);
+            if heat > 0.0 {
+                var hue = mix(vec3<f32>(0.34, 0.008, 0.0), vec3<f32>(1.25, 0.2, 0.0), smoothstep(0.03, 0.26, heat));
+                hue = mix(hue, vec3<f32>(1.8, 0.72, 0.03), smoothstep(0.28, 0.5, heat));
+                hue = mix(hue, vec3<f32>(1.95, 1.3, 0.22), smoothstep(0.54, 0.76, heat));
+                hue = mix(hue, vec3<f32>(2.0, 1.85, 1.05), smoothstep(0.84, 1.0, heat));
+                // Blue at the root, where the gas first burns.
+                hue = mix(hue, vec3<f32>(0.05, 0.3, 0.9), 0.5 * (1.0 - smoothstep(0.165, 0.198, q.y)));
+                let thick = smoothstep(0.0, 0.07, heat) * step * 34.0;
+                glow += through * hue * thick;
+                through *= exp(-thick * 0.85);
+                if through < 0.03 {
+                    break;
+                }
+            }
+            along += step;
+        }
+    }
+    var color = (vec3<f32>(1.0) - exp(-glow * 1.15)) * 1.04;
+    // Sparks going up.
+    for (var i = 0; i < 16; i++) {
+        let n = f32(i);
+        let age = fract(time * (0.35 + 0.4 * chance(vec2<f32>(n, 1.0))) + chance(vec2<f32>(n, 2.0)));
+        let spark = vec3<f32>(
+            (chance(vec2<f32>(n, 3.0)) - 0.5) * 0.4 + 0.035 * sin(age * 11.0 + n),
+            0.24 + age * 0.48,
+            (chance(vec2<f32>(n, 4.0)) - 0.5) * 0.12,
+        );
+        let toward = dot(spark - origin, ray);
+        let miss = length(origin + ray * toward - spark);
+        color += vec3<f32>(1.6, 0.65, 0.1) * exp(-miss * miss / 0.000012) * (1.0 - age);
+    }
+    return vec4<f32>(color, through);
+}
+
 @fragment
 fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     let what = surface(corner);
@@ -372,7 +515,11 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     // Far off, the ground fades into the sky.
     let away = length(corner.world - view.eye.xyz);
     color = mix(color, sky(vec3<f32>(ray.x, 0.02, ray.z)), smoothstep(14.0, 45.0, away));
-    return vec4<f32>(rolled(color), 1.0);
+    var seen = rolled(color);
+    if view.finish.z > 0.5 {
+        seen = firelit(seen, corner.world);
+    }
+    return vec4<f32>(seen, 1.0);
 }
 
 @fragment

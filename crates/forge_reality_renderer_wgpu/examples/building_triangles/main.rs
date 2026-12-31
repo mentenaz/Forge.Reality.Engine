@@ -9,10 +9,12 @@
 //!
 //! Drag to look round, right-drag to move the sun, scroll to come nearer. Click
 //! a window or a door to open or shut it; O does all of them. P changes the
-//! wall from brick to plaster of several colours. B puts the sun low, R starts
+//! wall from brick to plaster of several colours. F puts the fire out or
+//! lights it, and H hides the list of keys. B puts the sun low, R starts
 //! again. The title says how long the last picture took.
 
 mod cottage;
+mod legend;
 mod shapes;
 mod walk;
 
@@ -48,6 +50,8 @@ const SUN: [f32; 2] = [0.95, 0.8];
 const TARGET: V = [0.0, 0.9, 0.0];
 /// How long a window or door takes to open.
 const SWING: f32 = 0.7;
+/// How often the fire is drawn anew.
+const FLICKER: Duration = Duration::from_millis(33);
 /// The side of the sun's map of shadows, and how far from the middle it sees.
 const SHADOW_SIDE: u32 = 2048;
 const SHADOW_REACH: f32 = 6.5;
@@ -240,6 +244,7 @@ struct Pipelines {
     sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
+    fire: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
@@ -337,7 +342,99 @@ impl Pipelines {
                 less,
                 Some(wgpu::BlendState::ALPHA_BLENDING),
             ),
+            // The flames add their light to what still comes through.
+            fire: make(
+                "fire_vertex",
+                Some("fire_fragment"),
+                &[],
+                shaded,
+                SAMPLES,
+                false,
+                less,
+                Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::SrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent::REPLACE,
+                }),
+            ),
         }
+    }
+}
+
+/// The list of keys, drawn over the finished picture.
+struct Keys {
+    pipeline: wgpu::RenderPipeline,
+    /// While looking on, and while walking.
+    lists: [wgpu::BindGroup; 2],
+}
+
+impl Keys {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("building_triangles_keys"),
+            source: wgpu::ShaderSource::Wgsl(legend::SHADER.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("building_triangles_keys"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("legend_vertex"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("legend_fragment"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let lists = [legend::LOOKING, legend::WALKING].map(|list| {
+            let ([width, height], pixels) = legend::picture(list);
+            let texture = device.create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("building_triangles_keys"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &pixels,
+            );
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("building_triangles_keys"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                }],
+            })
+        });
+        Self { pipeline, lists }
     }
 }
 
@@ -350,6 +447,7 @@ struct Viewer {
     /// The format drawn in: the surface's, encoding sRGB as it is written.
     format: wgpu::TextureFormat,
     pipelines: Pipelines,
+    keys: Keys,
     targets: Targets,
     shadow_map: wgpu::TextureView,
     /// The bindings for the shadow pass, and for drawing with its map.
@@ -370,6 +468,11 @@ struct Viewer {
     open: [f32; 6],
     wanted: [f32; 6],
     swung_at: Instant,
+    /// Whether the fire burns and the keys are listed.
+    lit: bool,
+    listed: bool,
+    opened: Instant,
+    drawn_at: Instant,
     pointer: [f64; 2],
     held: Option<MouseButton>,
     /// Where the button went down, to tell a click from a drag.
@@ -511,13 +614,21 @@ impl Viewer {
         println!(
             "Tab: walk (WASD, Shift runs) | Drag: look round | Right drag: sun | Scroll: nearer | Click: open or shut"
         );
-        println!("O: all of them | P: wall | B: sun low | R: again | Esc: close");
+        println!(
+            "O: all of them | P: wall | F: fire | H: key list | B: sun low | R: again | Esc: close"
+        );
         println!(
             "Drawing {} triangles on {}",
             (solid.1 + glass.1) / 3,
             adapter.get_info().name
         );
+        let keys = Keys::new(&device, &queue, format);
         Ok(Self {
+            keys,
+            lit: true,
+            listed: true,
+            opened: Instant::now(),
+            drawn_at: Instant::now(),
             window,
             surface,
             device,
@@ -549,6 +660,7 @@ impl Viewer {
 
     fn reset(&mut self) {
         self.walker = None;
+        self.lit = true;
         self.view = VIEW;
         self.sun = SUN;
         self.distance = DISTANCE;
@@ -637,6 +749,7 @@ impl Viewer {
             _ => return,
         };
         let timed = Instant::now();
+        self.drawn_at = timed;
         let (eye, [right, up, forward], half) = self.camera();
         let sun = direction(self.sun);
         let wide = |v: V, w: f32| [v[0], v[1], v[2], w];
@@ -654,7 +767,13 @@ impl Viewer {
             right: wide(scale(right, half[0]), 0.0),
             up: wide(scale(up, half[1]), 0.0),
             forward: wide(forward, 0.0),
-            finish: [self.finish as f32, 0.0, 0.0, 0.0],
+            finish: [
+                self.finish as f32,
+                // Kept small, so that the fire's swirls stay smooth.
+                self.opened.elapsed().as_secs_f32() % 3600.0,
+                f32::from(u8::from(self.lit)),
+                0.0,
+            ],
             parts,
         };
         self.queue
@@ -711,9 +830,34 @@ impl Viewer {
             pass.set_pipeline(&self.pipelines.solid);
             pass.set_vertex_buffer(0, self.solid.0.slice(..));
             pass.draw(0..self.solid.1, 0..1);
+            if self.lit {
+                pass.set_pipeline(&self.pipelines.fire);
+                pass.draw(0..6, 0..1);
+            }
             pass.set_pipeline(&self.pipelines.glass);
             pass.set_vertex_buffer(0, self.glass.0.slice(..));
             pass.draw(0..self.glass.1, 0..1);
+        }
+        if self.listed {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("building_triangles_keys"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &shown,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.keys.pipeline);
+            pass.set_bind_group(0, &self.keys.lists[usize::from(self.walker.is_some())], &[]);
+            pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);
         // Waited for, so that the time told is the whole time taken.
@@ -808,6 +952,10 @@ impl Viewer {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 match event.logical_key {
                     Key::Character(key) if key.eq_ignore_ascii_case("r") => self.reset(),
+                    Key::Character(key) if key.eq_ignore_ascii_case("f") => self.lit = !self.lit,
+                    Key::Character(key) if key.eq_ignore_ascii_case("h") => {
+                        self.listed = !self.listed;
+                    }
                     Key::Character(key) if key.eq_ignore_ascii_case("o") => {
                         let shut = self.wanted.iter().all(|&w| w < 0.5);
                         self.wanted = [if shut { 1.0 } else { 0.0 }; 6];
@@ -855,7 +1003,7 @@ impl ApplicationHandler for App {
         }
     }
 
-    // Frames are only drawn while something changes.
+    // Frames are only drawn while something changes, the fire included.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(viewer) = self.viewer.as_mut() else {
             return;
@@ -864,6 +1012,12 @@ impl ApplicationHandler for App {
         if viewer.walk() || swinging {
             viewer.window.request_redraw();
             event_loop.set_control_flow(ControlFlow::wait_duration(Duration::from_millis(16)));
+        } else if viewer.lit {
+            // The fire keeps moving, a little less often.
+            if viewer.drawn_at.elapsed() >= FLICKER {
+                viewer.window.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::wait_duration(FLICKER));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
