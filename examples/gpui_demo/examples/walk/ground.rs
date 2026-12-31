@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What is underfoot, borrowed from the pavement study: paving on the blocks
-//! with tables, a kerb round each, asphalt between them, and gravel paths,
-//! grass and daisies in the parks.
+//! with tables, a kerb round each, asphalt between them with the relations
+//! painted on it, and gravel paths, grass and daisies in the parks.
 
 use forge_reality_renderer_wgpu::{GpuMeshRenderer, wgpu};
 
@@ -30,6 +30,11 @@ const OPEN_HALF: f32 = 4.0;
 const GRASS_REACH: f32 = 34.0;
 /// Room for the parks and squares drawn with grass at once.
 const SWARDS: usize = 256;
+/// The paint's picture holds how far each place is from the nearest line, up
+/// to this far, at so many pixels to a unit where the town is not too large.
+const PAINT_REACH: f32 = 1.0;
+const PAINT_DETAIL: f32 = 8.0;
+const PAINT_MOST: f32 = 4096.0;
 /// Leaves blowing about near the walker.
 const LEAVES: u32 = 110;
 
@@ -83,6 +88,7 @@ impl Ground {
         shader: &wgpu::ShaderModule,
         uniforms: &wgpu::Buffer,
         list: &[Block],
+        lines: &[[[f32; 2]; 2]],
         town: [f32; 4],
     ) -> Self {
         let (device, queue) = (renderer.device(), renderer.queue());
@@ -145,6 +151,32 @@ impl Ground {
             };
             upload(device, queue, format, size, pixels)
         });
+        let (size, distances) = painted(lines, town);
+        let paint = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("walk_road_paint"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            paint.as_image_copy(),
+            &distances,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size[0]),
+                rows_per_image: Some(size[1]),
+            },
+            paint.size(),
+        );
+        let paint = paint.create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -163,6 +195,7 @@ impl Ground {
                     resource: match binding {
                         0 => uniforms.as_entire_binding(),
                         2 => wgpu::BindingResource::Sampler(&sampler),
+                        9 => wgpu::BindingResource::TextureView(&paint),
                         _ => wgpu::BindingResource::TextureView(&pictures[binding as usize - 3]),
                     },
                 })
@@ -174,8 +207,8 @@ impl Ground {
             })
         };
         let bindings = [
-            bind(&streets, &[0, 2, 5, 6]),
-            bind(&blocks, &[0, 2, 3, 4, 7, 8]),
+            bind(&streets, &[0, 2, 5, 6, 9]),
+            bind(&blocks, &[0, 2, 3, 4, 7, 8, 9]),
             bind(&grass, &[0]),
             bind(&leaves, &[0]),
         ];
@@ -315,6 +348,45 @@ fn paint() -> [(u32, bool, Vec<u8>); 6] {
     ]
 }
 
+/// How far each pixel of the town, from `town`'s first two corners to its last
+/// two, is from the nearest of `lines`: 255 is `PAINT_REACH` or further. With
+/// the picture's width and height.
+fn painted(lines: &[[[f32; 2]; 2]], [left, top, right, bottom]: [f32; 4]) -> ([u32; 2], Vec<u8>) {
+    let (wide, deep) = (right - left, bottom - top);
+    let detail = PAINT_DETAIL.min(PAINT_MOST / wide.max(deep).max(1.0));
+    let size = [wide, deep].map(|length| ((length * detail) as u32).max(1));
+    let [columns, rows] = size.map(|value| value as usize);
+    let texel = [wide / columns as f32, deep / rows as f32];
+    let mut distances = vec![255_u8; columns * rows];
+    for &[from, to] in lines {
+        let along = [to[0] - from[0], to[1] - from[1]];
+        let length = along[0] * along[0] + along[1] * along[1];
+        // The pixels near enough to matter.
+        let span = |axis: usize, corner: f32, count: usize| {
+            let low = from[axis].min(to[axis]) - PAINT_REACH - corner;
+            let high = from[axis].max(to[axis]) + PAINT_REACH - corner;
+            let first = (low / texel[axis]).max(0.0) as usize;
+            first..((high / texel[axis]).max(0.0) as usize + 1).min(count)
+        };
+        for row in span(1, top, rows) {
+            for column in span(0, left, columns) {
+                let at = [
+                    left + (column as f32 + 0.5) * texel[0],
+                    top + (row as f32 + 0.5) * texel[1],
+                ];
+                let offset = [at[0] - from[0], at[1] - from[1]];
+                let t = ((offset[0] * along[0] + offset[1] * along[1]) / length.max(1.0e-6))
+                    .clamp(0.0, 1.0);
+                let away = (offset[0] - along[0] * t).hypot(offset[1] - along[1] * t);
+                let value = ((away / PAINT_REACH).min(1.0) * 255.0) as u8;
+                let pixel = &mut distances[row * columns + column];
+                *pixel = (*pixel).min(value);
+            }
+        }
+    }
+    (size, distances)
+}
+
 /// Colour and relief of a square `period` wide which repeats without a seam:
 /// near its edges it is blended with what lies a period away.
 fn tile(period: f32, point: impl Fn(f32, f32) -> stone::Point + Sync) -> (Vec<u8>, Vec<u8>) {
@@ -416,4 +488,23 @@ fn upload(
         (pixels, size) = stone::halve(&pixels, size);
     }
     texture.create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paint_lies_along_its_line() {
+        let lines = [[[2.0, 5.0], [8.0, 5.0]]];
+        let ([columns, rows], distances) = painted(&lines, [0.0, 0.0, 10.0, 10.0]);
+        let at = |x: f32, z: f32| {
+            let column = (x / 10.0 * columns as f32) as usize;
+            let row = (z / 10.0 * rows as f32) as usize;
+            distances[row * columns as usize + column]
+        };
+        assert!(at(5.0, 5.0) < 25);
+        assert_eq!(at(5.0, 8.0), 255);
+        assert_eq!(at(9.8, 5.0), 255);
+    }
 }

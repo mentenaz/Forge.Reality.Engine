@@ -2,7 +2,7 @@
 //! A rough trial of walk mode (`docs/WALK_MODE_PROTOTYPE.md`): a database
 //! schema as a town to walk about in. Tables are buildings with a floor of
 //! windows for each column, standing on its own block of a street grid, and
-//! relations are lines along the streets. Blocks without a table are parks.
+//! relations are painted along the streets. Blocks without a table are parks.
 //! The sky, the fading distance and the trees are from the leaf study
 //! (`scenery.rs`).
 //!
@@ -56,9 +56,7 @@ const GLASS_COLOR: u32 = 0xf2d68c;
 const GRASS_COLOR: u32 = 0x3f7d4c;
 /// One city block and the street beside it.
 const BLOCK: f32 = 16.0;
-/// Half the width of a relation's line, and how far apart lines run side by
-/// side in a street.
-const HALF_ROAD: f32 = 0.22;
+/// How far apart relations run side by side in a street.
 const LANE: f32 = 0.7;
 /// Metres a second.
 const WALK_SPEED: f32 = 7.0;
@@ -93,7 +91,7 @@ struct Town {
     trees: Vec<Tree>,
     /// The middles of the blocks without a table.
     parks: Vec<[f32; 2]>,
-    /// The straight stretches of the roads, for the map.
+    /// The straight stretches of the relations, painted and on the map.
     roads: Vec<[[f32; 2]; 2]>,
     /// The corners of the ground it covers.
     min: [f32; 2],
@@ -193,12 +191,6 @@ impl Town {
                     continue;
                 }
                 town.roads.push([a, b]);
-                town.meshes.push(slab(
-                    [a[0].min(b[0]) - HALF_ROAD, a[1].min(b[1]) - HALF_ROAD],
-                    [a[0].max(b[0]) + HALF_ROAD, a[1].max(b[1]) + HALF_ROAD],
-                    [0.04, 0.16],
-                    ROAD_COLOR,
-                ));
             }
         }
         Ok(town)
@@ -331,26 +323,6 @@ impl Town {
 /// A number from 0 to 1 that looks random and is always the same for `n`.
 fn noise(n: u32) -> f32 {
     (n.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_535.0
-}
-
-/// A flat box covering the ground from `min` to `max`, between two heights.
-fn slab(min: [f32; 2], max: [f32; 2], [low, high]: [f32; 2], color: u32) -> (Mesh, Transform) {
-    (
-        Mesh::cube().recolored(color),
-        Transform::new(
-            [
-                (min[0] + max[0]) / 2.0,
-                (low + high) / 2.0,
-                (min[1] + max[1]) / 2.0,
-            ],
-            [0.0; 3],
-            [
-                (max[0] - min[0]) / 2.0,
-                (high - low) / 2.0,
-                (max[1] - min[1]) / 2.0,
-            ],
-        ),
-    )
 }
 
 /// The city block, as column and row, for each of some places: the nearest
@@ -544,6 +516,7 @@ impl Gpu {
         scene: Vec<(Mesh, Transform)>,
         trees: Vec<Tree>,
         blocks: Vec<Block>,
+        lines: Vec<[[f32; 2]; 2]>,
         town: [f32; 4],
     ) -> Result<Self, String> {
         let mut renderer = GpuMeshRenderer::new_bgra()
@@ -557,7 +530,7 @@ impl Gpu {
         renderer
             .set_scene(&meshes)
             .map_err(|error| error.to_string())?;
-        let scenery = Scenery::new(&renderer, &trees, &blocks, town);
+        let scenery = Scenery::new(&renderer, &trees, &blocks, &lines, town);
         Ok(Self {
             renderer,
             scenery,
@@ -621,6 +594,7 @@ impl Walk {
         let scene: Vec<(Mesh, Transform)> = town.meshes.clone();
         let trees = town.trees.clone();
         let blocks = town.blocks.clone();
+        let lines = town.roads.clone();
         // The streets reach a little past the outermost blocks.
         let bounds = [
             town.min[0] - 2.0,
@@ -630,7 +604,7 @@ impl Walk {
         ];
         cx.spawn(async move |this, cx| {
             let gpu = cx
-                .background_spawn(Gpu::new(scene, trees, blocks, bounds))
+                .background_spawn(Gpu::new(scene, trees, blocks, lines, bounds))
                 .await;
             // The window may be gone by now.
             this.update(cx, |walk, cx| {

@@ -123,12 +123,13 @@ pub struct Scenery {
 
 impl Scenery {
     /// Everything needed to draw `trees`, and the ground of the `blocks` of a
-    /// town reaching from `town`'s first two to its last two, with `renderer`,
-    /// which must be smoothing.
+    /// town reaching from `town`'s first two to its last two with `lines`
+    /// painted on it, with `renderer`, which must be smoothing.
     pub fn new(
         renderer: &GpuMeshRenderer,
         trees: &[Tree],
         blocks: &[Block],
+        lines: &[[[f32; 2]; 2]],
         town: [f32; 4],
     ) -> Self {
         let (device, queue) = (renderer.device(), renderer.queue());
@@ -275,7 +276,7 @@ impl Scenery {
                 },
             ],
         });
-        let ground = Ground::new(renderer, &shader, &uniforms, blocks, town);
+        let ground = Ground::new(renderer, &shader, &uniforms, blocks, lines, town);
         Self {
             ground,
             town,

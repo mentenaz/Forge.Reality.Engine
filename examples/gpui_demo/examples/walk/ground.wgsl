@@ -10,6 +10,8 @@
 @group(0) @binding(6) var asphalt_relief: texture_2d<f32>;
 @group(0) @binding(7) var gravel_color: texture_2d<f32>;
 @group(0) @binding(8) var gravel_relief: texture_2d<f32>;
+// How far each place in the town is from a relation's line, up to a unit.
+@group(0) @binding(9) var paint: texture_2d<f32>;
 
 // Blocks as the town lays them out: how far apart, half the width of one, and
 // how high they stand over the street.
@@ -28,6 +30,21 @@ fn lit(albedo: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let sky = vec3<f32>(0.36, 0.45, 0.62) * (0.5 + 0.35 * normal.y);
     let sun = vec3<f32>(1.0, 0.93, 0.80) * 2.9 * max(dot(normal, SUN), 0.0) * 0.55;
     return film(albedo * (sky + sun));
+}
+
+// The colour underfoot with a relation's line painted over it where one runs,
+// worn here and there.
+fn marked(albedo: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
+    let uv = (at - view.town.xy) / (view.town.zw - view.town.xy);
+    let away = textureSampleLevel(paint, tiling, uv, 0.0).r;
+    // Softened by how much that distance changes from one pixel to the next,
+    // which unlike the size of a pixel on the ground takes account of which way
+    // the line runs; and nothing where no line is near.
+    let edge = max(fwidth(away), 0.01);
+    let cover = clamp((0.17 - away) / edge + 0.5, 0.0, 1.0) * (1.0 - smoothstep(0.6, 0.9, away));
+    let worn = smoothstep(0.62, 0.8, grain(at * 2.3)) * 0.45 + smoothstep(0.55, 0.9, grain(at * 19.0)) * 0.3;
+    let color = vec3<f32>(0.85, 0.52, 0.025) * (0.85 + 0.3 * grain(at * 47.0));
+    return mix(albedo, color, cover * (1.0 - worn));
 }
 
 // Which way a picture of relief says its surface faces.
@@ -63,6 +80,7 @@ fn street_fragment(in: Flat) -> @location(0) vec4<f32> {
     let gutter = 1.0 - smoothstep(0.1, 0.6, out_from + (grain(at * 5.0) - 0.5) * 0.3);
     albedo = mix(albedo, vec3<f32>(0.10, 0.08, 0.052) * (0.5 + grain(at * 23.0)), gutter * 0.75);
     albedo *= mix(0.55, 1.0, smoothstep(0.0, 0.14, out_from));
+    albedo = marked(albedo, at);
     return vec4<f32>(lit(albedo, facing(relief)), 1.0);
 }
 
@@ -163,6 +181,8 @@ fn block_fragment(in: Raised) -> @location(0) vec4<f32> {
             }
         }
     }
+    // The lines run on over the top, not down the kerb.
+    albedo = select(albedo, marked(albedo, at), in.normal.y > 0.5);
     return vec4<f32>(lit(albedo, normalize(normal)), 1.0);
 }
 

@@ -18,7 +18,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 - `Walker` and `Footprint` in the engine: standing and walking at eye level, not passing through
   things. `examples/gpui_demo/examples/walk` shows a database schema as a town to walk about in,
-  a floor of windows for each column, on city blocks with relations running along the streets
+  a floor of windows for each column, on city blocks with relations painted along the streets
   and parks on the empty blocks, under a drifting sky with the distance fading and leafy trees
   in the wind (`G` stills them). Underfoot are asphalt streets, kerbed blocks of
   paving, and parks with gravel paths, grass, daisies and ponds that show the sky.
