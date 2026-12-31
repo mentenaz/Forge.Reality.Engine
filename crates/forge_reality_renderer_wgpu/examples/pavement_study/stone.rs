@@ -2,7 +2,7 @@
 //! Paints paving stones and the joints between them: colour, height and how
 //! rough the surface is at every point. Stones are one unit across, and each
 //! differs from the next by where it lies.
-use crate::{park, street};
+use super::{park, street};
 
 /// What a picture is of.
 #[derive(Clone, Copy, PartialEq)]
@@ -374,7 +374,7 @@ fn paving(x: f32, y: f32, aged: bool) -> Point {
 }
 
 /// Gamma for the colour picture, which is read back as light.
-fn shown(light: f32) -> u8 {
+pub fn shown(light: f32) -> u8 {
     let light = light.clamp(0.0, 1.0);
     let value = if light <= 0.003_130_8 {
         light * 12.92

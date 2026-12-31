@@ -12,6 +12,8 @@ struct View {
     lens: vec4<f32>,
     // The picture's width and height, how strong the haze is, and the wind.
     screen: vec4<f32>,
+    // The corners of the town, across and along.
+    town: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -155,27 +157,18 @@ struct Flat {
     @location(0) at: vec3<f32>,
 };
 
-@vertex
-fn ground_vertex(@builtin(vertex_index) index: u32) -> Flat {
-    let corner = square(index) * view.lens.w * 0.6;
-    // Just under the streets.
-    let world = vec3<f32>(view.eye.x + corner.x, -0.02, view.eye.z + corner.y);
-    return Flat(project(world), world);
-}
-
-@fragment
-fn ground_fragment(in: Flat) -> @location(0) vec4<f32> {
-    let at = in.at.xz;
+// Rough grass, seen from above.
+fn meadow(world: vec3<f32>) -> vec3<f32> {
+    let at = world.xz;
     let turned_at = mat2x2<f32>(0.8, 0.6, -0.6, 0.8) * at;
     let patches = grain(at * 0.07) * 0.45 + grain(turned_at * 0.19) * 0.35 + grain(at * 0.63) * 0.2;
     var albedo = mix(vec3<f32>(0.04, 0.10, 0.018), vec3<f32>(0.10, 0.17, 0.035), patches);
     albedo = mix(albedo, vec3<f32>(0.17, 0.14, 0.055), smoothstep(0.68, 0.95, grain(turned_at * 0.3 + 9.0)) * 0.6);
     // Tufts, faded out before they could sparkle.
-    let close = 1.0 - smoothstep(20.0, 70.0, length(view.eye.xyz - in.at));
+    let close = 1.0 - smoothstep(20.0, 70.0, length(view.eye.xyz - world));
     let blades = grain(at * 3.2) * 0.6 + grain(turned_at * 11.0) * 0.4;
     albedo *= 1.0 + (blades - 0.5) * 1.3 * close;
-    let color = albedo * (vec3<f32>(0.36, 0.45, 0.60) + vec3<f32>(1.0, 0.93, 0.80) * 2.7 * 0.55);
-    return vec4<f32>(film(color), 1.0);
+    return albedo;
 }
 
 // The shade under a tree: a soft, broken patch away from the sun.

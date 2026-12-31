@@ -20,7 +20,8 @@ has been published to crates.io: `forge-reality-engine-demo` and
   things. `examples/gpui_demo/examples/walk` shows a database schema as a town to walk about in,
   a floor of windows for each column, on city blocks with relations running along the streets
   and parks on the empty blocks, under a drifting sky with the distance fading and leafy trees
-  in the wind (`G` stills them).
+  in the wind (`G` stills them). Underfoot are asphalt streets, kerbed blocks of
+  paving, and parks with gravel paths, grass, daisies and ponds that show the sky.
 - WGPU renderer: `render_scene_into_with` lets an application draw its own passes into a frame
   against the scene's depth (`SceneLayers`, `LayerView`), with `device`, `queue` and `format`
   to build them. `wgpu` is re-exported.

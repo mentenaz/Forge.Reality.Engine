@@ -2,7 +2,7 @@
 //! Paints the street beside the pavement: a row of kerbstones, the gutter with
 //! its drain, and the road with a painted line and a manhole cover.
 
-use crate::stone::{JOINT, Point, blend, chance, mix, noise, rough_noise, spots, step};
+use super::stone::{JOINT, Point, blend, chance, mix, noise, rough_noise, spots, step};
 
 /// Where the pavement ends and the kerbstones begin.
 pub const KERB: f32 = 0.5;
@@ -79,7 +79,7 @@ pub fn kerb(x: f32, y: f32, aged: bool) -> Point {
 }
 
 /// Asphalt: small stones of many greys held in tar.
-fn asphalt(x: f32, y: f32) -> Point {
+pub fn asphalt(x: f32, y: f32) -> Point {
     let grit = noise(x * 260.0, y * 260.0, 230);
     let mut color = [0.032, 0.032, 0.034].map(|value| value * (0.7 + 0.6 * grit));
     let mut height = (grit - 0.5) * 0.0016;

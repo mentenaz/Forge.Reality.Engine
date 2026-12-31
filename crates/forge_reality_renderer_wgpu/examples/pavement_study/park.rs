@@ -3,7 +3,7 @@
 //! bricks along each side and the earth under the grass. The grass itself is
 //! drawn blade by blade by the shader.
 
-use crate::stone::{Point, blend, chance, mix, noise, rough_noise, spots, step};
+use super::stone::{Point, blend, chance, mix, noise, rough_noise, spots, step};
 
 /// Half the width of the gravel, and the width of the bricks beside it. The
 /// shader has the same, to keep the grass off them.
@@ -49,7 +49,7 @@ fn pebble(pick: f32) -> [f32; 3] {
 }
 
 /// Sand and small stones trodden hard.
-fn gravel(x: f32, y: f32, from_middle: f32, aged: bool) -> Point {
+pub fn gravel(x: f32, y: f32, from_middle: f32, aged: bool) -> Point {
     let grit = noise(x * 260.0, y * 260.0, 300);
     let cloud = rough_noise(x * 2.6, y * 2.6, 301);
     let mut color = blend(

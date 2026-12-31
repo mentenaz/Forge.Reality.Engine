@@ -14,6 +14,7 @@
 //! look about, `Tab` shows the town from above, `G` stills or starts the wind
 //! and `R` goes back to the start.
 
+mod ground;
 mod scenery;
 
 use std::collections::HashSet;
@@ -32,6 +33,7 @@ use gpui::{
     KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Pixels, Point, Render,
     RenderImage, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, rgba, size,
 };
+use ground::{Block, BlockKind};
 use image::{Frame, RgbaImage};
 use scenery::{Scenery, Tree};
 
@@ -50,9 +52,10 @@ const WINDOWS: [[f32; 2]; 3] = [[-0.78, -0.38], [-0.2, 0.2], [0.38, 0.78]];
 /// How far a window is set back, as a share of half the building's width.
 const RECESS: f32 = 0.12;
 const GLASS_COLOR: u32 = 0xf2d68c;
-/// One city block and the street beside it, and half the paved block.
+/// Parks on the map.
+const GRASS_COLOR: u32 = 0x3f7d4c;
+/// One city block and the street beside it.
 const BLOCK: f32 = 16.0;
-const HALF_LOT: f32 = 5.5;
 /// Half the width of a relation's line, and how far apart lines run side by
 /// side in a street.
 const HALF_ROAD: f32 = 0.22;
@@ -70,11 +73,6 @@ const MAP_SIZE: f32 = 240.0;
 /// Walls by how many columns the table has: few, some, many.
 const COLORS: [u32; 3] = [0x3d8bd4, 0x2fae8f, 0xd9962b];
 const ROAD_COLOR: u32 = 0xffc94d;
-const STREET_COLOR: u32 = 0x3a404c;
-const LOT_COLOR: u32 = 0x8d96a6;
-const GRASS_COLOR: u32 = 0x3f7d4c;
-const PATH_COLOR: u32 = 0xb9aa8c;
-const WATER_COLOR: u32 = 0x3b9fd6;
 /// Half the width of a tree's trunk.
 const HALF_TRUNK: f32 = 0.3;
 
@@ -89,6 +87,8 @@ struct Town {
     buildings: Vec<Building>,
     footprints: Vec<Footprint>,
     meshes: Vec<(Mesh, Transform)>,
+    /// The ground of every block, drawn with the scenery.
+    blocks: Vec<Block>,
     /// Every tree, in the parks and round about.
     trees: Vec<Tree>,
     /// The middles of the blocks without a table.
@@ -111,6 +111,7 @@ impl Town {
             buildings: Vec::new(),
             footprints: Vec::new(),
             meshes: Vec::new(),
+            blocks: Vec::new(),
             trees: Vec::new(),
             parks: Vec::new(),
             roads: Vec::new(),
@@ -145,12 +146,7 @@ impl Town {
                     [HALF_BUILDING, half_height, HALF_BUILDING],
                 ),
             ));
-            town.meshes.push(slab(
-                middle.map(|value| value - HALF_LOT),
-                middle.map(|value| value + HALF_LOT),
-                [0.04, 0.12],
-                LOT_COLOR,
-            ));
+            town.blocks.push(Block::new(middle, BlockKind::Table));
             town.footprints.push(Footprint {
                 min: middle.map(|value| value - HALF_BUILDING),
                 max: middle.map(|value| value + HALF_BUILDING),
@@ -177,13 +173,6 @@ impl Town {
                 }
             }
         }
-        // The ground of the streets, under every block.
-        town.meshes.push(slab(
-            town.min.map(|value| value - 2.0),
-            town.max.map(|value| value + 2.0),
-            [0.0, 0.04],
-            STREET_COLOR,
-        ));
         town.woods();
         let place = |name: &str| town.buildings.iter().position(|b| b.name == name);
         let mut joined = HashSet::new();
@@ -222,31 +211,18 @@ impl Town {
         let at = |[x, z]: [f32; 2]| [middle[0] + x, middle[1] + z];
         let seed = (column * 7 + row * 13).unsigned_abs() as usize;
         self.parks.push(middle);
-        self.meshes.push(slab(
-            at([-HALF_LOT, -HALF_LOT]),
-            at([HALF_LOT, HALF_LOT]),
-            [0.04, 0.12],
-            GRASS_COLOR,
-        ));
         let pond = seed % 5 == 2;
+        let kind = if pond {
+            BlockKind::ParkWithPond
+        } else {
+            BlockKind::ParkWithPath
+        };
+        self.blocks.push(Block::new(middle, kind));
         if pond {
-            self.meshes.push(slab(
-                at([-3.2, -2.4]),
-                at([3.2, 2.4]),
-                [0.12, 0.18],
-                WATER_COLOR,
-            ));
             self.footprints.push(Footprint {
                 min: at([-3.2, -2.4]),
                 max: at([3.2, 2.4]),
             });
-        } else {
-            self.meshes.push(slab(
-                at([-0.7, -HALF_LOT]),
-                at([0.7, HALF_LOT]),
-                [0.12, 0.14],
-                PATH_COLOR,
-            ));
         }
         // Near the corners, so that the path and the pond stay clear.
         let places = [[-3.8, -3.8], [3.6, -3.5], [-3.4, 3.7], [3.9, 3.8]];
@@ -564,18 +540,24 @@ struct Gpu {
 }
 
 impl Gpu {
-    async fn new(scene: Vec<(Mesh, Transform)>, trees: Vec<Tree>) -> Result<Self, String> {
+    async fn new(
+        scene: Vec<(Mesh, Transform)>,
+        trees: Vec<Tree>,
+        blocks: Vec<Block>,
+        town: [f32; 4],
+    ) -> Result<Self, String> {
         let mut renderer = GpuMeshRenderer::new_bgra()
             .await
             .map_err(|error| error.to_string())?;
-        // The scenery lays grass instead.
+        // The scenery lays the ground instead, so no floor, and no soft
+        // patches of shadow, which would lie under it.
         renderer.set_floor_visible(false);
         renderer.set_smoothing(true);
         let meshes: Vec<(&Mesh, &Transform)> = scene.iter().map(|(m, t)| (m, t)).collect();
         renderer
             .set_scene(&meshes)
             .map_err(|error| error.to_string())?;
-        let scenery = Scenery::new(&renderer, &trees);
+        let scenery = Scenery::new(&renderer, &trees, &blocks, town);
         Ok(Self {
             renderer,
             scenery,
@@ -583,15 +565,13 @@ impl Gpu {
         })
     }
 
-    /// The frame as BGRA pixels, with or without shadows.
+    /// The frame as BGRA pixels.
     fn draw(
         &mut self,
         camera: &Camera,
         [width, height]: [u32; 2],
-        shadows: bool,
         [time, wind, haze]: [f32; 3],
     ) -> Result<Vec<u8>, String> {
-        self.renderer.set_shadows_visible(shadows);
         if self
             .target
             .as_ref()
@@ -640,8 +620,18 @@ impl Walk {
         window.focus(&focus, cx);
         let scene: Vec<(Mesh, Transform)> = town.meshes.clone();
         let trees = town.trees.clone();
+        let blocks = town.blocks.clone();
+        // The streets reach a little past the outermost blocks.
+        let bounds = [
+            town.min[0] - 2.0,
+            town.min[1] - 2.0,
+            town.max[0] + 2.0,
+            town.max[1] + 2.0,
+        ];
         cx.spawn(async move |this, cx| {
-            let gpu = cx.background_spawn(Gpu::new(scene, trees)).await;
+            let gpu = cx
+                .background_spawn(Gpu::new(scene, trees, blocks, bounds))
+                .await;
             // The window may be gone by now.
             this.update(cx, |walk, cx| {
                 match gpu {
@@ -744,9 +734,6 @@ impl Walk {
             return;
         };
         self.drawn = Some((camera, size));
-        // From high up the shadows of the flat streets and blocks run
-        // together and darken everything.
-        let shadows = !self.overhead;
         let air = [
             self.opened.elapsed().as_secs_f32(),
             f32::from(u8::from(moving)),
@@ -757,7 +744,7 @@ impl Walk {
             let (gpu, frame) = cx
                 .background_spawn(async move {
                     let frame = gpu
-                        .draw(&camera, size, shadows, air)
+                        .draw(&camera, size, air)
                         .and_then(|pixels| to_image(pixels, size));
                     (gpu, frame)
                 })

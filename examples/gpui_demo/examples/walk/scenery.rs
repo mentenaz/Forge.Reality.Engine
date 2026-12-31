@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the town borrows from the leaf study: its sky, the haze of distance,
-//! grass, and trees with that leaf, lighter so that hundreds can stand.
+//! trees with that leaf, lighter so that hundreds can stand, and the ground.
 
 use std::ops::Range;
 
 use forge_reality_renderer_wgpu::{GpuMeshRenderer, LayerView, SceneLayers, wgpu};
+
+use crate::ground::{Block, Ground};
 
 /// The study's leaf, for its painted picture.
 #[path = "../../../../crates/forge_reality_renderer_wgpu/examples/leaf_study/leaf.rs"]
 #[allow(dead_code)]
 mod leaf;
 
-const SHADER: &str = include_str!("scenery.wgsl");
+const SHADER: &str = concat!(include_str!("scenery.wgsl"), include_str!("ground.wgsl"));
 /// Pixels across and down the picture of a spray of leaves.
 const SPRAY: u32 = 512;
 /// The kinds of tree: rounded, tall and narrow, and broad and low.
@@ -98,16 +100,18 @@ struct Uniforms {
     eye: [f32; 4],
     lens: [f32; 4],
     screen: [f32; 4],
+    town: [f32; 4],
 }
 
 pub struct Scenery {
-    ground: wgpu::RenderPipeline,
+    ground: Ground,
+    /// The corners of the town, across and along.
+    town: [f32; 4],
     shade: wgpu::RenderPipeline,
     trees: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     bindings: wgpu::BindGroup,
-    ground_bindings: wgpu::BindGroup,
     shade_bindings: wgpu::BindGroup,
     sky_bindings: wgpu::BindGroup,
     corners: wgpu::Buffer,
@@ -118,9 +122,15 @@ pub struct Scenery {
 }
 
 impl Scenery {
-    /// Everything needed to draw `trees` with `renderer`, which must be
-    /// smoothing.
-    pub fn new(renderer: &GpuMeshRenderer, trees: &[Tree]) -> Self {
+    /// Everything needed to draw `trees`, and the ground of the `blocks` of a
+    /// town reaching from `town`'s first two to its last two, with `renderer`,
+    /// which must be smoothing.
+    pub fn new(
+        renderer: &GpuMeshRenderer,
+        trees: &[Tree],
+        blocks: &[Block],
+        town: [f32; 4],
+    ) -> Self {
         let (device, queue) = (renderer.device(), renderer.queue());
         let format = renderer.format();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -180,7 +190,6 @@ impl Scenery {
                     cache: None,
                 })
             };
-        let ground = pipeline("ground_vertex", "ground_fragment", &[], Some(true), false);
         let shade = pipeline(
             "shade_vertex",
             "shade_fragment",
@@ -246,7 +255,6 @@ impl Scenery {
                 }],
             })
         };
-        let ground_bindings = uniform_only(&ground);
         let shade_bindings = uniform_only(&shade);
         let sky_bindings = uniform_only(&sky);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -267,14 +275,15 @@ impl Scenery {
                 },
             ],
         });
+        let ground = Ground::new(renderer, &shader, &uniforms, blocks, town);
         Self {
             ground,
+            town,
             shade,
             trees: trees_pipeline,
             sky,
             uniforms,
             bindings,
-            ground_bindings,
             shade_bindings,
             sky_bindings,
             corners,
@@ -319,6 +328,7 @@ impl Scenery {
                 eye: wide(eye, time),
                 lens: [scale[0], scale[1], near, far],
                 screen: [width as f32, height as f32, haze, wind],
+                town: self.town,
             }),
         );
         let depth = renderer
@@ -358,9 +368,8 @@ impl Scenery {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-            pass.set_pipeline(&self.ground);
-            pass.set_bind_group(0, &self.ground_bindings, &[]);
-            pass.draw(0..6, 0..1);
+            self.ground
+                .draw(renderer.queue(), &mut pass, eye, forward, wind > 0.0);
             if self.standing > 0 {
                 pass.set_pipeline(&self.shade);
                 pass.set_bind_group(0, &self.shade_bindings, &[]);
