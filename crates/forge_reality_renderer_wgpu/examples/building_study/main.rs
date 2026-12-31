@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A study: how real can a window in a brick wall look? The first of the
+//! A study: how real can a window in a wall of brick or plaster look? The first of the
 //! building elements, taken as the leaf study took a leaf before a tree. It has
 //! its own drawing program and touches nothing else.
 //!
 //! `cargo run --release -p forge-reality-renderer-wgpu --example building_study`
 //!
 //! Drag to look round it, right-drag to move the sun, scroll to come nearer.
+//! Click a window to open or shut it, or press O for all of them.
 //! It starts with six kinds in one wall; T goes through them one by one. Keys 1
-//! to 6 add one thing at a time, B puts the sun low, R starts again.
+//! to 6 add one thing at a time, P changes the wall's colour and V how its
+//! plaster is worked, B puts the sun low, R starts again.
 //! While it is being moved it is drawn quickly, without shadows and with rough
 //! edges; the whole picture follows when it comes to rest.
 
@@ -35,6 +37,8 @@ const DISTANCE: f32 = 4.4;
 /// How far off all of them are seen from, and turned how far.
 const ALL_DISTANCE: f32 = 12.2;
 const ALL_TURN: f32 = 0.2;
+/// How long a window takes to open, in seconds.
+const SWING: f32 = 1.2;
 /// How long after the last movement the whole picture is drawn.
 const REST: Duration = Duration::from_millis(250);
 /// The kinds of window, in the order the drawing program numbers them, and last
@@ -49,6 +53,26 @@ const KINDS: [&str; 7] = [
     "all six",
 ];
 const ALL: usize = 6;
+/// The finishes of the wall, in the order the drawing program numbers them.
+const FINISHES: [&str; 7] = [
+    "brick",
+    "white plaster",
+    "cream plaster",
+    "ochre plaster",
+    "terracotta plaster",
+    "sage plaster",
+    "blue plaster",
+];
+/// The ways of working plaster, in the order the drawing program numbers them.
+const STYLES: [&str; 7] = [
+    "trowelled",
+    "smooth",
+    "roughcast",
+    "swirled",
+    "marked in blocks",
+    "timber framed",
+    "thin wash on brick",
+];
 const STAGES: [&str; 6] = [
     "1: a cut-out in a wall, as the town is drawn",
     "2: with the colours of brick, mortar, stone and paint",
@@ -67,6 +91,8 @@ struct Uniforms {
     forward: [f32; 4],
     light: [f32; 4],
     stage: [f32; 4],
+    /// How far open each kind of window is.
+    open: [[f32; 4]; 2],
 }
 
 struct Study {
@@ -86,10 +112,19 @@ struct Study {
     distance: f32,
     stage: usize,
     kind: usize,
+    finish: usize,
+    style: usize,
     pointer: [f64; 2],
     held: Option<MouseButton>,
     /// When it was last moved, while it is still drawn quickly for that.
     moved: Option<Instant>,
+    /// How far open each window is, 0 to 1, and whether it should be.
+    open: [f32; 6],
+    wanted: [bool; 6],
+    /// When the windows were last moved on, while any is moving.
+    swinging: Option<Instant>,
+    /// Where the pointer was when the button went down.
+    pressed_at: [f64; 2],
 }
 
 impl Study {
@@ -154,7 +189,9 @@ impl Study {
             }],
         });
         println!("Drag: look round | Right drag: sun | Scroll: nearer | Keys 1-6: add detail");
-        println!("T: kind of window | B: sun low | R: start again | Esc: close");
+        println!(
+            "T: kind of window | P: wall colour | V: plaster | Click or O: open | B: sun low | R: start again | Esc: close"
+        );
         println!("Drawing on {}", adapter.get_info().name);
         let mut study = Self {
             window,
@@ -171,9 +208,15 @@ impl Study {
             distance: DISTANCE,
             stage: STAGES.len(),
             kind: ALL,
+            finish: 2,
+            style: 0,
             pointer: [0.0; 2],
             held: None,
             moved: None,
+            open: [0.0; 6],
+            wanted: [false; 6],
+            swinging: None,
+            pressed_at: [0.0; 2],
         };
         study.reset();
         Ok(study)
@@ -193,8 +236,10 @@ impl Study {
     fn set_stage(&mut self, stage: usize) {
         self.stage = stage;
         self.window.set_title(&format!(
-            "Building study - {}: {}  (keys 1-6, T)",
+            "Building study - {} in {}, {}: {}  (keys 1-6, T, P, V)",
             KINDS[self.kind],
+            FINISHES[self.finish],
+            STYLES[self.style],
             STAGES[stage - 1]
         ));
     }
@@ -230,16 +275,36 @@ impl Study {
         let [sun_x, sun_y, sun_z] = direction(self.sun);
         let uniforms = Uniforms {
             eye: [eye[0], eye[1], eye[2], size[1]],
-            right: [right[0] * wide, right[1] * wide, right[2] * wide, 0.0],
+            right: [
+                right[0] * wide,
+                right[1] * wide,
+                right[2] * wide,
+                self.style as f32,
+            ],
             up: [up[0] * half, up[1] * half, up[2] * half, 0.0],
             forward: [forward[0], forward[1], forward[2], 0.0],
             light: [sun_x, sun_y, sun_z, size[0]],
             stage: [
                 self.stage as f32,
-                if self.moved.is_some() { 1.0 } else { 0.0 },
+                if self.moved.is_some() || self.swinging.is_some() {
+                    1.0
+                } else {
+                    0.0
+                },
                 self.kind as f32,
-                0.0,
+                self.finish as f32,
             ],
+            open: {
+                // Eased, so that a window starts and stops gently.
+                let ease = |i: usize| {
+                    let t: f32 = self.open[i];
+                    t * t * (3.0 - 2.0 * t)
+                };
+                [
+                    [ease(0), ease(1), ease(2), ease(3)],
+                    [ease(4), ease(5), 0.0, 0.0],
+                ]
+            },
         };
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -276,12 +341,57 @@ impl Study {
         self.queue.present(surface_texture);
     }
 
+    /// Which kind of window the pointer is over, if any.
+    fn window_under_pointer(&self) -> Option<usize> {
+        let size = [self.configuration.width, self.configuration.height].map(|side| side as f32);
+        let at = [
+            self.pointer[0] as f32 / size[0] * 2.0 - 1.0,
+            self.pointer[1] as f32 / size[1] * 2.0 - 1.0,
+        ];
+        let half = (FIELD / 2.0).tan();
+        let on_wall = on_wall(
+            self.view,
+            self.distance,
+            [at[0] * half * size[0] / size[1], at[1] * half],
+        )?;
+        window_at(on_wall, self.kind)
+    }
+
+    /// Moves opening and shutting windows on. True while any is still moving.
+    fn swing(&mut self) -> bool {
+        let Some(last) = self.swinging else {
+            return false;
+        };
+        let now = Instant::now();
+        let by = now.duration_since(last).as_secs_f32() / SWING;
+        let mut still = false;
+        for (open, wanted) in self.open.iter_mut().zip(self.wanted) {
+            let target = if wanted { 1.0 } else { 0.0 };
+            *open += (target - *open).clamp(-by, by);
+            still |= *open != target;
+        }
+        self.swinging = still.then_some(now);
+        still
+    }
+
     /// Whether anything changed that needs drawing.
     fn handle(&mut self, event: WindowEvent) -> bool {
         match event {
             WindowEvent::Resized(size) => self.resize(size),
             WindowEvent::MouseInput { state, button, .. } => {
-                self.held = (state == ElementState::Pressed).then_some(button);
+                let down = state == ElementState::Pressed;
+                if down {
+                    self.pressed_at = self.pointer;
+                } else if button == MouseButton::Left
+                    && (self.pointer[0] - self.pressed_at[0]).abs()
+                        + (self.pointer[1] - self.pressed_at[1]).abs()
+                        < 5.0
+                    && let Some(window) = self.window_under_pointer()
+                {
+                    self.wanted[window] = !self.wanted[window];
+                    self.swinging = Some(Instant::now());
+                }
+                self.held = down.then_some(button);
                 // Letting go brings the whole picture at once.
                 return self.held.is_none() && self.moved.take().is_some();
             }
@@ -322,6 +432,28 @@ impl Study {
                         self.reset();
                         self.set_stage(stage);
                     }
+                    Key::Character(key) if key.eq_ignore_ascii_case("p") => {
+                        self.finish = (self.finish + 1) % FINISHES.len();
+                        self.set_stage(self.stage);
+                    }
+                    Key::Character(key) if key.eq_ignore_ascii_case("v") => {
+                        self.style = (self.style + 1) % STYLES.len();
+                        // Bare brick has no plaster to work.
+                        self.finish = self.finish.max(1);
+                        self.set_stage(self.stage);
+                    }
+                    Key::Character(key) if key.eq_ignore_ascii_case("o") => {
+                        let shown = if self.kind == ALL {
+                            0..ALL
+                        } else {
+                            self.kind..self.kind + 1
+                        };
+                        let open = shown.clone().any(|i| !self.wanted[i]);
+                        for i in shown {
+                            self.wanted[i] = open;
+                        }
+                        self.swinging = Some(Instant::now());
+                    }
                     Key::Character(key) if key.eq_ignore_ascii_case("b") => {
                         self.sun = [-1.15, 0.25];
                     }
@@ -340,6 +472,36 @@ impl Study {
         }
         true
     }
+}
+
+/// Where on the wall's face someone looking from `view` at `distance` sees a
+/// point of the screen, given in units of the screen's distance from the eye,
+/// right and down.
+fn on_wall(view: [f32; 2], distance: f32, [right_by, down_by]: [f32; 2]) -> Option<[f32; 2]> {
+    let out = direction(view);
+    let forward = out.map(|value| -value);
+    let right = unit(cross(forward, [0.0, 1.0, 0.0]));
+    let up = cross(right, forward);
+    let ray: [f32; 3] = std::array::from_fn(|i| forward[i] + right[i] * right_by - up[i] * down_by);
+    // The frames stand a little back from the face.
+    let along = (-0.16 - out[2] * distance) / ray[2];
+    (ray[2] < 0.0).then(|| [0, 1].map(|i| out[i] * distance + ray[i] * along))
+}
+
+/// The kind of window at a place on the wall, when `kind` is what is shown.
+fn window_at([x, y]: [f32; 2], kind: usize) -> Option<usize> {
+    // As the drawing program lays them out.
+    let [wide, tall] = [2.37, 2.436];
+    let (found, x, y) = if kind == ALL {
+        let column = (x / wide + 1.5).floor().clamp(0.0, 2.0);
+        let lower = y < 0.0;
+        let found = column as usize + if lower { 3 } else { 0 };
+        let middle = if lower { -tall / 2.0 } else { tall / 2.0 };
+        (found, x - (column - 1.0) * wide, y - middle)
+    } else {
+        (kind, x, y)
+    };
+    (x.abs() < 0.9 && y.abs() < 0.85).then_some(found)
 }
 
 /// The unit vector at a turn about `y` and a height above the flat.
@@ -390,6 +552,13 @@ impl ApplicationHandler for App {
         let Some(study) = self.study.as_mut() else {
             return;
         };
+        if study.swinging.is_some() {
+            study.swing();
+            // Drawn once more when they stop, then with everything.
+            study.window.request_redraw();
+            event_loop.set_control_flow(ControlFlow::wait_duration(Duration::from_millis(16)));
+            return;
+        }
         match study.moved {
             Some(at) if study.held.is_none() && at.elapsed() >= REST => {
                 study.moved = None;
@@ -430,6 +599,19 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::{ALL, on_wall, window_at};
+
+    #[test]
+    fn a_click_finds_the_window_under_it() {
+        // Straight on, the middle of the screen is the middle of the wall.
+        let [x, y] = on_wall([0.0, 0.0], 4.0, [0.0, 0.0]).unwrap_or([9.0; 2]);
+        assert!(x.abs() < 1.0e-4 && y.abs() < 1.0e-4);
+        assert_eq!(window_at([0.1, 0.2], 3), Some(3));
+        assert_eq!(window_at([3.0, 0.0], 3), None);
+        assert_eq!(window_at([-2.4, 1.2], ALL), Some(0));
+        assert_eq!(window_at([2.4, -1.2], ALL), Some(5));
+    }
+
     // There is no GPU in the tests, so the shader is checked on its own.
     #[test]
     fn the_shader_is_valid() -> Result<(), String> {

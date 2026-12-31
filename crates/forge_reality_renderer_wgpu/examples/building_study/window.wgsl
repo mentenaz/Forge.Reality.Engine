@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A window in a brick wall, one of several kinds, traced through shapes described by how far off
+// A window in a wall of brick or plaster, one of several kinds, traced through shapes described by how far off
 // they are. A unit is about a metre. The wall faces +z.
 
 struct Uniforms {
     // The eye, and in w the height of the picture in pixels.
     eye: vec4<f32>,
-    // Where the screen points, scaled so that its edges are at -1 and 1.
+    // Where the screen points, scaled so that its edges are at -1 and 1. In
+    // right's w, how the plaster is worked.
     right: vec4<f32>,
     up: vec4<f32>,
     forward: vec4<f32>,
     // Toward the sun; w is the width of the picture in pixels.
     light: vec4<f32>,
     // How much detail, 1 to 6, whether to draw quickly, as while moving, and
-    // which kind of window.
+    // which kind of window and which finish of wall.
     stage: vec4<f32>,
+    // How far open each kind of window is, 0 to 1.
+    open: array<vec4<f32>, 2>,
 };
 
 @group(0) @binding(0) var<uniform> view: Uniforms;
@@ -76,6 +79,13 @@ const CELL: vec2<f32> = vec2<f32>(1.185, 1.218);
 
 // The kind of window at the place last looked at.
 var<private> shown: u32;
+// Where the middle of that window's share of the wall is.
+var<private> offset: vec2<f32>;
+// Of the part last found nearest: the place on it as it was when shut, and for
+// glass, whether it stands open and which way it faces.
+var<private> part_at: vec3<f32>;
+var<private> pane_swung: bool;
+var<private> pane_normal: vec3<f32>;
 // Set while looking for shadows, which need no fine detail.
 var<private> coarse: bool;
 
@@ -89,12 +99,14 @@ fn locate(q: vec2<f32>) -> vec2<f32> {
     let asked = u32(view.stage.z);
     if asked != ALL {
         shown = asked;
-        return vec2<f32>(0.0);
+        offset = vec2<f32>(0.0);
+        return offset;
     }
     let column = clamp(floor(q.x / (2.0 * CELL.x) + 1.5), 0.0, 2.0);
     let lower = q.y < 0.0;
     shown = u32(column) + select(0u, 3u, lower);
-    return vec2<f32>((column - 1.0) * 2.0 * CELL.x, select(CELL.y, -CELL.y, lower));
+    offset = vec2<f32>((column - 1.0) * 2.0 * CELL.x, select(CELL.y, -CELL.y, lower));
+    return offset;
 }
 
 fn rect(q: vec2<f32>, half: vec2<f32>) -> f32 {
@@ -162,6 +174,143 @@ fn face_brick(q: vec2<f32>) -> vec3<f32> {
     return brick_at(q);
 }
 
+// Whether the wall is plastered, and not left as bare brick.
+fn plastered() -> bool {
+    return view.stage.w > 0.5;
+}
+
+fn plaster_colour() -> vec3<f32> {
+    switch u32(view.stage.w) {
+        case 2u: {
+            return vec3<f32>(0.68, 0.53, 0.3);
+        }
+        case 3u: {
+            return vec3<f32>(0.55, 0.29, 0.07);
+        }
+        case 4u: {
+            return vec3<f32>(0.43, 0.14, 0.07);
+        }
+        case 5u: {
+            return vec3<f32>(0.21, 0.29, 0.18);
+        }
+        case 6u: {
+            return vec3<f32>(0.16, 0.26, 0.4);
+        }
+        default: {
+            return vec3<f32>(0.68, 0.66, 0.61);
+        }
+    }
+}
+
+const TROWELLED: u32 = 0u;
+const SMOOTH: u32 = 1u;
+const ROUGHCAST: u32 = 2u;
+const SWIRLED: u32 = 3u;
+const BLOCKED: u32 = 4u;
+const TIMBERED: u32 = 5u;
+const WASHED: u32 = 6u;
+
+fn style() -> u32 {
+    return u32(view.right.w);
+}
+
+// How far a place on a window's share of the wall is outside the timbers.
+fn timbers(at: vec2<f32>) -> f32 {
+    let q = at - round(at / (2.0 * CELL)) * 2.0 * CELL;
+    let posts = abs(abs(q.x) - 1.11) - 0.065;
+    let rails = min(abs(abs(q.y) - 1.15) - 0.07, abs(q.y + 0.91) - 0.052);
+    // A brace in each upper corner.
+    let brace = line(vec2<f32>(abs(q.x), q.y), vec2<f32>(1.11, 0.55), vec2<f32>(0.72, 1.12)) - 0.045;
+    return min(posts, min(rails, brace));
+}
+
+// How far from the nearest joint of the blocks marked out in the plaster.
+fn joints(wall: vec2<f32>) -> f32 {
+    let size = vec2<f32>(0.79, 0.348);
+    let row = floor(wall.y / size.y);
+    let along = wall.x / size.x + 0.5 * (row - 2.0 * floor(row / 2.0));
+    let inside = vec2<f32>(fract(along), fract(wall.y / size.y)) * size;
+    let edge = min(inside, size - inside);
+    return min(edge.x, edge.y);
+}
+
+// Ridges left by a float swept round and round, each sweep over the last.
+fn sweeps(wall: vec2<f32>) -> f32 {
+    let cell = floor(wall / 0.2);
+    var height = 0.0;
+    var newest = -1.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let here = cell + vec2<f32>(f32(x), f32(y));
+            let middle = (here + vec2<f32>(chance(here), chance(here + 7.3))) * 0.2;
+            let away = length(wall - middle);
+            let age = chance(here + 3.1);
+            if away < 0.23 && age > newest {
+                newest = age;
+                height = sin(away * 125.0 + turned(wall * 26.0) * 4.0) * smoothstep(0.23, 0.18, away)
+                    * (0.25 + 0.75 * smoothstep(0.3, 0.7, turned(wall * 11.0 + here)));
+            }
+        }
+    }
+    return height;
+}
+
+// The larger shapes worked into a plastered wall, which show even from far
+// off: blocks marked out, timbers standing proud, courses under a thin wash.
+fn worked(uv: vec2<f32>, wall: vec2<f32>, brick: vec3<f32>) -> f32 {
+    switch style() {
+        case 4u: {
+            return -0.016 * (1.0 - smoothstep(0.004, 0.018, joints(wall)));
+        }
+        case 5u: {
+            return 0.016 * (1.0 - smoothstep(-0.006, 0.002, timbers(uv)));
+        }
+        case 6u: {
+            return -0.006 * (1.0 - smoothstep(0.0, 0.012, brick.z));
+        }
+        default: {
+            return 0.0;
+        }
+    }
+}
+
+// The finer surface the plasterer left.
+fn finish(wall: vec2<f32>) -> f32 {
+    switch style() {
+        case 1u: {
+            return (turned(wall * 3.0) - 0.5) * 0.0018;
+        }
+        case 2u: {
+            // Small stones thrown at it.
+            return (turned(wall * 52.0) - 0.5) * 0.008 + (turned(wall * 115.0 + 3.0) - 0.5) * 0.0035;
+        }
+        case 3u: {
+            return sweeps(wall) * 0.002 + (turned(wall * 30.0) - 0.5) * 0.0022;
+        }
+        case 4u: {
+            return (turned(wall * 40.0) - 0.5) * 0.0016;
+        }
+        case 6u: {
+            return (turned(wall * 9.0) - 0.5) * 0.003;
+        }
+        default: {
+            // Trowelled by hand, never quite flat.
+            return (turned(wall * 3.5) - 0.5) * 0.006 + (turned(wall * 13.0) - 0.5) * 0.0025 + (turned(wall * 48.0) - 0.5) * 0.0012;
+        }
+    }
+}
+
+// Where the years have brought the plaster down and bare brick shows: a few
+// patches, mostly low on the wall. A place given on the wall as a whole.
+fn fallen(wall: vec2<f32>) -> f32 {
+    if view.stage.x < 5.0 || (style() != TROWELLED && style() != ROUGHCAST && style() != SWIRLED) {
+        return 0.0;
+    }
+    let low = 0.07 * smoothstep(-0.7, -1.6, wall.y);
+    let ragged_edge = 0.05 * (turned(wall * 17.0) - 0.5);
+    return smoothstep(0.79, 0.802, cloudy(wall * 1.6 + 5.0) + low + ragged_edge);
+}
+
 // Small round marks scattered about: 1 in one, 0 between them.
 fn dots(uv: vec2<f32>, scale: f32) -> f32 {
     let q = uv * scale;
@@ -187,6 +336,20 @@ fn ragged(uv: vec2<f32>) -> f32 {
 // How far the face of the brickwork stands out from, or back into, the wall.
 fn relief(uv: vec2<f32>) -> f32 {
     let brick = face_brick(uv);
+    if plastered() {
+        // Everything is placed on the wall as a whole, so that no seam shows
+        // between one window's share and the next.
+        let wall = uv + offset;
+        let bare_here = fallen(wall);
+        // While moving, and for shadows, the larger shapes will do, and the
+        // bare patches still lie back.
+        let broad = worked(uv, wall, brick);
+        if view.stage.y > 0.5 || coarse {
+            return mix(broad, -0.015 + 0.009 * smoothstep(0.0, 0.006, brick.z), bare_here);
+        }
+        let bare = -0.015 + 0.009 * smoothstep(0.0, 0.006, brick.z + ragged(uv));
+        return mix(broad + finish(wall), bare, bare_here);
+    }
     // While moving, and for shadows, plain bricks and joints will do.
     if view.stage.y > 0.5 || coarse {
         return mix(-0.013, 0.0, smoothstep(0.0, 0.006, brick.z));
@@ -201,6 +364,17 @@ fn relief(uv: vec2<f32>) -> f32 {
 
 // The finest roughness, too small to shape and only shaded.
 fn tooth(uv: vec2<f32>) -> f32 {
+    if plastered() && fallen(uv) < 0.5 {
+        // The sand in it, hardly any where it is smoothed.
+        let sand = turned(uv * 95.0) * 0.0017 + turned(uv * 260.0 + 4.0) * 0.0008;
+        if style() == SMOOTH {
+            return sand * 0.25;
+        }
+        if style() == ROUGHCAST {
+            return sand * 1.7;
+        }
+        return sand;
+    }
     return turned(uv * 130.0) * 0.0024 + turned(uv * 310.0 + 4.0) * 0.001 - dots(uv, 160.0) * 0.0022;
 }
 
@@ -248,7 +422,13 @@ fn line(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(q - a - (b - a) * along);
 }
 
-// The frame, what opens in it and the bars across the glass.
+// How far open the window now looked at is.
+fn openness_of_window() -> f32 {
+    let which = kind();
+    return view.open[which / 4u][which % 4u];
+}
+
+// The fixed frame and the bars that never move.
 fn joinery(p: vec3<f32>, deep: bool) -> Hit {
     let round = select(0.001, 0.006, deep);
     let outline = shape(p.xy);
@@ -257,36 +437,23 @@ fn joinery(p: vec3<f32>, deep: bool) -> Hit {
     let side = vec3<f32>(abs(p.x) - 0.234, p.y, p.z);
     switch kind() {
         case 0u: {
-            // The upright in the middle, the bar below the top lights, and two
-            // casements with a bar each.
+            // The upright in the middle, the bar below the top lights and
+            // theirs.
             hit = nearer(hit, box_of(p, vec3<f32>(0.0, 0.0, -0.155), vec3<f32>(0.028, 0.64, 0.035), round), PAINT);
             hit = nearer(hit, box_of(p, vec3<f32>(0.0, 0.3, -0.152), vec3<f32>(0.44, 0.026, 0.037), round), PAINT);
-            let lower = box_of(side, vec3<f32>(0.0, -0.183, -0.165), vec3<f32>(0.206, 0.457, 0.025), round);
-            let pane = box_of(side, vec3<f32>(0.0, -0.183, -0.165), vec3<f32>(0.165, 0.416, 0.2), 0.0);
-            hit = nearer(hit, max(lower, -pane), PAINT);
-            hit = nearer(hit, box_of(side, vec3<f32>(0.0, -0.183, -0.168), vec3<f32>(0.17, 0.009, 0.014), 0.003), PAINT);
             hit = nearer(hit, box_of(side, vec3<f32>(0.0, 0.47, -0.168), vec3<f32>(0.009, 0.17, 0.014), 0.003), PAINT);
-            if deep {
-                hit = nearer(hit, box_of(side, vec3<f32>(-0.185, -0.11, -0.13), vec3<f32>(0.008, 0.045, 0.008), 0.007), BRASS);
-            }
         }
         case 1u: {
-            // Two sashes that slide past each other, six panes each.
-            for (var i = 0; i < 2; i++) {
-                let middle = select(-0.32, 0.31, i == 0);
-                let back = select(-0.165, -0.14, i == 0 && deep);
-                let q = p.xy - vec2<f32>(0.0, middle);
-                let sash = rect(q, vec2<f32>(0.445, 0.33));
-                hit = nearer(hit, slab(max(sash, -(sash + 0.045)), p.z, back, 0.018), PAINT);
-                let bars = min(abs(abs(q.x) - 0.135), abs(q.y)) - 0.008;
-                hit = nearer(hit, slab(max(bars, sash), p.z, back, 0.012), PAINT);
-            }
-            if deep {
-                hit = nearer(hit, box_of(p, vec3<f32>(0.0, -0.02, -0.115), vec3<f32>(0.04, 0.012, 0.012), 0.007), BRASS);
-            }
+            // The upper sash stays where it is.
+            let back = select(-0.165, -0.14, deep);
+            let q = p.xy - vec2<f32>(0.0, 0.31);
+            let sash = rect(q, vec2<f32>(0.445, 0.33));
+            hit = nearer(hit, slab(max(sash, -(sash + 0.045)), p.z, back, 0.018), PAINT);
+            let bars = min(abs(abs(q.x) - 0.135), abs(q.y)) - 0.008;
+            hit = nearer(hit, slab(max(bars, sash), p.z, back, 0.012), PAINT);
         }
         case 2u: {
-            // A fanlight of spokes over two tall casements.
+            // A fanlight of spokes over the casements.
             let q = p.xy - vec2<f32>(0.0, 0.25);
             hit = nearer(hit, box_of(p, vec3<f32>(0.0, 0.25, -0.155), vec3<f32>(0.47, 0.03, 0.035), round), PAINT);
             hit = nearer(hit, box_of(p, vec3<f32>(0.0, -0.22, -0.155), vec3<f32>(0.028, 0.46, 0.035), round), PAINT);
@@ -294,19 +461,10 @@ fn joinery(p: vec3<f32>, deep: bool) -> Hit {
             spokes = min(spokes, line(q, vec2<f32>(0.0, 0.2), vec2<f32>(0.0, 0.46)) - 0.01);
             spokes = min(spokes, line(vec2<f32>(abs(q.x), q.y), vec2<f32>(0.141, 0.141), vec2<f32>(0.33, 0.33)) - 0.01);
             hit = nearer(hit, slab(max(spokes, -q.y), p.z, -0.165, 0.016), PAINT);
-            let casement = rect(vec2<f32>(side.x, p.y + 0.22), vec2<f32>(0.206, 0.43));
-            hit = nearer(hit, slab(max(casement, -(casement + 0.04)), p.z, -0.165, 0.022), PAINT);
-            let bars = max(min(abs(p.y + 0.08), abs(p.y + 0.36)) - 0.008, casement);
-            hit = nearer(hit, slab(bars, p.z, -0.168, 0.012), PAINT);
-            if deep {
-                hit = nearer(hit, box_of(side, vec3<f32>(-0.185, -0.22, -0.13), vec3<f32>(0.008, 0.045, 0.008), 0.007), BRASS);
-            }
         }
         case 3u: {
-            // Two small leaded casements, and plank shutters folded back.
+            // Plank shutters folded back beside the middle post.
             hit = nearer(hit, box_of(p, vec3<f32>(0.0, 0.0, -0.155), vec3<f32>(0.025, 0.4, 0.035), round), PAINT);
-            let casement = rect(vec2<f32>(abs(p.x) - 0.195, p.y), vec2<f32>(0.172, 0.4));
-            hit = nearer(hit, slab(max(casement, -(casement + 0.035)), p.z, -0.165, 0.022), PAINT);
             let leaf = vec3<f32>(abs(p.x) - 0.65, p.y, p.z);
             var shutter = box_of(leaf, vec3<f32>(0.0, 0.0, 0.035), vec3<f32>(0.2, 0.47, 0.02), round);
             if deep {
@@ -321,23 +479,153 @@ fn joinery(p: vec3<f32>, deep: bool) -> Hit {
             }
         }
         case 4u: {
-            // Slim metal, one wide light and one narrow.
             hit = nearer(hit, box_of(p, vec3<f32>(0.3, 0.0, -0.155), vec3<f32>(0.018, 0.62, 0.035), 0.002), PAINT);
-            let opening = rect(p.xy - vec2<f32>(0.56, 0.0), vec2<f32>(0.228, 0.605));
-            hit = nearer(hit, slab(max(opening, -(opening + 0.025)), p.z, -0.15, 0.02), PAINT);
-            if deep {
-                hit = nearer(hit, box_of(p, vec3<f32>(0.355, -0.05, -0.12), vec3<f32>(0.007, 0.07, 0.008), 0.003), IRON);
-            }
         }
-        default: {
-            // A round light quartered, with a ring in the middle.
-            var bars = min(abs(p.x), abs(p.y)) - 0.016;
-            bars = max(bars, 0.2 - length(p.xy));
-            bars = min(bars, abs(length(p.xy) - 0.2) - 0.018);
-            hit = nearer(hit, slab(max(bars, outline + width), p.z, -0.16, 0.025), PAINT);
+        default: {}
+    }
+    return hit;
+}
+
+// Takes a part that may have moved if it is the nearest so far, noting where on
+// it the place is.
+fn take(hit: Hit, away: f32, stuff: u32, closed: vec3<f32>) -> Hit {
+    if away < hit.away {
+        part_at = closed;
+        return Hit(away, stuff);
+    }
+    return hit;
+}
+
+// The same for a pane of glass.
+fn glaze(hit: Hit, away: f32, closed: vec3<f32>, normal: vec3<f32>, swung: bool) -> Hit {
+    // Open glass lets light by.
+    if away < hit.away && !(swung && coarse) {
+        part_at = closed;
+        pane_swung = swung;
+        pane_normal = normal;
+        return Hit(away, GLASS);
+    }
+    return hit;
+}
+
+// What opens: casements swung out on their side hinges, a sash slid up, or a
+// round light tipped about its middle. Each is measured where it was when shut.
+fn moving(start: Hit, p: vec3<f32>, deep: bool) -> Hit {
+    var hit = start;
+    let round = select(0.001, 0.006, deep);
+    let far = openness_of_window();
+    let swung = far > 0.001;
+    let which = kind();
+    if which == SASH {
+        let q = p - vec3<f32>(0.0, far * 0.54, 0.0);
+        let flat = q.xy - vec2<f32>(0.0, -0.32);
+        let sash = rect(flat, vec2<f32>(0.445, 0.33));
+        hit = take(hit, slab(max(sash, -(sash + 0.045)), q.z, -0.165, 0.018), PAINT, q);
+        let bars = min(abs(abs(flat.x) - 0.135), abs(flat.y)) - 0.008;
+        hit = take(hit, slab(max(bars, sash), q.z, -0.165, 0.012), PAINT, q);
+        if deep {
+            hit = take(hit, box_of(q, vec3<f32>(0.0, -0.02, -0.14), vec3<f32>(0.04, 0.012, 0.012), 0.007), BRASS, q);
+        }
+        return glaze(hit, slab(sash + 0.04, q.z, -0.17, 0.002), q, vec3<f32>(0.0, 0.0, 1.0), swung);
+    }
+    if which == ROUND {
+        let angle = far * 0.5;
+        let c = cos(angle);
+        let s = sin(angle);
+        let d = p.z + 0.16;
+        let q = vec3<f32>(p.x, p.y * c + d * s, -p.y * s + d * c - 0.16);
+        let radius = length(q.xy);
+        var bars = min(abs(q.x), abs(q.y)) - 0.016;
+        bars = max(bars, 0.2 - radius);
+        bars = min(bars, abs(radius - 0.2) - 0.018);
+        bars = min(max(bars, radius - 0.49), abs(radius - 0.468) - 0.021);
+        hit = take(hit, slab(bars, q.z, -0.16, 0.025), PAINT, q);
+        return glaze(hit, slab(radius - 0.46, q.z, GLASS_AT, 0.002), q, vec3<f32>(0.0, -s, c), swung);
+    }
+    // Hinged at the sides; the modern window has only its narrow light.
+    for (var i = 0; i < 2; i++) {
+        let s = select(-1.0, 1.0, i == 0);
+        if which == MODERN && i == 1 {
+            break;
+        }
+        var hinge = 0.44;
+        var most = 1.45;
+        if which == COTTAGE {
+            hinge = 0.367;
+        } else if which == MODERN {
+            hinge = 0.788;
+            most = 1.15;
+        }
+        let angle = far * most;
+        let c = cos(angle);
+        let t = sin(angle);
+        let x = p.x - s * hinge;
+        let z = p.z + 0.165;
+        let q = vec3<f32>(s * hinge + x * c - s * z * t, p.y, s * x * t + z * c - 0.165);
+        let normal = vec3<f32>(s * t, 0.0, c);
+        let side = vec3<f32>(s * q.x, q.y, q.z);
+        switch which {
+            case 0u: {
+                let at = side - vec3<f32>(0.234, 0.0, 0.0);
+                let lower = box_of(at, vec3<f32>(0.0, -0.183, -0.165), vec3<f32>(0.206, 0.457, 0.025), round);
+                let pane = box_of(at, vec3<f32>(0.0, -0.183, -0.165), vec3<f32>(0.165, 0.416, 0.2), 0.0);
+                hit = take(hit, max(lower, -pane), PAINT, q);
+                hit = take(hit, box_of(at, vec3<f32>(0.0, -0.183, -0.168), vec3<f32>(0.17, 0.009, 0.014), 0.003), PAINT, q);
+                if deep {
+                    hit = take(hit, box_of(at, vec3<f32>(-0.185, -0.11, -0.13), vec3<f32>(0.008, 0.045, 0.008), 0.007), BRASS, q);
+                }
+                hit = glaze(hit, box_of(at, vec3<f32>(0.0, -0.183, -0.168), vec3<f32>(0.17, 0.42, 0.002), 0.0), q, normal, swung);
+            }
+            case 2u: {
+                let at = side - vec3<f32>(0.234, -0.22, 0.0);
+                let casement = rect(at.xy, vec2<f32>(0.206, 0.43));
+                hit = take(hit, slab(max(casement, -(casement + 0.04)), q.z, -0.165, 0.022), PAINT, q);
+                let bars = max(min(abs(q.y + 0.08), abs(q.y + 0.36)) - 0.008, casement);
+                hit = take(hit, slab(bars, q.z, -0.168, 0.012), PAINT, q);
+                if deep {
+                    hit = take(hit, box_of(side, vec3<f32>(0.049, -0.22, -0.13), vec3<f32>(0.008, 0.045, 0.008), 0.007), BRASS, q);
+                }
+                hit = glaze(hit, slab(casement + 0.035, q.z, GLASS_AT, 0.002), q, normal, swung);
+            }
+            case 3u: {
+                let casement = rect(side.xy - vec2<f32>(0.195, 0.0), vec2<f32>(0.172, 0.4));
+                hit = take(hit, slab(max(casement, -(casement + 0.035)), q.z, -0.165, 0.022), PAINT, q);
+                hit = glaze(hit, slab(casement + 0.03, q.z, GLASS_AT, 0.002), q, normal, swung);
+            }
+            default: {
+                let opening = rect(q.xy - vec2<f32>(0.56, 0.0), vec2<f32>(0.228, 0.605));
+                hit = take(hit, slab(max(opening, -(opening + 0.025)), q.z, -0.15, 0.02), PAINT, q);
+                if deep {
+                    hit = take(hit, box_of(q, vec3<f32>(0.355, -0.05, -0.12), vec3<f32>(0.007, 0.07, 0.008), 0.003), IRON, q);
+                }
+                hit = glaze(hit, slab(opening + 0.02, q.z, GLASS_AT, 0.002), q, normal, swung);
+            }
         }
     }
     return hit;
+}
+
+// The glass that never moves: top lights, the fanlight, the upper sash and the
+// wide modern light.
+fn fixed_glass(p: vec3<f32>) -> f32 {
+    let inside = shape(p.xy) + 0.03;
+    switch kind() {
+        case 0u: {
+            return slab(max(inside, 0.29 - p.y), p.z, GLASS_AT, 0.002);
+        }
+        case 1u: {
+            return slab(max(inside, -p.y), p.z, -0.145, 0.002);
+        }
+        case 2u: {
+            return slab(max(inside, 0.25 - p.y), p.z, GLASS_AT, 0.002);
+        }
+        case 4u: {
+            return slab(max(inside, p.x - 0.31), p.z, GLASS_AT, 0.002);
+        }
+        default: {
+            return 1.0;
+        }
+    }
 }
 
 fn scene(at: vec3<f32>) -> Hit {
@@ -367,7 +655,11 @@ fn one_window(p: vec3<f32>) -> Hit {
         }
     }
     // Away from the window there is only wall, and how far off the window is.
-    let window = box_of(p, vec3<f32>(0.0, 0.0, -0.1), vec3<f32>(0.98, 1.02, 0.22), 0.0);
+    let swung = openness_of_window() > 0.0;
+    let out = select(0.12, 0.34, swung);
+    // The foot of a tipped round light goes back into the room.
+    let back = select(0.32, 0.5, swung);
+    let window = box_of(p, vec3<f32>(0.0, 0.0, 0.5 * (out - back)), vec3<f32>(0.98, 1.02, 0.5 * (out + back)), 0.0);
     if window > 0.04 {
         return Hit(min(p.z - face, window), BRICK);
     }
@@ -378,7 +670,8 @@ fn one_window(p: vec3<f32>) -> Hit {
         opening = min(opening, rect(p.xy - vec2<f32>(0.0, foot.y), vec2<f32>(foot.x, 0.08)));
     }
     var reveal = 0.0;
-    if deep && p.z < 0.01 && p.z > -0.2 && abs(opening) < 0.04 {
+    // Plaster is kept whole inside an opening.
+    if deep && !plastered() && p.z < 0.01 && p.z > -0.2 && abs(opening) < 0.04 {
         reveal = relief(vec2<f32>(p.z, p.y));
     }
     var hit = Hit(max(p.z - face, -opening - reveal), BRICK);
@@ -415,9 +708,12 @@ fn one_window(p: vec3<f32>) -> Hit {
     }
     let wood = joinery(p, deep);
     hit = nearer(hit, wood.away, wood.stuff);
-    // The glass.
-    hit = nearer(hit, slab(shape(p.xy) + 0.03, p.z, GLASS_AT, 0.002), GLASS);
-    return hit;
+    // Everything so far stands where it was built.
+    if hit.away < 1.0 {
+        part_at = p;
+    }
+    hit = glaze(hit, fixed_glass(p), p, vec3<f32>(0.0, 0.0, 1.0), false);
+    return moving(hit, p, deep);
 }
 
 fn facing(p: vec3<f32>) -> vec3<f32> {
@@ -631,6 +927,43 @@ fn surface(p: vec3<f32>, middle: vec2<f32>, normal: vec3<f32>, stuff: u32) -> Su
                 mortar *= 1.0 - 0.45 * dots(uv + 1.9, 190.0);
                 out.color = mix(mortar, clay, smoothstep(0.0, 0.004, brick.z + ragged(uv)));
             }
+            if plastered() {
+                var coat = vec3<f32>(0.4);
+                if colored {
+                    let mottle = select(0.2, 0.08, style() == SMOOTH);
+                    coat = plaster_colour() * (1.0 - 0.5 * mottle + mottle * cloudy(wall * 2.2)) * (0.95 + 0.1 * turned(uv * 170.0));
+                    if style() == ROUGHCAST {
+                        // Stones of several colours show in it.
+                        coat = mix(coat, vec3<f32>(0.16, 0.13, 0.1), 0.7 * dots(wall, 70.0));
+                        coat = mix(coat, vec3<f32>(0.75, 0.72, 0.65), 0.6 * dots(wall + 5.5, 55.0));
+                    } else if style() == BLOCKED {
+                        coat *= 0.65 + 0.35 * smoothstep(0.004, 0.018, joints(wall));
+                    } else if style() == WASHED {
+                        // So thin a coat that the brick comes through.
+                        coat = mix(out.color, coat, 0.6 + 0.36 * smoothstep(0.35, 0.65, cloudy(wall * 2.6 + 2.0)));
+                    }
+                    // Arches have a smooth pale surround.
+                    if (kind() == ROUND || (kind() == ARCHED && p.y > 0.25)) && shape(p.xy) < 0.24 && normal.z > 0.7 {
+                        coat = vec3<f32>(0.66, 0.63, 0.55) * (0.95 + 0.1 * cloudy(wall * 6.0));
+                    }
+                }
+                if aged {
+                    // Hair cracks here and there.
+                    let crack = 1.0 - smoothstep(0.001, 0.004, abs(cloudy(wall * 1.4 + 40.0) - 0.5));
+                    coat *= 1.0 - 0.45 * crack * smoothstep(0.52, 0.66, cloudy(wall * 0.8 + 9.0));
+                }
+                // Bare patches are only on the face of the wall.
+                out.color = mix(coat, out.color, fallen(wall) * step(0.7, normal.z));
+                // Oak timbers over the plaster.
+                if style() == TIMBERED && timbers(p.xy) < 0.002 {
+                    out.color = vec3<f32>(0.09);
+                    if colored {
+                        let flat_run = abs(abs(p.y) - 1.15) < 0.08 || abs(p.y + 0.91) < 0.06;
+                        let run = select(vec2<f32>(wall.x * 90.0, wall.y * 6.0), vec2<f32>(wall.x * 6.0, wall.y * 90.0), flat_run);
+                        out.color = mix(vec3<f32>(0.035, 0.018, 0.009), vec3<f32>(0.13, 0.068, 0.032), grain(run + grain(wall * 8.0) * 3.0));
+                    }
+                }
+            }
         }
         case 1u: {
             out.color = vec3<f32>(0.3, 0.3, 0.3);
@@ -691,14 +1024,16 @@ fn surface(p: vec3<f32>, middle: vec2<f32>, normal: vec3<f32>, stuff: u32) -> Su
         out.color *= 1.0 - 0.6 * streak;
         out.color *= 1.0 - 0.3 * smoothstep(0.45, 0.8, cloudy(wall * 2.3 + 11.0));
         // Salts bloom pale here and there.
-        out.color = mix(out.color, vec3<f32>(0.45, 0.42, 0.38), 0.3 * smoothstep(0.66, 0.85, cloudy(wall * 3.7 + 31.0)));
+        let oak = plastered() && style() == TIMBERED && timbers(p.xy) < 0.002;
+        let salt = select(0.3, 0.0, oak);
+        out.color = mix(out.color, vec3<f32>(0.45, 0.42, 0.38), salt * smoothstep(0.66, 0.85, cloudy(wall * 3.7 + 31.0)));
     }
     if stuff == STONE {
         let top = smoothstep(0.5, 0.9, normal.y);
         out.color *= 1.0 - 0.35 * top * cloudy(p.xz * 17.0);
         out.color = mix(out.color, vec3<f32>(0.3, 0.32, 0.18), smoothstep(0.68, 0.8, cloudy(p.xz * 21.0 + p.y * 30.0)) * 0.6);
     }
-    if stuff == BRICK && face_brick(p.xy).z < 0.003 {
+    if stuff == BRICK && !plastered() && face_brick(p.xy).z < 0.003 {
         let damp = exp(-pow((below + 0.95) * 3.0, 2.0)) * smoothstep(0.5, 0.75, cloudy(p.xy * 7.0));
         out.color = mix(out.color, vec3<f32>(0.06, 0.11, 0.025) * (0.5 + grain(p.xy * 300.0)), damp);
     }
@@ -748,7 +1083,14 @@ fn shade(p: vec3<f32>, ray: vec3<f32>, stuff: u32) -> vec3<f32> {
     }
     let normal = facing(p);
     let middle = locate(p.xy);
-    let what = surface(p - vec3<f32>(middle, 0.0), middle, normal, stuff);
+    var on = p - vec3<f32>(middle, 0.0);
+    // Paint weathers with the part it is on, so look once more to know where on
+    // a moved part this is.
+    if (stuff == PAINT || stuff == BRASS) && openness_of_window() > 0.0 {
+        scene(p);
+        on = part_at;
+    }
+    let what = surface(on, middle, normal, stuff);
     let lifted = p + normal * 0.006;
     var bumped = normal;
     if (stuff == BRICK || stuff == STONE) && view.stage.x >= 3.0 {
@@ -775,21 +1117,67 @@ fn shade(p: vec3<f32>, ray: vec3<f32>, stuff: u32) -> vec3<f32> {
 
 fn trace(ray: vec3<f32>) -> vec3<f32> {
     let eye = view.eye.xyz;
-    // Nothing stands further out from the wall than this.
-    var along = max((0.12 - eye.z) / min(ray.z, -0.01), 0.0);
-    for (var i = 0; i < 180; i++) {
+    // Nothing stands further out from the wall than this, open windows
+    // included.
+    let all_open = view.open[0] + view.open[1];
+    let out = select(0.12, 0.36, any(all_open > vec4<f32>(0.0)));
+    var along = max((out - eye.z) / min(ray.z, -0.01), 0.0);
+    // What open glass mirrors on the way, and how much still comes through.
+    var veil = vec3<f32>(0.0);
+    var through = 1.0;
+    for (var i = 0; i < 220; i++) {
         let p = eye + ray * along;
+        // Gone in through an open window.
+        // Nothing swings back further than this.
+        if p.z < -0.45 {
+            let middle = locate(p.xy);
+            let q = p - vec3<f32>(middle, 0.0);
+            if shape(q.xy) < 0.1 {
+                let at_window = q + ray * ((-0.2 - q.z) / ray.z);
+                return veil + through * room(at_window, ray);
+            }
+            break;
+        }
         let hit = scene(p);
         if hit.away < 0.0004 * along {
-            return shade(p, ray, hit.stuff);
+            // The sides of the opening end just behind the frame: further back
+            // is the room.
+            if hit.stuff == BRICK && p.z < -0.22 {
+                let middle = locate(p.xy);
+                let q = p - vec3<f32>(middle, 0.0);
+                if shape(q.xy) < 0.1 {
+                    return veil + through * room(q + ray * ((-0.2 - q.z) / ray.z), ray);
+                }
+            }
+            if hit.stuff == GLASS && pane_swung {
+                if kind() == COTTAGE && leaded(part_at.xy) {
+                    return veil + through * vec3<f32>(0.1, 0.105, 0.11);
+                }
+                let facing_way = dot(ray, pane_normal);
+                let shine = 0.17 + 0.83 * pow(1.0 - clamp(abs(facing_way), 0.0, 1.0), 5.0);
+                let back = reflect(ray, pane_normal * select(1.0, -1.0, facing_way > 0.0));
+                veil += through * shine * mirrored(back);
+                through *= 1.0 - shine;
+                // On past the pane.
+                along += 0.008 / max(abs(facing_way), 0.15);
+                continue;
+            }
+            return veil + through * shade(p, ray, hit.stuff);
         }
         // The relief's edges are steep, so steps are taken short of it.
         along += hit.away * 0.55;
-        if along > 60.0 || p.z < -0.5 {
+        if along > 60.0 {
             break;
         }
     }
-    return sky(ray);
+    return veil + through * sky(ray);
+}
+
+// Whether a place on a leaded light is lead.
+fn leaded(at: vec2<f32>) -> bool {
+    let a = abs(fract((at.x + at.y * 0.72) * 6.5) - 0.5);
+    let b = abs(fract((at.x - at.y * 0.72) * 6.5) - 0.5);
+    return min(a, b) < 0.04;
 }
 
 @vertex
