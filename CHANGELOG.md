@@ -23,6 +23,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 - `furniture_study` draws twenty-four pieces of furniture on a floor, six each for the garden, the house, the office and the lounge, all together or one by one (`D`, `T`), built up in six steps. The fire in the lounge moves, with sparks, embers and flickering light.
 
+### Roof study
+
+- `roof_study` draws eight sorts of roof tile as triangles (plain, fish-scale, slate, cedar
+  shingle, pantile, barrel, Roman and interlocking), each as one tile, a patch on its battens
+  and a whole gabled roof, new, weathered or old.
+
 ### Plant study and garden
 
 - `plant_study` draws 25 kinds of plant built as the leaf study builds its leaves: pot plants,
