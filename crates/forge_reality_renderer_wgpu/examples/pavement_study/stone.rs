@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Paints one paving stone, the joints round it and the edges of its
-//! neighbours: colour, height and how rough the surface is at every point.
-
-/// Pixels along each side of the pictures.
-pub const PICTURE: u32 = 2048;
-/// How far the pictured square reaches from the middle of the stone, which is
-/// itself one unit across.
-pub const REACH: f32 = 0.68;
+//! Paints paving stones and the joints between them: colour, height and how
+//! rough the surface is at every point. Stones are one unit across, and each
+//! differs from the next by where it lies.
 /// The lowest and highest the surface goes, as the pictures store it.
 pub const LOWEST: f32 = -0.05;
 pub const HIGHEST: f32 = 0.02;
@@ -102,17 +97,94 @@ fn step(from: f32, to: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// A leaf that has fallen and lies flat: what it covers of the surface there.
+fn fallen(x: f32, y: f32, under: Point) -> Point {
+    // At most one to a square of this size.
+    const APART: f32 = 0.27;
+    let (column, row) = ((x / APART).floor() as i32, (y / APART).floor() as i32);
+    let mut out = under;
+    for j in row - 1..=row + 1 {
+        for i in column - 1..=column + 1 {
+            // The wind gathers them: many in places and none in others.
+            let drift = noise(i as f32 * APART * 0.9, j as f32 * APART * 0.9, 107);
+            if chance(i, j, 100) > 0.22 * step(0.45, 0.8, drift) + 0.008 {
+                continue;
+            }
+            let middle = [
+                (i as f32 + chance(i, j, 101)) * APART,
+                (j as f32 + chance(i, j, 102)) * APART,
+            ];
+            // The stone first looked at is left clear.
+            if middle[0].abs().max(middle[1].abs()) < 0.75 {
+                continue;
+            }
+            let half = 0.07 + 0.045 * chance(i, j, 103);
+            let (sin, cos) = (chance(i, j, 104) * std::f32::consts::TAU).sin_cos();
+            let (dx, dy) = (x - middle[0], y - middle[1]);
+            // Along and across it, in halves of its length.
+            let u = (dx * cos + dy * sin) / half;
+            let v = (dy * cos - dx * sin) / half;
+            let stalk = (-1.35..-0.9).contains(&u) && v.abs() < 0.025;
+            let teeth = 1.0 + 0.07 * ((u * 26.0).sin().abs() - 0.5);
+            let wide = 0.58 * (1.0 - u * u).max(0.0).powf(0.8) * (1.0 - 0.25 * u) * teeth;
+            if v.abs() >= wide && !stalk {
+                continue;
+            }
+            let kinds = [
+                [0.36, 0.25, 0.05],
+                [0.22, 0.11, 0.035],
+                [0.13, 0.075, 0.035],
+                [0.15, 0.17, 0.045],
+            ];
+            let base = kinds[(chance(i, j, 105) * 3.999) as usize];
+            let blotch = rough_noise(x * 40.0, y * 40.0, 106);
+            let mut color = blend(base, [0.07, 0.035, 0.012], (blotch - 0.5) * 3.5);
+            // The midrib, and veins running from it.
+            let midrib = 1.0 - step(0.01, 0.035, v.abs());
+            let side = ((u - v.abs() * 0.9) * 5.0).fract().abs();
+            let vein = (1.0 - step(0.03, 0.12, side.min(1.0 - side))) * 0.5;
+            color = blend(color, [0.42, 0.33, 0.14], midrib.max(vein) * 0.55);
+            if stalk {
+                color = [0.16, 0.09, 0.03];
+            }
+            // It lies across the joints rather than down into them, its edges
+            // curled up a little.
+            out = Point {
+                height: under.height.max(-0.006) + 0.0028 + v * v * 0.012,
+                color,
+                rough: 0.7,
+            };
+        }
+    }
+    out
+}
+
 /// The surface at a place, as new or after years underfoot.
 fn point(x: f32, y: f32, aged: bool) -> Point {
+    let under = paving(x, y, aged);
+    if aged { fallen(x, y, under) } else { under }
+}
+
+/// The stones and joints themselves.
+fn paving(x: f32, y: f32, aged: bool) -> Point {
     let cell = [x.round() as i32, y.round() as i32];
     let local = [x - cell[0] as f32, y - cell[1] as f32];
     let own = |salt| chance(cell[0], cell[1], salt);
+    let first = cell == [0, 0];
+    // Some stones have been replaced since the rest were laid.
+    let newer = !first && own(93) > 0.84;
+    // No stone is laid quite true: each is shifted and turned a little.
+    let turn = (own(94) - 0.5) * 0.008;
+    let laid = [
+        local[0] - local[1] * turn + (own(95) - 0.5) * 0.007,
+        local[1] + local[0] * turn + (own(96) - 0.5) * 0.007,
+    ];
 
     // How far inside the stone's outline, a little wavy and with its corners
     // rounded and here and there a chip out of an edge.
     let half = 0.5 - JOINT;
     let corner = 0.022;
-    let past = local.map(|value| value.abs() - (half - corner));
+    let past = laid.map(|value| value.abs() - (half - corner));
     let outside = past[0].max(0.0).hypot(past[1].max(0.0)) + past[0].max(past[1]).min(0.0);
     let mut inside = corner - outside;
     inside += (rough_noise(x * 23.0, y * 23.0, 10) - 0.5) * 0.007;
@@ -146,16 +218,26 @@ fn point(x: f32, y: f32, aged: bool) -> Point {
 
     // Cast concrete: cloudy, with a tone of its own for each stone.
     let cloud = rough_noise(x * 4.0, y * 4.0, 40);
-    let tone = 0.88 + 0.24 * own(41);
+    let tone = if newer { 1.18 } else { 0.8 + 0.36 * own(41) };
+    // Some are warmer and some cooler.
+    let warmth = (own(45) - 0.5) * 0.16;
     let mut color = blend(
         [0.23, 0.215, 0.195],
         [0.36, 0.345, 0.315],
         (cloud - 0.3) * 2.2,
     )
     .map(|value| value * tone);
+    color = [
+        color[0] * (1.0 + warmth),
+        color[1],
+        color[2] * (1.0 - warmth),
+    ];
     color = color.map(|value| value * (0.86 + 0.28 * fine) * (0.9 + 0.2 * grit));
-    let tilt = (own(42) - 0.5) * 0.006 * local[0] + (own(43) - 0.5) * 0.006 * local[1];
+    let tilt = (own(42) - 0.5) * 0.01 * local[0] + (own(43) - 0.5) * 0.01 * local[1];
+    // Some have settled and some have been pushed up.
+    let settled = if first { 0.0 } else { (own(46) - 0.5) * 0.009 };
     let mut height = tilt
+        + settled
         + (rough_noise(x * 3.0, y * 3.0, 44) - 0.5) * 0.006
         + (fine - 0.5) * 0.0014
         + (grit - 0.5) * 0.0008;
@@ -188,22 +270,27 @@ fn point(x: f32, y: f32, aged: bool) -> Point {
     }
 
     if aged {
+        // Damp and dirt that lie across several stones at once.
+        let shadowed = step(0.45, 0.72, rough_noise(x * 0.8, y * 0.8, 69));
+        color = blend(color, [0.09, 0.082, 0.065], shadowed * 0.3);
+        // A newer stone has had less time to gather any of this.
+        let years = if newer { 0.25 } else { 1.0 };
         // Worn smooth along the way people walk.
         let worn = step(0.45, 0.7, rough_noise(x * 1.7 + 4.0, y * 1.7, 70));
         rough -= worn * 0.38;
         color = color.map(|value| value * (1.0 + 0.12 * worn));
         // Dirt: broad stains, and grime gathered by the edges.
         let stain = step(0.55, 0.75, rough_noise(x * 3.3, y * 3.3, 71));
-        color = blend(color, [0.10, 0.082, 0.058], stain * 0.55);
+        color = blend(color, [0.10, 0.082, 0.058], stain * 0.55 * years);
         let grime = (1.0 - step(0.0, 0.07, inside)) * rough_noise(x * 30.0, y * 30.0, 72);
-        color = blend(color, [0.055, 0.048, 0.032], grime * 1.1);
+        color = blend(color, [0.055, 0.048, 0.032], grime * 1.1 * years);
         // Specks of oil and whatever else has fallen.
         if let Some((into, pick)) = spots(x * 21.0, y * 21.0, 0.16, 73) {
             let speck = step(0.0, 0.6, into);
             color = blend(color, [0.04, 0.035, 0.03], speck * (0.35 + 0.5 * pick));
         }
         // Chewing gum, trodden flat.
-        if let Some((into, pick)) = spots(x * 6.0 + 0.3, y * 6.0, 0.09, 80) {
+        if let Some((into, pick)) = spots(x * 6.0 + 0.3, y * 6.0, 0.03, 80) {
             let gum = step(0.45, 0.55, into);
             let shade = blend([0.045, 0.043, 0.045], [0.38, 0.35, 0.34], pick * pick);
             color = blend(color, shade.map(|value| value * (0.8 + 0.4 * fine)), gum);
@@ -211,11 +298,24 @@ fn point(x: f32, y: f32, aged: bool) -> Point {
             rough = mix(rough, 0.55, gum);
         }
         // A crack wandering across one corner of some stones, ours among them.
-        if cell == [0, 0] || own(90) > 0.7 {
+        if first || (!newer && own(90) > 0.72) {
+            // Each in its own direction.
+            let quarter = if first { 0 } else { (own(97) * 3.999) as u32 };
+            let [along, over] = match quarter {
+                0 => local,
+                1 => [local[1], -local[0]],
+                2 => [-local[0], -local[1]],
+                _ => [-local[1], local[0]],
+            };
+            let offset = if first { 0.27 } else { 0.08 + 0.26 * own(98) };
             let wander = (rough_noise(x * 7.0, y * 7.0, 91) - 0.5) * 0.12
                 + (noise(x * 45.0, y * 45.0, 92) - 0.5) * 0.012;
-            let line = (local[0] * 0.55 + local[1] * 0.84 - 0.27 + wander).abs();
-            let reach = 1.0 - step(0.25, 0.44, local[0]);
+            let line = (along * 0.55 + over * 0.84 - offset + wander).abs();
+            let reach = if first || own(99) < 0.5 {
+                1.0 - step(0.25, 0.44, along)
+            } else {
+                1.0
+            };
             let crack = (1.0 - step(0.0006, 0.0032, line)) * reach;
             height -= crack * 0.009;
             color = color.map(|value| value * (1.0 - 0.7 * crack));
@@ -247,11 +347,12 @@ fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
-/// Both pictures, painted across all processors.
-pub fn pictures(aged: bool) -> Pictures {
-    let size = PICTURE as usize;
-    let texel = 2.0 * REACH / PICTURE as f32;
-    let place = |i: usize| (i as f32 + 0.5) * texel - REACH;
+/// Both pictures of a square reaching `reach` from the middle of the first
+/// stone, `pixels` along each side, painted across all processors.
+pub fn pictures(aged: bool, pixels: u32, reach: f32) -> Pictures {
+    let size = pixels as usize;
+    let texel = 2.0 * reach / pixels as f32;
+    let place = |i: usize| (i as f32 + 0.5) * texel - reach;
     let mut points = vec![Point::default(); size * size];
     let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
     let rows = size.div_ceil(workers);
@@ -323,10 +424,18 @@ mod tests {
     }
 
     #[test]
+    fn stones_differ() {
+        let tones: Vec<f32> = (-2..=2)
+            .map(|cell| point(cell as f32 + 0.1, 0.1, false).color[1])
+            .collect();
+        assert!(tones.windows(2).all(|pair| pair[0] != pair[1]), "{tones:?}");
+    }
+
+    #[test]
     fn heights_fit_the_picture() {
-        for i in 0..200 {
-            for j in 0..200 {
-                let at = |n: i32| (n as f32 / 199.0 * 2.0 - 1.0) * REACH;
+        for i in 0..600 {
+            for j in 0..600 {
+                let at = |n: i32| (n as f32 / 599.0 * 2.0 - 1.0) * 2.5;
                 let height = point(at(i), at(j), true).height;
                 assert!((LOWEST..=HIGHEST).contains(&height), "{height}");
             }

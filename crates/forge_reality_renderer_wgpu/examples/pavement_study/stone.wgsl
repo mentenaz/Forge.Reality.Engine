@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// One paving stone: a fine grid raised by its picture of heights, lit by the
+// Paving stones: a fine grid raised by its picture of heights, lit by the
 // sun and the sky, with the shadows its own relief throws.
 
 struct View {
@@ -13,6 +13,9 @@ struct View {
     sky_right: vec4<f32>,
     sky_up: vec4<f32>,
     sky_forward: vec4<f32>,
+    // Squares along each side of the grid, and which smaller copy of the
+    // heights tells how high the ground stands round a point.
+    detail: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -22,8 +25,6 @@ struct View {
 @group(0) @binding(4) var relief_old: texture_2d<f32>;
 @group(0) @binding(5) var smoother: sampler;
 
-// Squares along each side of the grid.
-const GRID: u32 = 900u;
 const FLOOR: f32 = -0.11;
 
 fn height_of(stored: f32) -> f32 {
@@ -61,18 +62,19 @@ fn square(index: u32) -> vec2<f32> {
 @vertex
 fn stone_vertex(@builtin(vertex_index) index: u32) -> Drawn {
     let reach = view.stage.y;
+    let grid = u32(view.detail.x);
     let corner = square(index % 6u);
     let number = index / 6u;
     var at: vec2<f32>;
     var side = 0.0;
     var down = false;
-    if number < GRID * GRID {
-        let cell = vec2<f32>(f32(number % GRID), f32(number / GRID));
-        at = ((cell + corner) / f32(GRID) * 2.0 - 1.0) * reach;
+    if number < grid * grid {
+        let cell = vec2<f32>(f32(number % grid), f32(number / grid));
+        at = ((cell + corner) / f32(grid) * 2.0 - 1.0) * reach;
     } else {
         // Then the four sides, down from the edge of the grid.
-        let edge = (number - GRID * GRID) / GRID;
-        let along = ((f32((number - GRID * GRID) % GRID) + corner.x) / f32(GRID) * 2.0 - 1.0) * reach;
+        let edge = (number - grid * grid) / grid;
+        let along = ((f32((number - grid * grid) % grid) + corner.x) / f32(grid) * 2.0 - 1.0) * reach;
         var places = array<vec2<f32>, 4>(
             vec2<f32>(along, reach), vec2<f32>(reach, -along),
             vec2<f32>(-along, -reach), vec2<f32>(-reach, along),
@@ -183,7 +185,7 @@ fn stone_fragment(in: Drawn) -> @location(0) vec4<f32> {
     if stage >= 6.0 {
         shade = sunlit(in.world);
         // Hollows see less of the sky than what stands round them.
-        let around = height_of(relief_at(uv, 5.0).a);
+        let around = height_of(relief_at(uv, view.detail.y).a);
         open = clamp(1.0 + (in.world.y - around) * 38.0, 0.35, 1.1);
     }
 
