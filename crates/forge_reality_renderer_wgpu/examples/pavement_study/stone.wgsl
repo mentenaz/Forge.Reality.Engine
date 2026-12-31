@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One paving stone: a fine grid raised by its picture of heights, lit by the
+// sun and the sky, with the shadows its own relief throws.
+
+struct View {
+    view_projection: mat4x4<f32>,
+    eye: vec4<f32>,
+    // Toward the sun.
+    light: vec4<f32>,
+    // The stage, then the reach of the picture, its lowest and highest height.
+    stage: vec4<f32>,
+    // For the background: what a pixel looks toward.
+    sky_right: vec4<f32>,
+    sky_up: vec4<f32>,
+    sky_forward: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var color_new: texture_2d<f32>;
+@group(0) @binding(2) var relief_new: texture_2d<f32>;
+@group(0) @binding(3) var color_old: texture_2d<f32>;
+@group(0) @binding(4) var relief_old: texture_2d<f32>;
+@group(0) @binding(5) var smoother: sampler;
+
+// Squares along each side of the grid.
+const GRID: u32 = 900u;
+const FLOOR: f32 = -0.11;
+
+fn height_of(stored: f32) -> f32 {
+    return mix(view.stage.z, view.stage.w, stored);
+}
+
+fn relief_at(uv: vec2<f32>, level: f32) -> vec4<f32> {
+    if view.stage.x < 5.0 {
+        return textureSampleLevel(relief_new, smoother, uv, level);
+    }
+    return textureSampleLevel(relief_old, smoother, uv, level);
+}
+
+fn uv_of(at: vec2<f32>) -> vec2<f32> {
+    return at / (2.0 * view.stage.y) + 0.5;
+}
+
+struct Drawn {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    // 1 on the cut sides of the block.
+    @location(1) side: f32,
+};
+
+// The six corners of a square from 0 to 1, turning the right way seen from
+// above.
+fn square(index: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(1.0, 0.0),
+    );
+    return corners[index];
+}
+
+@vertex
+fn stone_vertex(@builtin(vertex_index) index: u32) -> Drawn {
+    let reach = view.stage.y;
+    let corner = square(index % 6u);
+    let number = index / 6u;
+    var at: vec2<f32>;
+    var side = 0.0;
+    var down = false;
+    if number < GRID * GRID {
+        let cell = vec2<f32>(f32(number % GRID), f32(number / GRID));
+        at = ((cell + corner) / f32(GRID) * 2.0 - 1.0) * reach;
+    } else {
+        // Then the four sides, down from the edge of the grid.
+        let edge = (number - GRID * GRID) / GRID;
+        let along = ((f32((number - GRID * GRID) % GRID) + corner.x) / f32(GRID) * 2.0 - 1.0) * reach;
+        var places = array<vec2<f32>, 4>(
+            vec2<f32>(along, reach), vec2<f32>(reach, -along),
+            vec2<f32>(-along, -reach), vec2<f32>(-reach, along),
+        );
+        at = places[edge];
+        side = 1.0;
+        down = corner.y > 0.5;
+    }
+    var height = 0.0;
+    if view.stage.x >= 3.0 {
+        height = height_of(relief_at(uv_of(at), 0.0).a);
+    }
+    if down {
+        height = FLOOR;
+    }
+    var out: Drawn;
+    out.world = vec3<f32>(at.x, height, at.y);
+    out.position = view.view_projection * vec4<f32>(out.world, 1.0);
+    out.side = side;
+    return out;
+}
+
+// How much of the sun gets past the relief to a point, found by walking toward
+// the sun across the heights.
+fn sunlit(at: vec3<f32>) -> f32 {
+    let sun = view.light.xyz;
+    let flat_length = max(length(sun.xz), 0.001);
+    let step_across = sun.xz / flat_length * 0.0022;
+    let climb = sun.y / flat_length * 0.0022;
+    var lit = 1.0;
+    for (var i = 1; i <= 40; i++) {
+        let far = f32(i);
+        let there = at.xz + step_across * far;
+        let ground = height_of(relief_at(uv_of(there), 0.0).a);
+        let over = at.y + 0.0004 + climb * far - ground;
+        lit = min(lit, clamp(0.5 + over / (0.0022 * far * 0.12), 0.0, 1.0));
+    }
+    return lit;
+}
+
+fn soil_chance(cell: vec2<i32>) -> f32 {
+    var n = u32(cell.x) * 0x8da6b343u + u32(cell.y) * 0xd8163841u;
+    n = (n ^ (n >> 13u)) * 0x5bd1e995u;
+    return f32((n ^ (n >> 15u)) & 0xffffu) / 65535.0;
+}
+
+fn soil_noise(at: vec2<f32>) -> f32 {
+    let cell = vec2<i32>(floor(at));
+    let f = fract(at);
+    let s = f * f * (3.0 - 2.0 * f);
+    let low = mix(soil_chance(cell), soil_chance(cell + vec2<i32>(1, 0)), s.x);
+    let high = mix(soil_chance(cell + vec2<i32>(0, 1)), soil_chance(cell + vec2<i32>(1, 1)), s.x);
+    return mix(low, high, s.y);
+}
+
+fn film(color: vec3<f32>) -> vec3<f32> {
+    let c = color * 1.05;
+    return clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn stone_fragment(in: Drawn) -> @location(0) vec4<f32> {
+    let stage = view.stage.x;
+    let sun = vec3<f32>(1.0, 0.93, 0.80) * 2.9;
+    let sky = vec3<f32>(0.36, 0.45, 0.62) * 0.8;
+    let toward_sun = view.light.xyz;
+    let uv = uv_of(in.world.xz);
+    let color_old_here = textureSample(color_old, smoother, uv);
+    let color_new_here = textureSample(color_new, smoother, uv);
+    let relief_old_here = textureSample(relief_old, smoother, uv);
+    let relief_new_here = textureSample(relief_new, smoother, uv);
+    var picture = color_new_here;
+    var relief = relief_new_here;
+    if stage >= 5.0 {
+        picture = color_old_here;
+        relief = relief_old_here;
+    }
+
+    var normal = vec3<f32>(0.0, 1.0, 0.0);
+    if stage >= 3.0 {
+        let across = relief.r * 2.0 - 1.0;
+        let along = relief.g * 2.0 - 1.0;
+        normal = normalize(vec3<f32>(across, relief.b * 2.0 - 1.0, along));
+    }
+
+    if in.side > 0.5 {
+        // The cut through the bed the stones lie on.
+        let at = vec2<f32>(in.world.x + in.world.z, in.world.y);
+        // Each size of lump turned, so that no squares line up.
+        let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+        let lumps = soil_noise(turn * at * 25.0) * 0.45 + soil_noise(turn * turn * at * 80.0) * 0.3
+            + soil_noise(at * 260.0) * 0.25;
+        var soil = mix(vec3<f32>(0.02, 0.014, 0.01), vec3<f32>(0.19, 0.14, 0.095), smoothstep(0.25, 0.75, lumps));
+        // Darker lower down, and pale grit here and there.
+        soil *= 0.6 + 0.4 * smoothstep(FLOOR, 0.0, in.world.y);
+        soil = mix(soil, vec3<f32>(0.21, 0.18, 0.14), smoothstep(0.8, 0.9, soil_noise(turn * at * 110.0 + 7.0)));
+        return vec4<f32>(film(soil), 1.0);
+    }
+
+    // The one grey the town paints its blocks.
+    var albedo = vec3<f32>(0.27, 0.30, 0.38);
+    if stage >= 2.0 {
+        albedo = picture.rgb;
+    }
+
+    var shade = 1.0;
+    var open = 1.0;
+    if stage >= 6.0 {
+        shade = sunlit(in.world);
+        // Hollows see less of the sky than what stands round them.
+        let around = height_of(relief_at(uv, 5.0).a);
+        open = clamp(1.0 + (in.world.y - around) * 38.0, 0.35, 1.1);
+    }
+
+    let facing = max(dot(normal, toward_sun), 0.0);
+    let up = 0.5 + 0.5 * normal.y;
+    var color = albedo * (sky * up * open + sun * facing * shade * 0.55);
+
+    if stage >= 4.0 {
+        let rough = picture.a;
+        let toward_eye = normalize(view.eye.xyz - in.world);
+        let halfway = normalize(toward_eye + toward_sun);
+        let sharp = exp2((1.0 - rough) * 9.0 + 1.0);
+        let gleam = pow(max(dot(normal, halfway), 0.0), sharp) * (sharp + 8.0) / 25.0;
+        let graze = 0.04 + 0.96 * pow(1.0 - max(dot(toward_eye, halfway), 0.0), 5.0);
+        color += sun * facing * shade * gleam * graze;
+        // And a little of the sky, seen at a slant.
+        let slant = pow(1.0 - max(dot(toward_eye, normal), 0.0), 5.0);
+        color += sky * slant * (1.0 - rough) * 0.8 * open;
+    }
+    return vec4<f32>(film(color), 1.0);
+}
+
+@vertex
+fn back_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    var corners = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(corners[index], 1.0, 1.0);
+}
+
+struct Screen {
+    @builtin(position) position: vec4<f32>,
+};
+
+@fragment
+fn back_fragment(in: Screen) -> @location(0) vec4<f32> {
+    let fade = clamp(in.position.y * view.sky_forward.w, 0.0, 1.0);
+    return vec4<f32>(mix(vec3<f32>(0.09, 0.10, 0.12), vec3<f32>(0.015, 0.015, 0.018), fade), 1.0);
+}
