@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A study: how real can one paving stone look, and then a patch of them?
+//! A study: how real can one paving stone look, then a patch of them, then the
+//! street beside them?
 //! Steps toward a lifelike pavement, taken as the leaf study took a leaf before
 //! a tree. It has its own drawing program and touches nothing else.
 //!
 //! `cargo run --release -p forge-reality-renderer-wgpu --example pavement_study`
 //!
 //! Drag to turn it, right-drag to move the sun, scroll to come nearer. Keys 1
-//! to 6 add one thing at a time, T goes between the patch and one stone, B puts
-//! the sun low behind, R starts again.
+//! to 6 add one thing at a time, T goes round the street, the patch and one
+//! stone, B puts the sun low behind, R starts again.
 
 mod stone;
+mod street;
 
 use std::sync::Arc;
 
@@ -27,8 +29,22 @@ const SAMPLES: u32 = 4;
 /// How wide an angle is seen, top to bottom.
 const FIELD: f32 = 0.55;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// What can be looked at: a patch of stones, and one of them close.
-const SUBJECTS: [Subject; 2] = [
+/// What can be looked at: a stretch of street, a patch of stones, and one of
+/// them close.
+const SUBJECTS: [Subject; 3] = [
+    Subject {
+        name: "the street",
+        reach: 2.5,
+        pixels: 4096,
+        grid: 1400,
+        level: 4.0,
+        distance: 10.0,
+        heights: stone::STREET_HEIGHTS,
+        by_road: true,
+        stride: 0.003,
+        view: [0.55, 0.58],
+        sun: [-1.75, 0.55],
+    },
     Subject {
         name: "a patch",
         reach: 2.5,
@@ -36,6 +52,11 @@ const SUBJECTS: [Subject; 2] = [
         grid: 1400,
         level: 4.0,
         distance: 10.5,
+        heights: stone::PAVEMENT_HEIGHTS,
+        by_road: false,
+        stride: 0.0022,
+        view: [0.3, 0.72],
+        sun: [-1.15, 0.5],
     },
     Subject {
         name: "one stone",
@@ -44,6 +65,11 @@ const SUBJECTS: [Subject; 2] = [
         grid: 900,
         level: 5.0,
         distance: 2.9,
+        heights: stone::PAVEMENT_HEIGHTS,
+        by_road: false,
+        stride: 0.0012,
+        view: [0.3, 0.72],
+        sun: [-1.15, 0.5],
     },
 ];
 const STAGES: [&str; 6] = [
@@ -79,6 +105,15 @@ struct Subject {
     level: f32,
     /// How far off it is first seen from.
     distance: f32,
+    /// The lowest and highest it goes.
+    heights: [f32; 2],
+    /// Whether it has a kerb and road.
+    by_road: bool,
+    /// How far apart the steps toward the sun begin, looking for shadows.
+    stride: f32,
+    /// Where it is first seen from and lit from, as turn and height.
+    view: [f32; 2],
+    sun: [f32; 2],
 }
 
 struct Study {
@@ -91,8 +126,10 @@ struct Study {
     format: wgpu::TextureFormat,
     stone: wgpu::RenderPipeline,
     back: wgpu::RenderPipeline,
-    /// The pictures of each thing that can be looked at.
-    bindings: Vec<wgpu::BindGroup>,
+    /// The pictures of each thing that can be looked at, painted when it is
+    /// first asked for.
+    bindings: Vec<Option<wgpu::BindGroup>>,
+    sampler: wgpu::Sampler,
     subject: usize,
     back_bindings: wgpu::BindGroup,
     uniforms: wgpu::Buffer,
@@ -168,7 +205,6 @@ impl Study {
         let stone_pipeline = pipeline("stone_vertex", "stone_fragment");
         let back = pipeline("back_vertex", "back_fragment");
 
-        println!("Painting the stones, which takes a little while...");
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -186,42 +222,6 @@ impl Study {
             binding: 0,
             resource: uniforms.as_entire_binding(),
         };
-        let bindings = SUBJECTS
-            .iter()
-            .map(|subject| {
-                // One painting at a time: each is large and uses every
-                // processor.
-                let pictures: Vec<_> = [false, true]
-                    .into_iter()
-                    .flat_map(|aged| {
-                        let painted = stone::pictures(aged, subject.pixels, subject.reach);
-                        [
-                            (wgpu::TextureFormat::Rgba8UnormSrgb, painted.color),
-                            (wgpu::TextureFormat::Rgba8Unorm, painted.relief),
-                        ]
-                        .map(|(format, pixels)| {
-                            picture(&device, &queue, format, pixels, subject.pixels)
-                        })
-                    })
-                    .collect();
-                let mut entries = vec![whole.clone()];
-                entries.extend(pictures.iter().zip(1..).map(|(view, binding)| {
-                    wgpu::BindGroupEntry {
-                        binding,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    }
-                }));
-                entries.push(wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                });
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("pavement_study_bindings"),
-                    layout: &stone_pipeline.get_bind_group_layout(0),
-                    entries: &entries,
-                })
-            })
-            .collect();
         let back_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pavement_study_background_bindings"),
             layout: &back.get_bind_group_layout(0),
@@ -229,7 +229,7 @@ impl Study {
         });
         let targets = targets(&device, &configuration, format);
         println!("Drag: turn | Right drag: sun | Scroll: nearer | Keys 1-6: add detail");
-        println!("T: patch or one stone | B: sun low behind | R: start again | Esc: close");
+        println!("T: street, patch or one stone | B: sun low behind | R: start again | Esc: close");
         println!("Drawing on {}", adapter.get_info().name);
         let mut study = Self {
             window,
@@ -240,7 +240,8 @@ impl Study {
             format,
             stone: stone_pipeline,
             back,
-            bindings,
+            bindings: SUBJECTS.iter().map(|_| None).collect(),
+            sampler,
             subject: 0,
             back_bindings,
             uniforms,
@@ -252,13 +253,62 @@ impl Study {
             pointer: [0.0; 2],
             held: None,
         };
+        study.paint();
         study.reset();
         Ok(study)
     }
 
+    /// Paints the pictures of what is looked at, the first time it is.
+    fn paint(&mut self) {
+        let subject = &SUBJECTS[self.subject];
+        if self.bindings[self.subject].is_some() {
+            return;
+        }
+        self.window
+            .set_title(&format!("Pavement study - painting {}...", subject.name));
+        println!("Painting {}...", subject.name);
+        // One painting at a time: each is large and uses every processor.
+        let pictures: Vec<_> = [false, true]
+            .into_iter()
+            .flat_map(|aged| {
+                let painted = stone::pictures(aged, subject.pixels, subject.reach, subject.by_road);
+                [
+                    (wgpu::TextureFormat::Rgba8UnormSrgb, painted.color),
+                    (wgpu::TextureFormat::Rgba8Unorm, painted.relief),
+                ]
+                .map(|(format, pixels)| {
+                    picture(&self.device, &self.queue, format, pixels, subject.pixels)
+                })
+            })
+            .collect();
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: self.uniforms.as_entire_binding(),
+        }];
+        entries.extend(
+            pictures
+                .iter()
+                .zip(1..)
+                .map(|(view, binding)| wgpu::BindGroupEntry {
+                    binding,
+                    resource: wgpu::BindingResource::TextureView(view),
+                }),
+        );
+        entries.push(wgpu::BindGroupEntry {
+            binding: 5,
+            resource: wgpu::BindingResource::Sampler(&self.sampler),
+        });
+        let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pavement_study_bindings"),
+            layout: &self.stone.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        self.bindings[self.subject] = Some(bindings);
+    }
+
     fn reset(&mut self) {
-        self.view = [0.3, 0.72];
-        self.sun = [-1.15, 0.5];
+        self.view = SUBJECTS[self.subject].view;
+        self.sun = SUBJECTS[self.subject].sun;
         self.distance = SUBJECTS[self.subject].distance;
         self.set_stage(STAGES.len());
     }
@@ -297,6 +347,9 @@ impl Study {
         let eye = direction(self.view).map(|value| value * self.distance);
         let [right, up, forward] = basis(eye);
         let subject = &SUBJECTS[self.subject];
+        let Some(bindings) = &self.bindings[self.subject] else {
+            return;
+        };
         let uniforms = Uniforms {
             view_projection: view_projection(eye, aspect),
             eye: [eye[0], eye[1], eye[2], 1.0],
@@ -307,8 +360,8 @@ impl Study {
             stage: [
                 self.stage as f32,
                 subject.reach,
-                stone::LOWEST,
-                stone::HIGHEST,
+                subject.heights[0],
+                subject.heights[1],
             ],
             sky_right: [right[0], right[1], right[2], 0.0],
             sky_up: [up[0], up[1], up[2], 0.0],
@@ -318,7 +371,12 @@ impl Study {
                 forward[2],
                 1.0 / self.configuration.height as f32,
             ],
-            detail: [subject.grid as f32, subject.level, 0.0, 0.0],
+            detail: [
+                subject.grid as f32,
+                subject.level,
+                subject.stride,
+                f32::from(u8::from(subject.by_road)),
+            ],
         };
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -357,7 +415,7 @@ impl Study {
             pass.set_bind_group(0, &self.back_bindings, &[]);
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.stone);
-            pass.set_bind_group(0, &self.bindings[self.subject], &[]);
+            pass.set_bind_group(0, bindings, &[]);
             // The grid's squares and its four sides, two triangles each.
             let grid = subject.grid;
             pass.draw(0..(grid * grid + 4 * grid) * 6, 0..1);
@@ -406,6 +464,7 @@ impl Study {
                     Key::Character(key) if key.eq_ignore_ascii_case("r") => self.reset(),
                     Key::Character(key) if key.eq_ignore_ascii_case("t") => {
                         self.subject = (self.subject + 1) % SUBJECTS.len();
+                        self.paint();
                         self.reset();
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("b") => {

@@ -2,12 +2,15 @@
 //! Paints paving stones and the joints between them: colour, height and how
 //! rough the surface is at every point. Stones are one unit across, and each
 //! differs from the next by where it lies.
-/// The lowest and highest the surface goes, as the pictures store it.
-pub const LOWEST: f32 = -0.05;
-pub const HIGHEST: f32 = 0.02;
+use crate::street;
+
+/// The lowest and highest the surface goes, as the pictures store it: of the
+/// pavement alone, and with the road below it.
+pub const PAVEMENT_HEIGHTS: [f32; 2] = [-0.05, 0.02];
+pub const STREET_HEIGHTS: [f32; 2] = [-0.31, 0.02];
 
 /// Half the width of the gap between two stones.
-const JOINT: f32 = 0.009;
+pub const JOINT: f32 = 0.009;
 
 /// A picture of the colour, with how rough it is alongside, and one of which
 /// way the surface faces, with its height alongside.
@@ -18,13 +21,13 @@ pub struct Pictures {
 
 /// One point of the surface.
 #[derive(Clone, Copy, Default)]
-struct Point {
-    height: f32,
-    color: [f32; 3],
-    rough: f32,
+pub struct Point {
+    pub height: f32,
+    pub color: [f32; 3],
+    pub rough: f32,
 }
 
-fn chance(x: i32, y: i32, salt: u32) -> f32 {
+pub fn chance(x: i32, y: i32, salt: u32) -> f32 {
     let mut n = (x as u32)
         .wrapping_mul(0x8da6_b343)
         .wrapping_add((y as u32).wrapping_mul(0xd816_3841))
@@ -34,7 +37,7 @@ fn chance(x: i32, y: i32, salt: u32) -> f32 {
 }
 
 /// Smooth noise from 0 to 1.
-fn noise(x: f32, y: f32, salt: u32) -> f32 {
+pub fn noise(x: f32, y: f32, salt: u32) -> f32 {
     let (left, low) = (x.floor(), y.floor());
     let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
     let (u, v) = (smooth(x - left), smooth(y - low));
@@ -45,7 +48,7 @@ fn noise(x: f32, y: f32, salt: u32) -> f32 {
 }
 
 /// Noise with finer noise on it, around 0.5.
-fn rough_noise(x: f32, y: f32, salt: u32) -> f32 {
+pub fn rough_noise(x: f32, y: f32, salt: u32) -> f32 {
     let mut sum = 0.0;
     let mut share = 0.5;
     let mut scale = 1.0;
@@ -59,7 +62,7 @@ fn rough_noise(x: f32, y: f32, salt: u32) -> f32 {
 
 /// Scattered round spots: how far into the nearest one, from 0 at its rim to 1
 /// at its middle, and a number of its own.
-fn spots(x: f32, y: f32, share: f32, salt: u32) -> Option<(f32, f32)> {
+pub fn spots(x: f32, y: f32, share: f32, salt: u32) -> Option<(f32, f32)> {
     let (column, row) = (x.floor() as i32, y.floor() as i32);
     let mut best: Option<(f32, f32)> = None;
     for j in row - 1..=row + 1 {
@@ -83,22 +86,22 @@ fn spots(x: f32, y: f32, share: f32, salt: u32) -> Option<(f32, f32)> {
     best
 }
 
-fn mix(a: f32, b: f32, t: f32) -> f32 {
+pub fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn blend(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub fn blend(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [0, 1, 2].map(|i| mix(a[i], b[i], t))
 }
 
-fn step(from: f32, to: f32, x: f32) -> f32 {
+pub fn step(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
 /// A leaf that has fallen and lies flat: what it covers of the surface there.
-fn fallen(x: f32, y: f32, under: Point) -> Point {
+fn fallen(x: f32, y: f32, under: Point, by_road: bool) -> Point {
     // At most one to a square of this size.
     const APART: f32 = 0.27;
     let (column, row) = ((x / APART).floor() as i32, (y / APART).floor() as i32);
@@ -107,7 +110,11 @@ fn fallen(x: f32, y: f32, under: Point) -> Point {
         for i in column - 1..=column + 1 {
             // The wind gathers them: many in places and none in others.
             let drift = noise(i as f32 * APART * 0.9, j as f32 * APART * 0.9, 107);
-            if chance(i, j, 100) > 0.22 * step(0.45, 0.8, drift) + 0.008 {
+            let row_at = (j as f32 + 0.5) * APART;
+            // The gutter catches them.
+            let caught = by_road && (street::FACE[1]..street::GUTTER + 0.15).contains(&row_at);
+            let share = 0.22 * step(0.45, 0.8, drift) + if caught { 0.4 } else { 0.008 };
+            if chance(i, j, 100) > share {
                 continue;
             }
             let middle = [
@@ -116,6 +123,10 @@ fn fallen(x: f32, y: f32, under: Point) -> Point {
             ];
             // The stone first looked at is left clear.
             if middle[0].abs().max(middle[1].abs()) < 0.75 {
+                continue;
+            }
+            // Flat leaves cannot hang over the kerb's edge.
+            if by_road && (street::FACE[0] - 0.14..street::FACE[1] + 0.11).contains(&middle[1]) {
                 continue;
             }
             let half = 0.07 + 0.045 * chance(i, j, 103);
@@ -149,8 +160,13 @@ fn fallen(x: f32, y: f32, under: Point) -> Point {
             }
             // It lies across the joints rather than down into them, its edges
             // curled up a little.
+            let ground = if by_road && y > street::FACE[0] {
+                street::level(y)
+            } else {
+                0.0
+            };
             out = Point {
-                height: under.height.max(-0.006) + 0.0028 + v * v * 0.012,
+                height: under.height.max(ground - 0.006) + 0.0028 + v * v * 0.012,
                 color,
                 rough: 0.7,
             };
@@ -160,9 +176,19 @@ fn fallen(x: f32, y: f32, under: Point) -> Point {
 }
 
 /// The surface at a place, as new or after years underfoot.
-fn point(x: f32, y: f32, aged: bool) -> Point {
-    let under = paving(x, y, aged);
-    if aged { fallen(x, y, under) } else { under }
+fn point(x: f32, y: f32, aged: bool, by_road: bool) -> Point {
+    let under = if !by_road || y < street::KERB {
+        paving(x, y, aged)
+    } else if y < street::FACE[1] {
+        street::kerb(x, y, aged)
+    } else {
+        street::road(x, y, aged)
+    };
+    if aged {
+        fallen(x, y, under, by_road)
+    } else {
+        under
+    }
 }
 
 /// The stones and joints themselves.
@@ -348,8 +374,14 @@ fn byte(value: f32) -> u8 {
 }
 
 /// Both pictures of a square reaching `reach` from the middle of the first
-/// stone, `pixels` along each side, painted across all processors.
-pub fn pictures(aged: bool, pixels: u32, reach: f32) -> Pictures {
+/// stone, `pixels` along each side, painted across all processors. With
+/// `by_road` the near part of the square is kerb and road.
+pub fn pictures(aged: bool, pixels: u32, reach: f32, by_road: bool) -> Pictures {
+    let [lowest, highest] = if by_road {
+        STREET_HEIGHTS
+    } else {
+        PAVEMENT_HEIGHTS
+    };
     let size = pixels as usize;
     let texel = 2.0 * reach / pixels as f32;
     let place = |i: usize| (i as f32 + 0.5) * texel - reach;
@@ -361,7 +393,7 @@ pub fn pictures(aged: bool, pixels: u32, reach: f32) -> Pictures {
             scope.spawn(move || {
                 for (i, out) in part.iter_mut().enumerate() {
                     let row = band * rows + i / size;
-                    *out = point(place(i % size), place(row), aged);
+                    *out = point(place(i % size), place(row), aged, by_road);
                 }
             });
         }
@@ -382,7 +414,7 @@ pub fn pictures(aged: bool, pixels: u32, reach: f32) -> Pictures {
             relief.push(byte(normal[0] / length * 0.5 + 0.5));
             relief.push(byte(normal[2] / length * 0.5 + 0.5));
             relief.push(byte(normal[1] / length * 0.5 + 0.5));
-            relief.push(byte((here.height - LOWEST) / (HIGHEST - LOWEST)));
+            relief.push(byte((here.height - lowest) / (highest - lowest)));
         }
     }
     Pictures { color, relief }
@@ -417,27 +449,38 @@ mod tests {
     #[test]
     fn the_joint_lies_below_the_stone() {
         for aged in [false, true] {
-            let stone = point(0.1, -0.2, aged).height;
-            let joint = point(0.5, -0.2, aged).height;
+            let stone = point(0.1, -0.2, aged, false).height;
+            let joint = point(0.5, -0.2, aged, false).height;
             assert!(joint < stone - 0.01, "{joint} {stone}");
+        }
+    }
+
+    #[test]
+    fn the_road_lies_below_the_kerb() {
+        for aged in [false, true] {
+            let kerb = point(0.0, 0.65, aged, true).height;
+            let road = point(0.0, 1.6, aged, true).height;
+            assert!(road < kerb - 0.15, "{road} {kerb}");
         }
     }
 
     #[test]
     fn stones_differ() {
         let tones: Vec<f32> = (-2..=2)
-            .map(|cell| point(cell as f32 + 0.1, 0.1, false).color[1])
+            .map(|cell| point(cell as f32 + 0.1, 0.1, false, false).color[1])
             .collect();
         assert!(tones.windows(2).all(|pair| pair[0] != pair[1]), "{tones:?}");
     }
 
     #[test]
     fn heights_fit_the_picture() {
-        for i in 0..600 {
-            for j in 0..600 {
-                let at = |n: i32| (n as f32 / 599.0 * 2.0 - 1.0) * 2.5;
-                let height = point(at(i), at(j), true).height;
-                assert!((LOWEST..=HIGHEST).contains(&height), "{height}");
+        for (by_road, [lowest, highest]) in [(false, PAVEMENT_HEIGHTS), (true, STREET_HEIGHTS)] {
+            for i in 0..600 {
+                for j in 0..600 {
+                    let at = |n: i32| (n as f32 / 599.0 * 2.0 - 1.0) * 2.5;
+                    let height = point(at(i), at(j), true, by_road).height;
+                    assert!((lowest..=highest).contains(&height), "{height}");
+                }
             }
         }
     }

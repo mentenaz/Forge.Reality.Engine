@@ -13,8 +13,9 @@ struct View {
     sky_right: vec4<f32>,
     sky_up: vec4<f32>,
     sky_forward: vec4<f32>,
-    // Squares along each side of the grid, and which smaller copy of the
-    // heights tells how high the ground stands round a point.
+    // Squares along each side of the grid, which smaller copy of the heights
+    // tells how high the ground stands round a point, how far apart the steps
+    // toward the sun begin, and 1 with a road.
     detail: vec4<f32>,
 };
 
@@ -25,7 +26,14 @@ struct View {
 @group(0) @binding(4) var relief_old: texture_2d<f32>;
 @group(0) @binding(5) var smoother: sampler;
 
-const FLOOR: f32 = -0.11;
+// Where the kerb's upright face begins and ends, as the pictures have it.
+const FACE_FROM: f32 = 0.8;
+const FACE_TO: f32 = 0.84;
+
+// How far down the cut sides of the block go.
+fn floor_level() -> f32 {
+    return view.stage.z - 0.07;
+}
 
 fn height_of(stored: f32) -> f32 {
     return mix(view.stage.z, view.stage.w, stored);
@@ -88,7 +96,7 @@ fn stone_vertex(@builtin(vertex_index) index: u32) -> Drawn {
         height = height_of(relief_at(uv_of(at), 0.0).a);
     }
     if down {
-        height = FLOOR;
+        height = floor_level();
     }
     var out: Drawn;
     out.world = vec3<f32>(at.x, height, at.y);
@@ -102,15 +110,16 @@ fn stone_vertex(@builtin(vertex_index) index: u32) -> Drawn {
 fn sunlit(at: vec3<f32>) -> f32 {
     let sun = view.light.xyz;
     let flat_length = max(length(sun.xz), 0.001);
-    let step_across = sun.xz / flat_length * 0.0022;
-    let climb = sun.y / flat_length * 0.0022;
+    let toward = sun.xz / flat_length;
+    let climb = sun.y / flat_length;
     var lit = 1.0;
     for (var i = 1; i <= 40; i++) {
-        let far = f32(i);
-        let there = at.xz + step_across * far;
+        // Short steps close by, for fine relief, and longer ones further out.
+        let far = view.detail.z * f32(i) * (1.0 + f32(i) * 0.05);
+        let there = at.xz + toward * far;
         let ground = height_of(relief_at(uv_of(there), 0.0).a);
         let over = at.y + 0.0004 + climb * far - ground;
-        lit = min(lit, clamp(0.5 + over / (0.0022 * far * 0.12), 0.0, 1.0));
+        lit = min(lit, clamp(0.5 + over / (far * 0.12), 0.0, 1.0));
     }
     return lit;
 }
@@ -142,8 +151,13 @@ fn stone_fragment(in: Drawn) -> @location(0) vec4<f32> {
     let sky = vec3<f32>(0.36, 0.45, 0.62) * 0.8;
     let toward_sun = view.light.xyz;
     let uv = uv_of(in.world.xz);
-    let color_old_here = textureSample(color_old, smoother, uv);
-    let color_new_here = textureSample(color_new, smoother, uv);
+    // The pictures are painted from above and so have nothing for the kerb's
+    // face: it borrows from the kerb's top, as if folded down from it.
+    let road = view.detail.w > 0.5;
+    let face = road && in.world.z > FACE_FROM && in.world.z < FACE_TO && stage >= 3.0;
+    let painted = select(in.world.xz, vec2<f32>(in.world.x, FACE_FROM - 0.04 + in.world.y), face);
+    let color_old_here = textureSample(color_old, smoother, uv_of(painted));
+    let color_new_here = textureSample(color_new, smoother, uv_of(painted));
     let relief_old_here = textureSample(relief_old, smoother, uv);
     let relief_new_here = textureSample(relief_new, smoother, uv);
     var picture = color_new_here;
@@ -169,15 +183,23 @@ fn stone_fragment(in: Drawn) -> @location(0) vec4<f32> {
             + soil_noise(at * 260.0) * 0.25;
         var soil = mix(vec3<f32>(0.02, 0.014, 0.01), vec3<f32>(0.19, 0.14, 0.095), smoothstep(0.25, 0.75, lumps));
         // Darker lower down, and pale grit here and there.
-        soil *= 0.6 + 0.4 * smoothstep(FLOOR, 0.0, in.world.y);
+        soil *= 0.6 + 0.4 * smoothstep(floor_level(), 0.0, in.world.y);
         soil = mix(soil, vec3<f32>(0.21, 0.18, 0.14), smoothstep(0.8, 0.9, soil_noise(turn * at * 110.0 + 7.0)));
         return vec4<f32>(film(soil), 1.0);
     }
 
     // The one grey the town paints its blocks.
     var albedo = vec3<f32>(0.27, 0.30, 0.38);
+    if road && in.world.z > FACE_TO {
+        // And the darker one of its streets.
+        albedo = vec3<f32>(0.042, 0.05, 0.072);
+    }
     if stage >= 2.0 {
         albedo = picture.rgb;
+    }
+    if face && stage >= 5.0 {
+        // Grime splashed up from the gutter.
+        albedo *= mix(0.45, 1.0, smoothstep(-0.2, -0.07, in.world.y));
     }
 
     var shade = 1.0;
