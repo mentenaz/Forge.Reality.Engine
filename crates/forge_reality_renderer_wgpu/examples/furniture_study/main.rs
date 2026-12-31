@@ -97,7 +97,7 @@ const STAGES: [&str; 6] = [
     "5: with years of use",
     "6: with shadows and the dimness of corners",
 ];
-const SHADER: &str = include_str!("furniture.wgsl");
+const SHADER: &str = concat!(include_str!("furniture.wgsl"), include_str!("pieces.wgsl"));
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]

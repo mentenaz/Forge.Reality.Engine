@@ -14,7 +14,7 @@ const FRENCH: u32 = 5u;
 
 // Whether doors are shown, and not windows.
 fn doors() -> bool {
-    return view.up.w > 0.5;
+    return as_door;
 }
 
 // How far a place on the wall is outside the doorway. All stand on a

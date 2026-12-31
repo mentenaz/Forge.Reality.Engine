@@ -23,6 +23,14 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 - `furniture_study` draws twenty-four pieces of furniture on a floor, six each for the garden, the house, the office and the lounge, all together or one by one (`D`, `T`), built up in six steps. The fire in the lounge moves, with sparks, embers and flickering light.
 
+### Building
+
+- `building` puts the study's windows and doors into a small one-room cottage with no roof yet; click to open or shut them, and `P` changes the walls from brick to plaster. It is furnished with pieces from the furniture study.
+- `building_triangles` is the same cottage drawn as triangles, with a map of the sun's
+  shadows, to compare the two ways; its title says how long each picture took.
+- In both, `Tab` walks about the cottage (`W A S D`, `Shift` runs): walls, shut doors and
+  furniture are in the way, and open doors let you through.
+
 ### Building study
 
 - `cargo run --release -p forge-reality-renderer-wgpu --example building_study` shows a window

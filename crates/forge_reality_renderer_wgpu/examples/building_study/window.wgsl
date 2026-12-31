@@ -90,6 +90,16 @@ var<private> pane_swung: bool;
 var<private> pane_normal: vec3<f32>;
 // Set while looking for shadows, which need no fine detail.
 var<private> coarse: bool;
+// What follows lets another program set these windows and doors into walls of
+// its own. Whether the opening looked at holds a door, and how far it is open.
+var<private> as_door: bool;
+var<private> far_open: f32;
+// Whether the wall ends somewhere, and there how far outside it the place is:
+// behind it, past its end or over its top. Else it goes on for ever.
+var<private> bounded: bool;
+var<private> wall_cut: f32;
+// Whether shadows pass through shut glass as well as open.
+var<private> clear_glass: bool;
 
 fn kind() -> u32 {
     return shown;
@@ -98,15 +108,18 @@ fn kind() -> u32 {
 // Picks the window a place on the wall belongs to, and says where its middle
 // is. With all of them shown there are two rows of three.
 fn locate(q: vec2<f32>) -> vec2<f32> {
+    as_door = view.up.w > 0.5;
     let asked = u32(view.stage.z);
     if asked != ALL {
         shown = asked;
+        far_open = view.open[shown / 4u][shown % 4u];
         offset = vec2<f32>(0.0);
         return offset;
     }
     let column = clamp(floor(q.x / (2.0 * CELL.x) + 1.5), 0.0, 2.0);
     let lower = q.y < 0.0;
     shown = u32(column) + select(0u, 3u, lower);
+    far_open = view.open[shown / 4u][shown % 4u];
     offset = vec2<f32>((column - 1.0) * 2.0 * CELL.x, select(CELL.y, -CELL.y, lower));
     return offset;
 }
@@ -440,8 +453,7 @@ fn line(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 
 // How far open the window now looked at is.
 fn openness_of_window() -> f32 {
-    let which = kind();
-    return view.open[which / 4u][which % 4u];
+    return far_open;
 }
 
 // The fixed frame and the bars that never move.
@@ -515,7 +527,7 @@ fn take(hit: Hit, away: f32, stuff: u32, closed: vec3<f32>) -> Hit {
 // The same for a pane of glass.
 fn glaze(hit: Hit, away: f32, closed: vec3<f32>, normal: vec3<f32>, swung: bool) -> Hit {
     // Open glass lets light by.
-    if away < hit.away && !(swung && coarse) {
+    if away < hit.away && !((swung || clear_glass) && coarse) {
         part_at = closed;
         pane_swung = swung;
         pane_normal = normal;
@@ -687,8 +699,12 @@ fn one_window(p: vec3<f32>) -> Hit {
         wide = 1.18;
     }
     let window = box_of(p, vec3<f32>(0.0, 0.0, 0.5 * (front - back)), vec3<f32>(wide, tall, 0.5 * (front + back)), 0.0);
-    if window > 0.04 {
-        return Hit(min(p.z - face, window), BRICK);
+    var solid = p.z - face;
+    if bounded {
+        solid = max(solid, wall_cut);
+    }
+    if window > select(0.04, 0.4, bounded && coarse) {
+        return Hit(min(solid, window), BRICK);
     }
     // The wall, with the opening cut out of it, down behind the sill.
     let foot = footing();
@@ -701,7 +717,7 @@ fn one_window(p: vec3<f32>) -> Hit {
     if deep && !plastered() && p.z < 0.01 && p.z > -0.2 && abs(opening) < 0.04 {
         reveal = relief(vec2<f32>(p.z, p.y));
     }
-    var hit = Hit(max(p.z - face, -opening - reveal), BRICK);
+    var hit = Hit(max(solid, -opening - reveal), BRICK);
     // Behind the frame the opening goes on into the room.
     if p.z < -0.21 && opening < 0.02 {
         hit.away = max(hit.away, 0.01);
@@ -1279,6 +1295,8 @@ fn window_vertex(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<
 
 @fragment
 fn window_fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    // Needed before the first place is looked at.
+    as_door = view.up.w > 0.5;
     let size = vec2<f32>(view.light.w, view.eye.w);
     var color = vec3<f32>(0.0);
     // Four looks through each pixel, so edges are smooth; one while moving.

@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The cottage drawn as triangles: brick, plaster, wood and cloth worked out on
+// their faces, a sun with a map of its shadows, and a sky.
+
+struct Uniforms {
+    // From the world to the screen, and to the sun's map of shadows.
+    screen: mat4x4<f32>,
+    shadow: mat4x4<f32>,
+    // The eye; then the way to the sun.
+    eye: vec4<f32>,
+    sun: vec4<f32>,
+    // The ways of the screen, right and up scaled to reach its edges.
+    right: vec4<f32>,
+    up: vec4<f32>,
+    forward: vec4<f32>,
+    // In x the finish of the walls, 0 for brick.
+    finish: vec4<f32>,
+    // Where each moving part now is.
+    parts: array<mat4x4<f32>, 16>,
+};
+
+@group(0) @binding(0) var<uniform> view: Uniforms;
+@group(0) @binding(1) var shadows: texture_depth_2d;
+@group(0) @binding(2) var compare: sampler_comparison;
+
+const WOOD: u32 = 1u;
+const CLOTH: u32 = 2u;
+const SHINY: u32 = 3u;
+const WALL: u32 = 4u;
+const STONE: u32 = 5u;
+const PAINT: u32 = 6u;
+const LEADED: u32 = 8u;
+const GROUND: u32 = 9u;
+const BOARDS: u32 = 10u;
+const RUG: u32 = 11u;
+
+const HALF_WIDTH: f32 = 2.844;
+const HALF_DEPTH: f32 = 2.133;
+const THICK: f32 = 0.25;
+const WINDOW_AT: f32 = 1.392;
+const DOOR_AT: f32 = 1.044;
+
+struct Corner {
+    @builtin(position) screen: vec4<f32>,
+    // Where it is now, and where it was built, which its pattern stays with.
+    @location(0) world: vec3<f32>,
+    @location(1) built: vec3<f32>,
+    @location(2) normal: vec3<f32>,
+    @location(3) built_normal: vec3<f32>,
+    @location(4) color: vec3<f32>,
+    @location(5) @interpolate(flat) look: u32,
+};
+
+@vertex
+fn solid_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec3<f32>,
+    @location(3) look: u32,
+) -> Corner {
+    let part = view.parts[look >> 8u];
+    let world = (part * vec4<f32>(position, 1.0)).xyz;
+    let turned = (part * vec4<f32>(normal, 0.0)).xyz;
+    return Corner(view.screen * vec4<f32>(world, 1.0), world, position, turned, normal, color, look & 255u);
+}
+
+@vertex
+fn shadow_vertex(
+    @location(0) position: vec3<f32>,
+    @location(3) look: u32,
+) -> @builtin(position) vec4<f32> {
+    return view.shadow * view.parts[look >> 8u] * vec4<f32>(position, 1.0);
+}
+
+fn chance(at: vec2<f32>) -> f32 {
+    var p = fract(vec3<f32>(at.xyx) * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+fn grain(at: vec2<f32>) -> f32 {
+    let cell = floor(at);
+    let t = fract(at);
+    let s = t * t * (3.0 - 2.0 * t);
+    return mix(
+        mix(chance(cell), chance(cell + vec2<f32>(1.0, 0.0)), s.x),
+        mix(chance(cell + vec2<f32>(0.0, 1.0)), chance(cell + vec2<f32>(1.0, 1.0)), s.x),
+        s.y,
+    );
+}
+
+fn cloudy(at: vec2<f32>) -> f32 {
+    return grain(at) * 0.55 + grain(at * 2.13 + 7.1) * 0.3 + grain(at * 4.71 + 3.7) * 0.15;
+}
+
+// The two directions along a face, for laying patterns on it.
+fn on_face(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
+    if abs(n.x) > 0.7 {
+        return vec2<f32>(p.z, p.y);
+    }
+    if abs(n.y) > 0.7 {
+        return p.xz;
+    }
+    return p.xy;
+}
+
+struct Surface {
+    color: vec3<f32>,
+    shine: f32,
+    // How far the face is tipped from its true way, along and up it.
+    tip: vec2<f32>,
+};
+
+const BRICK_SIZE: vec2<f32> = vec2<f32>(0.237, 0.087);
+
+// How far from a joint a place on the brickwork is, and which brick.
+fn brick_at(uv: vec2<f32>) -> vec3<f32> {
+    let row = floor(uv.y / BRICK_SIZE.y);
+    let along = uv.x / BRICK_SIZE.x + 0.5 * (row - 2.0 * floor(row / 2.0));
+    let inside = vec2<f32>(fract(along), fract(uv.y / BRICK_SIZE.y)) * BRICK_SIZE;
+    let edge = min(inside, BRICK_SIZE - inside);
+    return vec3<f32>(floor(along), row, min(edge.x, edge.y) - 0.006);
+}
+
+// How high the finish of a wall stands at a place, for tipping its face.
+fn height(uv: vec2<f32>) -> f32 {
+    if view.finish.x < 0.5 {
+        return 0.012 * smoothstep(-0.004, 0.006, brick_at(uv).z) + 0.003 * grain(uv * 60.0);
+    }
+    return 0.006 * grain(uv * 3.5) + 0.0025 * grain(uv * 13.0) + 0.0016 * grain(uv * 60.0);
+}
+
+fn plaster_colour() -> vec3<f32> {
+    switch u32(view.finish.x) {
+        case 2u: {
+            return vec3<f32>(0.68, 0.53, 0.3);
+        }
+        case 3u: {
+            return vec3<f32>(0.55, 0.29, 0.07);
+        }
+        case 4u: {
+            return vec3<f32>(0.43, 0.14, 0.07);
+        }
+        case 5u: {
+            return vec3<f32>(0.21, 0.29, 0.18);
+        }
+        case 6u: {
+            return vec3<f32>(0.16, 0.26, 0.4);
+        }
+        default: {
+            return vec3<f32>(0.68, 0.66, 0.61);
+        }
+    }
+}
+
+fn brickwork(uv: vec2<f32>) -> vec3<f32> {
+    let brick = brick_at(uv);
+    var clay = mix(vec3<f32>(0.3, 0.075, 0.035), vec3<f32>(0.42, 0.15, 0.06), chance(brick.xy + 0.5));
+    clay = mix(clay, vec3<f32>(0.11, 0.045, 0.04), step(0.87, chance(brick.xy * 3.7)));
+    clay *= 0.62 + 0.45 * cloudy(uv * 38.0) + 0.32 * grain(uv * 13.0 + brick.xy);
+    let mortar = vec3<f32>(0.42, 0.37, 0.3) * (0.7 + 0.6 * grain(uv * 210.0));
+    return mix(mortar, clay, smoothstep(0.0, 0.004, brick.z));
+}
+
+fn wall_surface(p: vec3<f32>, n: vec3<f32>) -> Surface {
+    let uv = on_face(p, n);
+    // The inside of the walls is painted, whatever the outside is.
+    if abs(p.x) < HALF_WIDTH - THICK + 0.002 && abs(p.z) < HALF_DEPTH - THICK + 0.002 {
+        let paint = vec3<f32>(0.7, 0.66, 0.56) * (0.92 + 0.14 * cloudy(uv * 3.0)) * (0.96 + 0.08 * grain(uv * 60.0));
+        return Surface(paint, 0.02, vec2<f32>(0.0));
+    }
+    let e = 0.003;
+    let here = height(uv);
+    let tip = vec2<f32>(height(uv + vec2<f32>(e, 0.0)) - here, height(uv + vec2<f32>(0.0, e)) - here) / e;
+    if view.finish.x < 0.5 {
+        return Surface(weathered(brickwork(uv), p, n), 0.02, tip);
+    }
+    var coat = plaster_colour() * (0.9 + 0.2 * cloudy(uv * 2.2)) * (0.95 + 0.1 * grain(uv * 170.0));
+    // Hair cracks, and a few patches come down to the brick, mostly low.
+    let crack = 1.0 - smoothstep(0.001, 0.004, abs(cloudy(uv * 1.4 + 40.0) - 0.5));
+    coat *= 1.0 - 0.45 * crack * smoothstep(0.52, 0.66, cloudy(uv * 0.8 + 9.0));
+    let low = 0.07 * smoothstep(0.7, 0.0, p.y);
+    let fallen = smoothstep(0.79, 0.8, cloudy(uv * 1.6 + 5.0) + low + 0.05 * (grain(uv * 17.0) - 0.5));
+    let under = brickwork(uv);
+    // Streaks and soot.
+    var color = mix(coat, under, fallen);
+    color *= 1.0 - 0.3 * smoothstep(0.45, 0.8, cloudy(uv * 2.3 + 11.0));
+    return Surface(weathered(color, p, n), 0.02, tip);
+}
+
+// How strongly rain has streaked the outside of a wall at a place: down from
+// the ends of the sill under each window.
+fn streaked(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    // Where the place is from the window's middle, and half the width of its sill.
+    var x = 100.0;
+    var reach = 0.62;
+    var lift = 0.0;
+    if n.z > 0.5 && p.z > HALF_DEPTH - 0.2 {
+        x = abs(p.x) - 1.896;
+    } else if n.x > 0.5 && p.x > HALF_WIDTH - 0.2 {
+        x = p.z;
+        reach = 0.3;
+        lift = 0.15;
+    } else if n.x < -0.5 && p.x < 0.2 - HALF_WIDTH {
+        x = p.z;
+        reach = 0.52;
+        lift = 0.24;
+    }
+    let below = p.y - WINDOW_AT - lift;
+    let under = smoothstep(-0.8, -0.9, below) * smoothstep(-1.9, -0.9, below);
+    let ends = exp(-pow((abs(x) - reach + 0.02) * 11.0, 2.0)) + 0.35 * smoothstep(reach, reach - 0.12, abs(x));
+    let across = select(p.x, p.z, abs(n.x) > 0.5);
+    return under * ends * smoothstep(0.35, 0.75, grain(vec2<f32>(across * 45.0, p.y * 3.0)));
+}
+
+// Years on the outside: the streaks, and salts blooming pale here and there.
+fn weathered(color: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let bloom = 0.3 * smoothstep(0.66, 0.85, cloudy(on_face(p, n) * 3.7 + 31.0));
+    return mix(color * (1.0 - 0.6 * streaked(p, n)), vec3<f32>(0.45, 0.42, 0.38), bloom);
+}
+
+fn surface(corner: Corner) -> Surface {
+    let p = corner.built;
+    let n = normalize(corner.built_normal);
+    let uv = on_face(p, n);
+    let color = corner.color;
+    switch corner.look {
+        case 1u: {
+            let lines = grain(vec2<f32>(uv.x * 5.0 + p.z * 2.0, uv.y * 75.0 + grain(uv * 7.0) * 5.0));
+            return Surface(color * (0.55 + 0.9 * lines) * (0.88 + 0.24 * grain(uv * 2.3)), 0.18, vec2<f32>(0.0));
+        }
+        case 2u: {
+            let weave = grain((p.xy + p.z) * 260.0) + grain((p.zx - p.y) * 260.0);
+            return Surface(color * (0.8 + 0.2 * weave), 0.02, vec2<f32>(0.0));
+        }
+        case 3u: {
+            return Surface(color * (0.85 + 0.3 * cloudy((p.xy + p.z) * 45.0)), 0.45, vec2<f32>(0.0));
+        }
+        case 4u: {
+            return wall_surface(p, n);
+        }
+        case 5u: {
+            let speckle = (0.78 + 0.35 * cloudy(uv * 14.0 + p.z * 9.0)) * (0.85 + 0.3 * grain((p.xy + p.z) * 260.0));
+            return Surface(weathered(color * speckle, p, n), 0.04, vec2<f32>(0.0));
+        }
+        case 6u: {
+            var paint = color * (0.95 + 0.1 * grain(vec2<f32>(p.x * 60.0, p.y * 420.0)));
+            // Grimy and lifting here and there, worst low down; a door's foot is
+            // near the ground.
+            let door = abs(p.x) < 0.8 && abs(p.z) > HALF_DEPTH - 0.35;
+            let from_middle = select(p.y - WINDOW_AT, p.y - DOOR_AT + 0.3, door);
+            let low = smoothstep(-0.1, -0.68, from_middle);
+            let lifted = smoothstep(0.79, 0.83, cloudy(uv * 32.0) + 0.15 * low);
+            paint *= 1.0 - 0.3 * smoothstep(0.4, 0.8, cloudy(uv * 9.0)) * (0.4 + low);
+            let bare = vec3<f32>(0.17, 0.11, 0.065) * (0.6 + 0.8 * grain(vec2<f32>(uv.x * 40.0, uv.y * 500.0)));
+            paint = mix(paint, bare, lifted);
+            return Surface(paint, 0.25 * (1.0 - lifted), vec2<f32>(0.0));
+        }
+        case 9u: {
+            // Grass, and a path of flags to the front door.
+            if abs(p.x) < 0.75 && p.z > 0.0 {
+                let cell = floor(p.xz / 0.5);
+                let edge = min(fract(p.xz / 0.5), 1.0 - fract(p.xz / 0.5)) * 0.5;
+                let stone = vec3<f32>(0.3, 0.27, 0.23) * (0.75 + 0.4 * chance(cell) + 0.3 * cloudy(p.xz * 11.0));
+                let joint = smoothstep(0.004, 0.014, min(edge.x, edge.y));
+                return Surface(mix(vec3<f32>(0.07, 0.09, 0.03), stone, joint), 0.02, vec2<f32>(0.0));
+            }
+            let grass = cloudy(p.xz * 2.3) * 0.6 + grain(p.xz * 45.0) * 0.4;
+            return Surface(mix(vec3<f32>(0.035, 0.085, 0.016), vec3<f32>(0.13, 0.23, 0.045), grass), 0.0, vec2<f32>(0.0));
+        }
+        case 10u: {
+            let row = floor(p.z / 0.15);
+            let run = p.x + chance(vec2<f32>(row, 1.0)) * 1.3;
+            let lines = grain(vec2<f32>(p.x * 3.0 + grain(p.xz * 2.0) * 3.0, p.z * 90.0));
+            let wood = mix(vec3<f32>(0.19, 0.095, 0.038), vec3<f32>(0.37, 0.21, 0.095), lines)
+                * (0.75 + 0.5 * chance(vec2<f32>(floor(run / 1.3), row)));
+            let gap = min(min(fract(p.z / 0.15), 1.0 - fract(p.z / 0.15)) * 0.15, min(fract(run / 1.3), 1.0 - fract(run / 1.3)) * 1.3);
+            return Surface(wood * (0.35 + 0.65 * smoothstep(0.0, 0.004, gap)), 0.1, vec2<f32>(0.0));
+        }
+        case 11u: {
+            // The rug, measured from its middle where it lies.
+            let q = p.xz - vec2<f32>(-1.56, -0.43);
+            let diamond = abs(fract(q.x / 0.3) - 0.5) + abs(fract(q.y / 0.3) - 0.5);
+            var rug = mix(vec3<f32>(0.28, 0.05, 0.035), vec3<f32>(0.55, 0.42, 0.25), step(abs(diamond - 0.4), 0.05));
+            let inside = max(abs(q.x) - 0.76, abs(q.y) - 0.52);
+            if inside > 0.0 {
+                rug = mix(vec3<f32>(0.05, 0.08, 0.16), vec3<f32>(0.55, 0.42, 0.25), step(abs(inside - 0.06), 0.015));
+            }
+            return Surface(rug * (0.85 + 0.3 * grain(p.xz * 260.0)), 0.01, vec2<f32>(0.0));
+        }
+        default: {
+            return Surface(color, 0.15, vec2<f32>(0.0));
+        }
+    }
+}
+
+// How much of the sun reaches a place, from the map of what it sees.
+fn sunlit(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let seen = view.shadow * vec4<f32>(world + normal * 0.012, 1.0);
+    let at = seen.xy * vec2<f32>(0.5, -0.5) + 0.5;
+    let size = 1.0 / f32(textureDimensions(shadows).x);
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let off = vec2<f32>(f32(x), f32(y)) * size;
+            lit += textureSampleCompareLevel(shadows, compare, at + off, seen.z - 0.001);
+        }
+    }
+    if any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(1.0)) {
+        return 1.0;
+    }
+    return lit / 9.0;
+}
+
+// How open a place is to the sky: a little less in the corners of the room and
+// at the foot of the walls.
+fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let within = vec2<f32>(HALF_WIDTH - THICK, HALF_DEPTH - THICK) - abs(p.xz);
+    if within.x < -0.001 || within.y < -0.001 {
+        return 0.65 + 0.35 * smoothstep(0.0, 0.25, p.y + max(normal.y, 0.0));
+    }
+    var open = 1.0;
+    if abs(normal.x) < 0.5 {
+        open *= 0.6 + 0.4 * smoothstep(0.0, 0.35, within.x);
+    }
+    if abs(normal.z) < 0.5 {
+        open *= 0.6 + 0.4 * smoothstep(0.0, 0.35, within.y);
+    }
+    if abs(normal.y) < 0.5 {
+        open *= 0.7 + 0.3 * smoothstep(0.0, 0.4, p.y);
+    }
+    return open;
+}
+
+fn sky(ray: vec3<f32>) -> vec3<f32> {
+    let up = clamp(ray.y, 0.0, 1.0);
+    var color = mix(vec3<f32>(0.55, 0.68, 0.85), vec3<f32>(0.13, 0.27, 0.62), pow(up, 0.6));
+    let at = ray.xz / (ray.y + 0.25);
+    color = mix(color, vec3<f32>(0.85, 0.87, 0.9), smoothstep(0.45, 0.8, cloudy(at * 2.0)) * smoothstep(0.0, 0.15, ray.y));
+    return color;
+}
+
+fn rolled(light: vec3<f32>) -> vec3<f32> {
+    return light / (1.0 + light * 0.22) * 1.12;
+}
+
+@fragment
+fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
+    let what = surface(corner);
+    let sun = view.sun.xyz;
+    let normal = normalize(corner.normal);
+    var bumped = normal;
+    if any(what.tip != vec2<f32>(0.0)) {
+        var across = vec3<f32>(1.0, 0.0, 0.0);
+        var up = vec3<f32>(0.0, 1.0, 0.0);
+        if abs(normal.x) > 0.7 {
+            across = vec3<f32>(0.0, 0.0, 1.0);
+        } else if abs(normal.y) > 0.7 {
+            up = vec3<f32>(0.0, 0.0, 1.0);
+        }
+        bumped = normalize(normal - across * what.tip.x - up * what.tip.y);
+    }
+    var direct = max(dot(bumped, sun), 0.0);
+    // Taken always, as sampling must not depend on the place.
+    let lit = sunlit(corner.world, normal);
+    direct *= lit;
+    let sky_light = mix(vec3<f32>(0.18, 0.15, 0.11), vec3<f32>(0.3, 0.42, 0.62), bumped.y * 0.5 + 0.5);
+    var color = what.color * (vec3<f32>(1.5, 1.35, 1.12) * direct + sky_light * openness(corner.world, normal) * 1.15);
+    let ray = normalize(corner.world - view.eye.xyz);
+    let half = normalize(sun - ray);
+    color += vec3<f32>(1.0, 0.93, 0.8) * what.shine * direct * pow(max(dot(normal, half), 0.0), 60.0);
+    // Far off, the ground fades into the sky.
+    let away = length(corner.world - view.eye.xyz);
+    color = mix(color, sky(vec3<f32>(ray.x, 0.02, ray.z)), smoothstep(14.0, 45.0, away));
+    return vec4<f32>(rolled(color), 1.0);
+}
+
+@fragment
+fn glass_fragment(corner: Corner) -> @location(0) vec4<f32> {
+    let normal = normalize(corner.normal);
+    let ray = normalize(corner.world - view.eye.xyz);
+    let facing = dot(ray, normal);
+    let shine = 0.1 + 0.8 * pow(1.0 - clamp(abs(facing), 0.0, 1.0), 5.0);
+    let back = reflect(ray, normal * select(1.0, -1.0, facing > 0.0));
+    var color = rolled(sky(back));
+    var cover = shine + 0.06;
+    if corner.look == LEADED {
+        // Diamonds of glass held in lead.
+        let q = on_face(corner.built, normalize(corner.built_normal));
+        let a = abs(fract((q.x + q.y * 0.72) * 6.5) - 0.5);
+        let b = abs(fract((q.x - q.y * 0.72) * 6.5) - 0.5);
+        if min(a, b) < 0.04 {
+            color = vec3<f32>(0.1, 0.105, 0.11);
+            cover = 1.0;
+        }
+    }
+    return vec4<f32>(color, cover);
+}
+
+struct Behind {
+    @builtin(position) screen: vec4<f32>,
+    @location(0) at: vec2<f32>,
+};
+
+@vertex
+fn sky_vertex(@builtin(vertex_index) vertex: u32) -> Behind {
+    let corner = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u)) * 2.0 - 1.0;
+    return Behind(vec4<f32>(corner, 1.0, 1.0), corner);
+}
+
+@fragment
+fn sky_fragment(behind: Behind) -> @location(0) vec4<f32> {
+    let ray = normalize(view.forward.xyz + view.right.xyz * behind.at.x + view.up.xyz * behind.at.y);
+    return vec4<f32>(rolled(sky(vec3<f32>(ray.x, max(ray.y, 0.02), ray.z))), 1.0);
+}
