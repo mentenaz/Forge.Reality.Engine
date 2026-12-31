@@ -14,6 +14,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Building study
+
+- `cargo run --release -p forge-reality-renderer-wgpu --example building_study` shows a window
+  in a brick wall, six kinds of it, together or one by one (`T`), built up in six steps to a lifelike one: brick and mortar, the depth of the
+  opening, glass that mirrors the street over a room, weather and shadows.
+
 ### Walk mode (a trial)
 
 - `Walker` and `Footprint` in the engine: standing and walking at eye level, not passing through
