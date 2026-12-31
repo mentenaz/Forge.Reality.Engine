@@ -64,6 +64,8 @@ pub struct Walker {
     turn: f32,
     pitch: f32,
     held: HashSet<KeyCode>,
+    /// What else is in the way, besides walls and furniture.
+    pub blocked: Vec<[f32; 4]>,
     stepped: Instant,
 }
 
@@ -75,6 +77,7 @@ impl Default for Walker {
             turn: 0.0,
             pitch: -0.08,
             held: HashSet::new(),
+            blocked: Vec::new(),
             stepped: Instant::now(),
         }
     }
@@ -145,7 +148,8 @@ impl Walker {
         self.at = [0, 1].map(|i| (self.at[i] + way[i] * by).clamp(-REACH, REACH));
         // Twice, as being pushed off one thing may push into another.
         for _ in 0..2 {
-            for [x, z, w, d] in SOLIDS {
+            let in_the_way = SOLIDS.into_iter().chain(self.blocked.iter().copied());
+            for [x, z, w, d] in in_the_way.collect::<Vec<_>>() {
                 let nearest = [
                     self.at[0].clamp(x - w, x + w),
                     self.at[1].clamp(z - d, z + d),
@@ -229,5 +233,18 @@ mod tests {
         assert!(walked([1.9, 5.0], &[1.0; 6])[1] > HALF_DEPTH);
         // Up to the coffee table from the front of the room.
         assert!(walked([-1.56, 0.3], &[0.0; 6])[1] > -0.2);
+    }
+
+    #[test]
+    fn what_is_planted_is_in_the_way_too() {
+        let mut walker = Walker {
+            at: [2.0, 5.0],
+            blocked: vec![[2.0, 4.0, 0.3, 0.3]],
+            ..Walker::default()
+        };
+        for _ in 0..100 {
+            walker.advance(1.0, 0.0, 0.05, &[0.0; 6]);
+        }
+        assert!(walker.at[1] > 4.3);
     }
 }

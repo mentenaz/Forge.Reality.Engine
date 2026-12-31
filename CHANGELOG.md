@@ -23,6 +23,14 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 - `furniture_study` draws twenty-four pieces of furniture on a floor, six each for the garden, the house, the office and the lounge, all together or one by one (`D`, `T`), built up in six steps. The fire in the lounge moves, with sparks, embers and flickering light.
 
+### Plant study and garden
+
+- `plant_study` draws 25 kinds of plant built as the leaf study builds its leaves: pot plants,
+  bushes, shrubs and flowers, all together or one at a time (`T`), with veins, shine, light
+  through the leaves, shadows and a gentle wind.
+- `building_triangles` has a garden of them round the cottage, inside a hedge, with a few pot
+  plants indoors; they cannot be walked through, and `G` takes them away.
+
 ### Building
 
 - `building` puts the study's windows and doors into a small one-room cottage with no roof yet; click to open or shut them, and `P` changes the walls from brick to plaster. It is furnished with pieces from the furniture study.

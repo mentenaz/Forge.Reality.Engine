@@ -10,11 +10,18 @@
 //! Drag to look round, right-drag to move the sun, scroll to come nearer. Click
 //! a window or a door to open or shut it; O does all of them. P changes the
 //! wall from brick to plaster of several colours. F puts the fire out or
-//! lights it, and H hides the list of keys. B puts the sun low, R starts
-//! again. The title says how long the last picture took.
+//! lights it, G takes the garden away or brings it back, and H hides the list
+//! of keys. B puts the sun low, R starts again. The title says how long the last picture took.
 
 mod cottage;
+mod garden;
 mod legend;
+#[allow(dead_code)]
+#[path = "../plant_study/planting.rs"]
+mod planting;
+#[allow(dead_code)]
+#[path = "../plant_study/plants.rs"]
+mod plants;
 mod shapes;
 mod walk;
 
@@ -37,6 +44,7 @@ use winit::{
 use cottage::{
     DOOR_AT, HALF_DEPTH, HALF_WIDTH, HEIGHT, Motion, OPENINGS, PARTS, Part, WINDOW_AT, wall_frame,
 };
+use planting::Planting;
 use shapes::{V, Vertex, add, cross, dot, scale, sub, unit};
 use walk::Walker;
 
@@ -44,7 +52,7 @@ use walk::Walker;
 const FIELD: f32 = 0.55;
 /// Where it is first seen from, as turn and height, and from how far.
 const VIEW: [f32; 2] = [0.5, 0.62];
-const DISTANCE: f32 = 13.5;
+const DISTANCE: f32 = 18.0;
 const SUN: [f32; 2] = [0.95, 0.8];
 /// The point looked at.
 const TARGET: V = [0.0, 0.9, 0.0];
@@ -53,8 +61,8 @@ const SWING: f32 = 0.7;
 /// How often the fire is drawn anew.
 const FLICKER: Duration = Duration::from_millis(33);
 /// The side of the sun's map of shadows, and how far from the middle it sees.
-const SHADOW_SIDE: u32 = 2048;
-const SHADOW_REACH: f32 = 6.5;
+const SHADOW_SIDE: u32 = 4096;
+const SHADOW_REACH: f32 = 9.0;
 /// How many looks are taken across each pixel's edges.
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -457,6 +465,11 @@ struct Viewer {
     solid: (wgpu::Buffer, u32),
     glass: (wgpu::Buffer, u32),
     parts: Vec<Part>,
+    /// The plants, what of them is in a walker's way, and whether they are
+    /// there.
+    planting: Planting,
+    blocked: Vec<[f32; 4]>,
+    planted: bool,
     /// Where one is walking, if not looking on from outside.
     walker: Option<Walker>,
     /// The eye and the sun, each as turn and height in radians.
@@ -615,7 +628,7 @@ impl Viewer {
             "Tab: walk (WASD, Shift runs) | Drag: look round | Right drag: sun | Scroll: nearer | Click: open or shut"
         );
         println!(
-            "O: all of them | P: wall | F: fire | H: key list | B: sun low | R: again | Esc: close"
+            "O: all of them | P: wall | F: fire | H: key list | B: sun low | G: garden | R: again | Esc: close"
         );
         println!(
             "Drawing {} triangles on {}",
@@ -623,6 +636,16 @@ impl Viewer {
             adapter.get_info().name
         );
         let keys = Keys::new(&device, &queue, format);
+        let grown = plants::build();
+        let planting = Planting::new(
+            &device,
+            format,
+            SAMPLES,
+            &shadow_map,
+            &grown.vertices,
+            &garden::batches(&grown),
+        );
+        let blocked = garden::solids(&grown);
         Ok(Self {
             keys,
             lit: true,
@@ -644,6 +667,9 @@ impl Viewer {
             solid,
             glass,
             parts: built.parts,
+            planting,
+            blocked,
+            planted: true,
             walker: None,
             view: VIEW,
             sun: SUN,
@@ -661,6 +687,7 @@ impl Viewer {
     fn reset(&mut self) {
         self.walker = None;
         self.lit = true;
+        self.planted = true;
         self.view = VIEW;
         self.sun = SUN;
         self.distance = DISTANCE;
@@ -707,6 +734,13 @@ impl Viewer {
     /// Walks on, if walking and a key that moves is held.
     fn walk(&mut self) -> bool {
         let open = self.open;
+        if let Some(walker) = self.walker.as_mut() {
+            walker.blocked = if self.planted {
+                self.blocked.clone()
+            } else {
+                Vec::new()
+            };
+        }
         self.walker
             .as_mut()
             .is_some_and(|walker| walker.step(&open))
@@ -778,6 +812,17 @@ impl Viewer {
         };
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        self.planting.set(
+            &self.queue,
+            &planting::Uniforms {
+                screen: uniforms.screen,
+                shadow: uniforms.shadow,
+                eye: uniforms.eye,
+                sun: uniforms.sun,
+                // Everything added, the seconds, the wind, and out of doors.
+                settings: [5.0, uniforms.finish[1], 1.0, 0.0],
+            },
+        );
         let shown = surface_texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor {
@@ -806,6 +851,9 @@ impl Viewer {
             pass.set_bind_group(0, &self.plain, &[]);
             pass.set_vertex_buffer(0, self.solid.0.slice(..));
             pass.draw(0..self.solid.1, 0..1);
+            if self.planted {
+                self.planting.draw_shadows(&mut pass);
+            }
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -830,6 +878,10 @@ impl Viewer {
             pass.set_pipeline(&self.pipelines.solid);
             pass.set_vertex_buffer(0, self.solid.0.slice(..));
             pass.draw(0..self.solid.1, 0..1);
+            if self.planted {
+                self.planting.draw(&mut pass);
+                pass.set_bind_group(0, &self.shaded, &[]);
+            }
             if self.lit {
                 pass.set_pipeline(&self.pipelines.fire);
                 pass.draw(0..6, 0..1);
@@ -953,6 +1005,9 @@ impl Viewer {
                 match event.logical_key {
                     Key::Character(key) if key.eq_ignore_ascii_case("r") => self.reset(),
                     Key::Character(key) if key.eq_ignore_ascii_case("f") => self.lit = !self.lit,
+                    Key::Character(key) if key.eq_ignore_ascii_case("g") => {
+                        self.planted = !self.planted;
+                    }
                     Key::Character(key) if key.eq_ignore_ascii_case("h") => {
                         self.listed = !self.listed;
                     }
@@ -1012,8 +1067,8 @@ impl ApplicationHandler for App {
         if viewer.walk() || swinging {
             viewer.window.request_redraw();
             event_loop.set_control_flow(ControlFlow::wait_duration(Duration::from_millis(16)));
-        } else if viewer.lit {
-            // The fire keeps moving, a little less often.
+        } else if viewer.lit || viewer.planted {
+            // The fire and the leaves keep moving, a little less often.
             if viewer.drawn_at.elapsed() >= FLICKER {
                 viewer.window.request_redraw();
             }

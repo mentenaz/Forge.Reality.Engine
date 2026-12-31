@@ -514,7 +514,7 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     color += vec3<f32>(1.0, 0.93, 0.8) * what.shine * direct * pow(max(dot(normal, half), 0.0), 60.0);
     // Far off, the ground fades into the sky.
     let away = length(corner.world - view.eye.xyz);
-    color = mix(color, sky(vec3<f32>(ray.x, 0.02, ray.z)), smoothstep(14.0, 45.0, away));
+    color = mix(color, sky(vec3<f32>(ray.x, 0.02, ray.z)), smoothstep(22.0, 55.0, away));
     var seen = rolled(color);
     if view.finish.z > 0.5 {
         seen = firelit(seen, corner.world);
