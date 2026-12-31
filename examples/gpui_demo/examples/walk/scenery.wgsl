@@ -65,7 +65,7 @@ struct Corner {
     @location(3) kind: vec2<f32>,
     // Where the tree stands and how large it is.
     @location(4) place: vec4<f32>,
-    // Its turn and its tint.
+    // Its turn, tint and how much it is stretched upward.
     @location(5) own: vec4<f32>,
 };
 
@@ -87,7 +87,8 @@ fn turned(v: vec3<f32>, angle: f32) -> vec3<f32> {
 @vertex
 fn tree_vertex(corner: Corner) -> Drawn {
     let size = corner.place.w;
-    var world = corner.place.xyz + turned(corner.position, corner.own.x) * size;
+    let shaped = corner.position * vec3<f32>(1.0, corner.own.z, 1.0);
+    var world = corner.place.xyz + turned(shaped, corner.own.x) * size;
     // The higher, the further the wind carries it; leaves flutter besides.
     let lift = corner.position.y / 6.0;
     let time = view.eye.w;

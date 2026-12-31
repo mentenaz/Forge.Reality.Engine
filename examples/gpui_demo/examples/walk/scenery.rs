@@ -2,6 +2,8 @@
 //! What the town borrows from the leaf study: its sky, the haze of distance,
 //! grass, and trees with that leaf, lighter so that hundreds can stand.
 
+use std::ops::Range;
+
 use forge_reality_renderer_wgpu::{GpuMeshRenderer, LayerView, SceneLayers, wgpu};
 
 /// The study's leaf, for its painted picture.
@@ -12,8 +14,38 @@ mod leaf;
 const SHADER: &str = include_str!("scenery.wgsl");
 /// Pixels across and down the picture of a spray of leaves.
 const SPRAY: u32 = 512;
-/// Sprays of leaves in one crown.
-const SPRAYS: u32 = 130;
+/// The kinds of tree: rounded, tall and narrow, and broad and low.
+const SHAPES: [Shape; 3] = [
+    Shape {
+        middle: 4.7,
+        radii: [2.5, 2.1],
+        limbs: 6,
+        sprays: 130,
+    },
+    Shape {
+        middle: 5.4,
+        radii: [1.8, 2.9],
+        limbs: 8,
+        sprays: 125,
+    },
+    Shape {
+        middle: 4.3,
+        radii: [3.2, 1.7],
+        limbs: 7,
+        sprays: 140,
+    },
+];
+
+/// How one kind of tree is built.
+struct Shape {
+    /// How high the middle of the crown is.
+    middle: f32,
+    /// How far the crown goes out, and up and down, from there.
+    radii: [f32; 2],
+    limbs: u32,
+    /// Sprays of leaves in the crown.
+    sprays: u32,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -34,17 +66,26 @@ pub struct Tree {
 }
 
 impl Tree {
-    /// A tree at `[x, z]`; `seed` picks its turn and tint.
+    /// A tree at `[x, z]`; `seed` picks its kind, turn and tint, and how
+    /// much larger or smaller than `size` and taller it is.
     pub fn new([x, z]: [f32; 2], size: f32, seed: u32) -> Self {
+        // Not so small that the crown is in a walker's face.
+        let size = (size * (0.7 + 0.65 * noise(seed * 7 + 3))).max(0.8);
         Self {
             place: [x, 0.08, z, size],
             own: [
                 noise(seed * 3 + 1) * std::f32::consts::TAU,
                 0.86 + 0.28 * noise(seed * 3 + 2),
-                0.0,
-                0.0,
+                // Taller or squatter.
+                0.88 + 0.3 * noise(seed * 7 + 5),
+                // Which of `SHAPES`.
+                (noise(seed * 7 + 6) * 2.999).floor(),
             ],
         }
+    }
+
+    fn shape(&self) -> usize {
+        (self.own[3] as usize).min(SHAPES.len() - 1)
     }
 }
 
@@ -70,7 +111,8 @@ pub struct Scenery {
     shade_bindings: wgpu::BindGroup,
     sky_bindings: wgpu::BindGroup,
     corners: wgpu::Buffer,
-    count: u32,
+    /// The corners of each kind of tree, and the places where it stands.
+    kinds: Vec<(Range<u32>, Range<u32>)>,
     places: wgpu::Buffer,
     standing: u32,
 }
@@ -165,9 +207,21 @@ impl Scenery {
             queue.write_buffer(&buffer, 0, bytes);
             buffer
         };
-        let model = model();
+        // Trees of a kind stand together in the list, to be drawn in one go.
+        let mut trees = trees.to_vec();
+        trees.sort_by_key(Tree::shape);
+        let mut model = Vec::new();
+        let mut kinds = Vec::new();
+        let mut from = 0;
+        for (number, shape) in SHAPES.iter().enumerate() {
+            let first = model.len() as u32;
+            grow(&mut model, shape);
+            let count = trees.iter().filter(|tree| tree.shape() == number).count() as u32;
+            kinds.push((first..model.len() as u32, from..from + count));
+            from += count;
+        }
         let corners = filled(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&model));
-        let places = filled(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(trees));
+        let places = filled(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&trees));
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("walk_scenery_view"),
             size: size_of::<Uniforms>() as u64,
@@ -224,7 +278,7 @@ impl Scenery {
             shade_bindings,
             sky_bindings,
             corners,
-            count: model.len() as u32,
+            kinds,
             places,
             standing: trees.len() as u32,
         }
@@ -316,7 +370,9 @@ impl Scenery {
                 pass.set_bind_group(0, &self.bindings, &[]);
                 pass.set_vertex_buffer(0, self.corners.slice(..));
                 pass.set_vertex_buffer(1, self.places.slice(..));
-                pass.draw(0..self.count, 0..self.standing);
+                for (corners, places) in &self.kinds {
+                    pass.draw(corners.clone(), places.clone());
+                }
             }
         }
         let mut pass = layers
@@ -358,37 +414,44 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// One tree, about 7 high: a trunk, limbs, and a round crown of sprays.
-fn model() -> Vec<Corner> {
-    let mut corners = Vec::new();
-    wood(&mut corners, [0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.55, 0.3]);
-    wood(&mut corners, [0.0, 0.5, 0.0], [0.05, 3.2, 0.0], [0.3, 0.2]);
-    wood(&mut corners, [0.05, 3.2, 0.0], [0.0, 5.4, 0.0], [0.2, 0.06]);
-    for limb in 0..6 {
-        let round = limb as f32 * 2.4;
-        let (sin, cos) = round.sin_cos();
-        let from = 2.3 + limb as f32 * 0.33;
-        let out = 1.7 - limb as f32 * 0.12;
+/// A tree of one kind, about 7 high: a trunk, limbs, and a crown of sprays.
+fn grow(corners: &mut Vec<Corner>, shape: &Shape) {
+    let [wide, tall] = shape.radii;
+    let top = shape.middle + tall * 0.35;
+    wood(corners, [0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.55, 0.3]);
+    wood(corners, [0.0, 0.5, 0.0], [0.05, 3.0, 0.0], [0.3, 0.2]);
+    wood(corners, [0.05, 3.0, 0.0], [0.0, top, 0.0], [0.2, 0.06]);
+    for limb in 0..shape.limbs {
+        let (sin, cos) = (limb as f32 * 2.4).sin_cos();
+        let along = limb as f32 / shape.limbs as f32;
+        let from = 2.2 + along * (top - 3.0);
+        let out = wide * (0.72 - 0.25 * along);
+        let rise = 0.5 + tall * 0.3;
+        // In two lengths, so that it bends upward.
+        let elbow = [cos * out * 0.55, from + rise * 0.4, sin * out * 0.55];
+        wood(corners, [0.0, from, 0.0], elbow, [0.14, 0.08]);
+        // Begun a little inside the first, so that no gap shows at the bend.
+        let inside = [elbow[0] * 0.88, elbow[1] - rise * 0.05, elbow[2] * 0.88];
         wood(
-            &mut corners,
-            [0.0, from, 0.0],
-            [cos * out, from + 1.1, sin * out],
-            [0.13, 0.035],
+            corners,
+            inside,
+            [cos * out, from + rise, sin * out],
+            [0.085, 0.02],
         );
     }
-    let middle = [0.0, 4.7, 0.0];
-    let radii = [2.5, 2.1, 2.5];
-    for spray in 0..SPRAYS {
+    let middle = [0.0, shape.middle, 0.0];
+    let radii = [wide, tall, wide];
+    for spray in 0..shape.sprays {
         let chance = |salt: u32| noise(spray * 11 + salt);
         // Spread evenly round a ball, most of them near its outside.
-        let height = 1.0 - 2.0 * (spray as f32 + 0.5) / SPRAYS as f32;
+        let height = 1.0 - 2.0 * (spray as f32 + 0.5) / shape.sprays as f32;
         let ring = (1.0 - height * height).sqrt();
         let (sin, cos) = (spray as f32 * 2.399).sin_cos();
         let out = [cos * ring, height, sin * ring];
         let depth = 0.45 + 0.55 * chance(1).sqrt();
         let centre = add(
             middle,
-            [0, 1, 2].map(|i| out[i] * radii[i] * depth * (0.9 + 0.2 * chance(2 + i as u32))),
+            [0, 1, 2].map(|i| out[i] * radii[i] * depth * (0.85 + 0.35 * chance(2 + i as u32))),
         );
         // Facing mostly outward, each tipped its own way.
         let facing = leaf::unit(add(
@@ -399,13 +462,16 @@ fn model() -> Vec<Corner> {
         let above = cross(aside, facing);
         let (sin, cos) = (chance(8) * std::f32::consts::TAU).sin_cos();
         let right = add(scaled(aside, cos), scaled(above, sin));
-        let top = add(scaled(above, cos), scaled(aside, -sin));
+        let upward = add(scaled(above, cos), scaled(aside, -sin));
         let half = 0.62 + 0.22 * chance(9);
         // Light falls on the crown as on a ball, less of it deep inside.
         let normal = leaf::unit(add(out, [0.0, 0.25, 0.0]));
         let light = 0.3 + 0.7 * depth * (0.75 + 0.25 * (height * 0.5 + 0.5));
         let corner = |x: f32, y: f32| Corner {
-            position: add(centre, add(scaled(right, x * half), scaled(top, y * half))),
+            position: add(
+                centre,
+                add(scaled(right, x * half), scaled(upward, y * half)),
+            ),
             normal,
             uv: [(x + 1.0) / 2.0, (1.0 - y) / 2.0],
             kind: [1.0, light],
@@ -418,7 +484,6 @@ fn model() -> Vec<Corner> {
         ];
         corners.extend([a, b, c, a, c, d]);
     }
-    corners
 }
 
 /// A tapering length of wood from `from` to `to`.
@@ -465,47 +530,81 @@ fn spray() -> Vec<u8> {
         // Seen only where mipmaps blend leaf with nothing.
         *pixel = [70, 110, 40, 0];
     }
-    for number in 0..17_u32 {
-        let chance = |salt: u32| noise(number * 13 + salt);
-        // Where the leaf's stalk is and which way it lies, in a picture 1
-        // across: most out from the middle, the last few over it.
-        let round = number as f32 * 2.4;
-        let (sin, cos) = round.sin_cos();
-        let start = if number < 12 { 0.13 } else { 0.0 } + 0.08 * chance(1);
-        let base = [0.5 + cos * start, 0.5 + sin * start];
-        let lean = round + (chance(2) - 0.5) * 1.2;
-        let (dy, dx) = lean.sin_cos();
-        let length = 0.24 + 0.1 * chance(3);
-        let bright = 0.75 + 0.4 * chance(4);
-        // The twig it grows from.
-        stroke(&mut picture, [0.5, 0.5], base, 0.006, [92, 68, 40]);
-        for row in 0..side {
-            for column in 0..side {
-                let x = (column as f32 + 0.5) / SPRAY as f32 - base[0];
-                let y = (row as f32 + 0.5) / SPRAY as f32 - base[1];
-                // Along the leaf from its stalk, and across it.
-                let along = (x * dx + y * dy) / length;
-                let aside = (y * dx - x * dy) / length;
-                let u = (aside * 2.0 / leaf::HALF_PICTURE + 1.0) / 2.0;
-                let v = 1.0 - along;
-                if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
-                    continue;
-                }
-                let from = ((v * down as f32) as usize * across as usize
-                    + (u * across as f32) as usize)
-                    * 4;
-                let cover = f32::from(small[from + 3]) / 255.0;
-                let to = (row * side + column) * 4;
-                for channel in 0..3 {
-                    let new = (f32::from(small[from + channel]) * bright).min(255.0);
-                    let old = f32::from(picture[to + channel]);
-                    picture[to + channel] = (old + (new - old) * cover) as u8;
-                }
-                picture[to + 3] = picture[to + 3].max(small[from + 3]);
-            }
+    // A twig up the picture and one out to each side, as points in a picture
+    // 1 across, with how many leaves each carries.
+    let twigs: [([f32; 2], [f32; 2], u32); 3] = [
+        ([0.5, 0.95], [0.52, 0.24], 9),
+        ([0.5, 0.74], [0.23, 0.36], 6),
+        ([0.51, 0.62], [0.77, 0.34], 6),
+    ];
+    let mut number = 0_u32;
+    for (from, to, leaves) in twigs {
+        stroke(&mut picture, from, to, 0.004, [48, 40, 26]);
+        let course = (to[1] - from[1]).atan2(to[0] - from[0]);
+        for place in 0..leaves {
+            number += 1;
+            let chance = |salt: u32| noise(number * 13 + salt);
+            // In turn to one side and the other, and the last off the end.
+            let last = place + 1 == leaves;
+            let t = if last {
+                1.0
+            } else {
+                (place as f32 + 0.7) / leaves as f32
+            };
+            let base = [0, 1].map(|i| from[i] + (to[i] - from[i]) * t);
+            let side = if place % 2 == 0 { 1.0 } else { -1.0 };
+            let lean = course + if last { 0.0 } else { side * 0.95 } + (chance(2) - 0.5) * 0.7;
+            let (dy, dx) = lean.sin_cos();
+            let length = 0.19 + 0.08 * chance(3);
+            let bright = 0.75 + 0.4 * chance(4);
+            stamp(
+                &mut picture,
+                (&small, [across, down]),
+                base,
+                [dx, dy],
+                length,
+                bright,
+            );
         }
     }
     picture
+}
+
+/// Lays one leaf on the spray's picture, its stalk at `base` and pointing
+/// `[dx, dy]`, `length` long in a picture 1 across.
+fn stamp(
+    picture: &mut [u8],
+    (leaf_picture, [across, down]): (&[u8], [u32; 2]),
+    base: [f32; 2],
+    [dx, dy]: [f32; 2],
+    length: f32,
+    bright: f32,
+) {
+    let side = SPRAY as usize;
+    for row in 0..side {
+        for column in 0..side {
+            let x = (column as f32 + 0.5) / SPRAY as f32 - base[0];
+            let y = (row as f32 + 0.5) / SPRAY as f32 - base[1];
+            // Along the leaf from its stalk, and across it.
+            let along = (x * dx + y * dy) / length;
+            let aside = (y * dx - x * dy) / length;
+            let u = (aside * 2.0 / leaf::HALF_PICTURE + 1.0) / 2.0;
+            let v = 1.0 - along;
+            if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                continue;
+            }
+            let from =
+                ((v * down as f32) as usize * across as usize + (u * across as f32) as usize) * 4;
+            let cover = f32::from(leaf_picture[from + 3]) / 255.0;
+            let to = (row * side + column) * 4;
+            for channel in 0..3 {
+                let new = (f32::from(leaf_picture[from + channel]) * bright).min(255.0);
+                let old = f32::from(picture[to + channel]);
+                picture[to + channel] = (old + (new - old) * cover) as u8;
+            }
+            picture[to + 3] = picture[to + 3].max(leaf_picture[from + 3]);
+        }
+    }
 }
 
 /// A thin line across the spray's picture.
