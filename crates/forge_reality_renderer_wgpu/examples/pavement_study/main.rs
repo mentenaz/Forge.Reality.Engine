@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A study: how real can one paving stone look, then a patch of them, then the
-//! street beside them?
+//! street beside them, and a path through a park?
 //! Steps toward a lifelike pavement, taken as the leaf study took a leaf before
 //! a tree. It has its own drawing program and touches nothing else.
 //!
 //! `cargo run --release -p forge-reality-renderer-wgpu --example pavement_study`
 //!
 //! Drag to turn it, right-drag to move the sun, scroll to come nearer. Keys 1
-//! to 6 add one thing at a time, T goes round the street, the patch and one
-//! stone, B puts the sun low behind, R starts again.
+//! to 6 add one thing at a time, T goes round the park path, the street, the
+//! patch and one stone, B puts the sun low behind, R starts again.
 
+mod park;
 mod stone;
 mod street;
 
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use stone::Ground;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -29,9 +31,27 @@ const SAMPLES: u32 = 4;
 /// How wide an angle is seen, top to bottom.
 const FIELD: f32 = 0.55;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// What can be looked at: a stretch of street, a patch of stones, and one of
-/// them close.
-const SUBJECTS: [Subject; 3] = [
+/// Tufts of grass beside the park path, blades to a tuft, and daisies.
+const TUFTS: u32 = 9000;
+const BLADES: u32 = 16;
+const DAISIES: u32 = 220;
+/// Fifteen petals, a middle of eight slices and a stem.
+const DAISY_VERTICES: u32 = 15 * 6 + 8 * 3 + 6;
+/// What can be looked at: a park path, a stretch of street, a patch of stones,
+/// and one of them close.
+const SUBJECTS: [Subject; 4] = [
+    Subject {
+        name: "the park path",
+        reach: 2.5,
+        pixels: 4096,
+        grid: 1100,
+        level: 4.0,
+        distance: 9.0,
+        ground: Ground::Park,
+        stride: 0.0022,
+        view: [0.32, 0.55],
+        sun: [-1.25, 0.6],
+    },
     Subject {
         name: "the street",
         reach: 2.5,
@@ -39,8 +59,7 @@ const SUBJECTS: [Subject; 3] = [
         grid: 1400,
         level: 4.0,
         distance: 10.0,
-        heights: stone::STREET_HEIGHTS,
-        by_road: true,
+        ground: Ground::Street,
         stride: 0.003,
         view: [0.55, 0.58],
         sun: [-1.75, 0.55],
@@ -52,8 +71,7 @@ const SUBJECTS: [Subject; 3] = [
         grid: 1400,
         level: 4.0,
         distance: 10.5,
-        heights: stone::PAVEMENT_HEIGHTS,
-        by_road: false,
+        ground: Ground::Paving,
         stride: 0.0022,
         view: [0.3, 0.72],
         sun: [-1.15, 0.5],
@@ -65,8 +83,7 @@ const SUBJECTS: [Subject; 3] = [
         grid: 900,
         level: 5.0,
         distance: 2.9,
-        heights: stone::PAVEMENT_HEIGHTS,
-        by_road: false,
+        ground: Ground::Paving,
         stride: 0.0012,
         view: [0.3, 0.72],
         sun: [-1.15, 0.5],
@@ -105,10 +122,7 @@ struct Subject {
     level: f32,
     /// How far off it is first seen from.
     distance: f32,
-    /// The lowest and highest it goes.
-    heights: [f32; 2],
-    /// Whether it has a kerb and road.
-    by_road: bool,
+    ground: Ground,
     /// How far apart the steps toward the sun begin, looking for shadows.
     stride: f32,
     /// Where it is first seen from and lit from, as turn and height.
@@ -125,6 +139,8 @@ struct Study {
     /// The format drawn in: the surface's, encoding sRGB as it is written.
     format: wgpu::TextureFormat,
     stone: wgpu::RenderPipeline,
+    grass: wgpu::RenderPipeline,
+    grass_bindings: wgpu::BindGroup,
     back: wgpu::RenderPipeline,
     /// The pictures of each thing that can be looked at, painted when it is
     /// first asked for.
@@ -204,6 +220,7 @@ impl Study {
         };
         let stone_pipeline = pipeline("stone_vertex", "stone_fragment");
         let back = pipeline("back_vertex", "back_fragment");
+        let grass = pipeline("grass_vertex", "grass_fragment");
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -227,9 +244,19 @@ impl Study {
             layout: &back.get_bind_group_layout(0),
             entries: &[whole],
         });
+        let grass_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pavement_study_grass_bindings"),
+            layout: &grass.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            }],
+        });
         let targets = targets(&device, &configuration, format);
         println!("Drag: turn | Right drag: sun | Scroll: nearer | Keys 1-6: add detail");
-        println!("T: street, patch or one stone | B: sun low behind | R: start again | Esc: close");
+        println!(
+            "T: park path, street, patch or one stone | B: sun low behind | R: start again | Esc: close"
+        );
         println!("Drawing on {}", adapter.get_info().name);
         let mut study = Self {
             window,
@@ -239,6 +266,8 @@ impl Study {
             configuration,
             format,
             stone: stone_pipeline,
+            grass,
+            grass_bindings,
             back,
             bindings: SUBJECTS.iter().map(|_| None).collect(),
             sampler,
@@ -271,7 +300,7 @@ impl Study {
         let pictures: Vec<_> = [false, true]
             .into_iter()
             .flat_map(|aged| {
-                let painted = stone::pictures(aged, subject.pixels, subject.reach, subject.by_road);
+                let painted = stone::pictures(aged, subject.pixels, subject.reach, subject.ground);
                 [
                     (wgpu::TextureFormat::Rgba8UnormSrgb, painted.color),
                     (wgpu::TextureFormat::Rgba8Unorm, painted.relief),
@@ -360,8 +389,8 @@ impl Study {
             stage: [
                 self.stage as f32,
                 subject.reach,
-                subject.heights[0],
-                subject.heights[1],
+                subject.ground.heights()[0],
+                subject.ground.heights()[1],
             ],
             sky_right: [right[0], right[1], right[2], 0.0],
             sky_up: [up[0], up[1], up[2], 0.0],
@@ -375,7 +404,11 @@ impl Study {
                 subject.grid as f32,
                 subject.level,
                 subject.stride,
-                f32::from(u8::from(subject.by_road)),
+                match subject.ground {
+                    Ground::Paving => 0.0,
+                    Ground::Street => 1.0,
+                    Ground::Park => 2.0,
+                },
             ],
         };
         self.queue
@@ -419,6 +452,14 @@ impl Study {
             // The grid's squares and its four sides, two triangles each.
             let grid = subject.grid;
             pass.draw(0..(grid * grid + 4 * grid) * 6, 0..1);
+            // Grass grows where the relief does, three squares to a blade.
+            if subject.ground == Ground::Park && self.stage >= 3 {
+                pass.set_pipeline(&self.grass);
+                pass.set_bind_group(0, &self.grass_bindings, &[]);
+                let blades = TUFTS * BLADES;
+                pass.draw(0..18, 0..blades);
+                pass.draw(0..DAISY_VERTICES, blades..blades + DAISIES);
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();

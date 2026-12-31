@@ -2,12 +2,27 @@
 //! Paints paving stones and the joints between them: colour, height and how
 //! rough the surface is at every point. Stones are one unit across, and each
 //! differs from the next by where it lies.
-use crate::street;
+use crate::{park, street};
 
-/// The lowest and highest the surface goes, as the pictures store it: of the
-/// pavement alone, and with the road below it.
-pub const PAVEMENT_HEIGHTS: [f32; 2] = [-0.05, 0.02];
-pub const STREET_HEIGHTS: [f32; 2] = [-0.31, 0.02];
+/// What a picture is of.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ground {
+    Paving,
+    /// Paving at the back, then a kerb and road.
+    Street,
+    Park,
+}
+
+impl Ground {
+    /// The lowest and highest it goes, as the pictures store it.
+    pub fn heights(self) -> [f32; 2] {
+        match self {
+            Self::Paving => [-0.05, 0.02],
+            Self::Street => [-0.31, 0.02],
+            Self::Park => [-0.05, 0.05],
+        }
+    }
+}
 
 /// Half the width of the gap between two stones.
 pub const JOINT: f32 = 0.009;
@@ -176,13 +191,13 @@ fn fallen(x: f32, y: f32, under: Point, by_road: bool) -> Point {
 }
 
 /// The surface at a place, as new or after years underfoot.
-fn point(x: f32, y: f32, aged: bool, by_road: bool) -> Point {
-    let under = if !by_road || y < street::KERB {
-        paving(x, y, aged)
-    } else if y < street::FACE[1] {
-        street::kerb(x, y, aged)
-    } else {
-        street::road(x, y, aged)
+fn point(x: f32, y: f32, aged: bool, ground: Ground) -> Point {
+    let by_road = ground == Ground::Street;
+    let under = match ground {
+        Ground::Park => park::path(x, y, aged),
+        Ground::Street if y >= street::FACE[1] => street::road(x, y, aged),
+        Ground::Street if y >= street::KERB => street::kerb(x, y, aged),
+        Ground::Paving | Ground::Street => paving(x, y, aged),
     };
     if aged {
         fallen(x, y, under, by_road)
@@ -374,14 +389,9 @@ fn byte(value: f32) -> u8 {
 }
 
 /// Both pictures of a square reaching `reach` from the middle of the first
-/// stone, `pixels` along each side, painted across all processors. With
-/// `by_road` the near part of the square is kerb and road.
-pub fn pictures(aged: bool, pixels: u32, reach: f32, by_road: bool) -> Pictures {
-    let [lowest, highest] = if by_road {
-        STREET_HEIGHTS
-    } else {
-        PAVEMENT_HEIGHTS
-    };
+/// stone, `pixels` along each side, painted across all processors.
+pub fn pictures(aged: bool, pixels: u32, reach: f32, ground: Ground) -> Pictures {
+    let [lowest, highest] = ground.heights();
     let size = pixels as usize;
     let texel = 2.0 * reach / pixels as f32;
     let place = |i: usize| (i as f32 + 0.5) * texel - reach;
@@ -393,7 +403,7 @@ pub fn pictures(aged: bool, pixels: u32, reach: f32, by_road: bool) -> Pictures 
             scope.spawn(move || {
                 for (i, out) in part.iter_mut().enumerate() {
                     let row = band * rows + i / size;
-                    *out = point(place(i % size), place(row), aged, by_road);
+                    *out = point(place(i % size), place(row), aged, ground);
                 }
             });
         }
@@ -449,8 +459,8 @@ mod tests {
     #[test]
     fn the_joint_lies_below_the_stone() {
         for aged in [false, true] {
-            let stone = point(0.1, -0.2, aged, false).height;
-            let joint = point(0.5, -0.2, aged, false).height;
+            let stone = point(0.1, -0.2, aged, Ground::Paving).height;
+            let joint = point(0.5, -0.2, aged, Ground::Paving).height;
             assert!(joint < stone - 0.01, "{joint} {stone}");
         }
     }
@@ -458,8 +468,8 @@ mod tests {
     #[test]
     fn the_road_lies_below_the_kerb() {
         for aged in [false, true] {
-            let kerb = point(0.0, 0.65, aged, true).height;
-            let road = point(0.0, 1.6, aged, true).height;
+            let kerb = point(0.0, 0.65, aged, Ground::Street).height;
+            let road = point(0.0, 1.6, aged, Ground::Street).height;
             assert!(road < kerb - 0.15, "{road} {kerb}");
         }
     }
@@ -467,18 +477,19 @@ mod tests {
     #[test]
     fn stones_differ() {
         let tones: Vec<f32> = (-2..=2)
-            .map(|cell| point(cell as f32 + 0.1, 0.1, false, false).color[1])
+            .map(|cell| point(cell as f32 + 0.1, 0.1, false, Ground::Paving).color[1])
             .collect();
         assert!(tones.windows(2).all(|pair| pair[0] != pair[1]), "{tones:?}");
     }
 
     #[test]
     fn heights_fit_the_picture() {
-        for (by_road, [lowest, highest]) in [(false, PAVEMENT_HEIGHTS), (true, STREET_HEIGHTS)] {
+        for ground in [Ground::Paving, Ground::Street, Ground::Park] {
+            let [lowest, highest] = ground.heights();
             for i in 0..600 {
                 for j in 0..600 {
                     let at = |n: i32| (n as f32 / 599.0 * 2.0 - 1.0) * 2.5;
-                    let height = point(at(i), at(j), true, by_road).height;
+                    let height = point(at(i), at(j), true, ground).height;
                     assert!((lowest..=highest).contains(&height), "{height}");
                 }
             }
