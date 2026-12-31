@@ -19,6 +19,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - `cargo run --release -p forge-reality-renderer-wgpu --example brick_study` shows one brick,
   built up in six steps to a lifelike old one. Its shape is made once and then drawn.
 
+### Furniture study
+
+- `furniture_study` draws twenty-four pieces of furniture on a floor, six each for the garden, the house, the office and the lounge, all together or one by one (`D`, `T`), built up in six steps. The fire in the lounge moves, with sparks, embers and flickering light.
+
 ### Building study
 
 - `cargo run --release -p forge-reality-renderer-wgpu --example building_study` shows a window
