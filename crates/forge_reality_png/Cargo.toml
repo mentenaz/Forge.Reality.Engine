@@ -1,0 +1,30 @@
+[package]
+name = "forge-reality-png"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Turns a PNG into a Rust module and a WGSL shader that draw it."
+# Its example and tests use wgpu from git, so it cannot be published to crates.io.
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "forge_reality_png"
+path = "src/lib.rs"
+
+[[bin]]
+name = "forge-reality-png"
+path = "src/main.rs"
+
+[dependencies]
+png = "0.18"
+
+[dev-dependencies]
+# To draw the converted picture and to check its shader; keep on the renderer's rev.
+naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }
+# The example that makes the dummy picture.
+png = "0.18"
+pollster = "0.4"
+wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false, features = ["std", "dx12", "metal", "vulkan", "gles", "wgsl"] }

@@ -14,6 +14,11 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### PNG to Rust and WGSL
+
+A new crate, `forge-reality-png`, turns a PNG into a Rust module holding its
+pixels and a WGSL shader that draws it.
+
 ### Brick study
 
 - `cargo run --release -p forge-reality-renderer-wgpu --example brick_study` shows one brick,

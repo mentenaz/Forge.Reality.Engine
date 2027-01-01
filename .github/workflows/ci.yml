@@ -73,6 +73,7 @@ jobs:
           cargo test
           -p forge-reality-engine
           -p forge-reality-generator
+          -p forge-reality-png
           -p forge-reality-renderer-wgpu
 
   # Times the engine's CPU work before and after the change, on the same

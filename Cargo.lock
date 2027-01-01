@@ -1695,6 +1695,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-reality-png"
+version = "0.1.0"
+dependencies = [
+ "naga 30.0.0",
+ "png",
+ "pollster 0.4.0",
+ "wgpu 30.0.0",
+]
+
+[[package]]
 name = "forge-reality-renderer-wgpu"
 version = "0.1.0"
 dependencies = [
