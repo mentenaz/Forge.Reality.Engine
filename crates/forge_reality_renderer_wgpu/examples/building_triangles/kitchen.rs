@@ -5,6 +5,7 @@
 use crate::cottage::{
     DOORWAY, HALF_DEPTH, HALF_WIDTH, KITCHEN_HALF_DEPTH, KITCHEN_MIDDLE, KITCHEN_WIDTH, THICK,
 };
+use crate::larder;
 use crate::pieces;
 use crate::shapes::{Builder, V, stuff};
 use crate::walk::SOLIDS;
@@ -48,6 +49,7 @@ fn floor(b: &mut Builder) {
 pub fn furnish(b: &mut Builder) {
     floor(b);
     pieces::kitchen(b, HALF_WIDTH, END, DEEP, KITCHEN_MIDDLE);
+    larder::fill(b, HALF_WIDTH, END, DEEP);
 }
 
 /// What is in a walker's way with the kitchen built, each as its middle and
@@ -79,6 +81,7 @@ pub fn solids() -> Vec<[f32; 4]> {
     all.push([1.15, 0.2, 0.75, 0.75]);
     all.push([(RUN + END) / 2.0, -DEEP + 0.32, (END - RUN) / 2.0, 0.32]);
     all.push([END - 0.53, DEEP - 0.32, 0.52, 0.32]);
+    all.extend(larder::solids(HALF_WIDTH, END, DEEP));
     all
 }
 
@@ -99,7 +102,8 @@ mod tests {
 
     #[test]
     fn the_doorway_leads_to_the_kitchen() {
-        assert!(sideways([2.2, 0.0]) > END - 0.3);
+        // As far as the stools at the breakfast table.
+        assert!(sideways([2.2, 0.0]) > END - 1.2);
         assert!(sideways([2.2, 1.2]) < HALF_WIDTH);
     }
 }

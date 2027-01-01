@@ -14,6 +14,12 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### A fuller cottage kitchen
+
+The cottage kitchen of `building_triangles` now has a dresser of plates and
+jars, a breakfast table and stools under the round window, a vegetable rack,
+a rug, an apron, a broom, a log basket, a clock and drying onions and herbs.
+
 ### Fittings study
 
 `--example fittings_study` shows a laid dining table with chairs, a dresser and

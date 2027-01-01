@@ -17,6 +17,7 @@
 mod cottage;
 mod garden;
 mod kitchen;
+mod larder;
 mod legend;
 #[allow(dead_code)]
 #[path = "../kitchen_study/pieces.rs"]
