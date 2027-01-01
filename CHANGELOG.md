@@ -14,6 +14,14 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Fittings study
+
+`--example fittings_study` shows a laid dining table with chairs, a dresser and
+sideboard, basins, ovens and hobs, a fridge, dishwasher and washing machine,
+and small electrical things. Its window is now shared with the kitchen study.
+Stainless steel has its own brushed finish, with fine level grain and soft
+imitated reflections.
+
 ### Brick study
 
 - `cargo run --release -p forge-reality-renderer-wgpu --example brick_study` shows one brick,

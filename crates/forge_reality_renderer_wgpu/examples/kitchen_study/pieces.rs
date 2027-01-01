@@ -5,28 +5,28 @@
 
 use crate::shapes::{Builder, Frame, V, add, cross, scale, stuff, sub, unit};
 
-const CREAM: V = [0.56, 0.52, 0.38];
-const SHADE: V = [0.17, 0.15, 0.1];
-const OAK: V = [0.26, 0.135, 0.052];
-const BEECH: V = [0.42, 0.25, 0.11];
-const PORCELAIN: V = [0.74, 0.73, 0.68];
-const STONEWARE: [V; 3] = [[0.5, 0.4, 0.22], [0.1, 0.22, 0.17], [0.6, 0.56, 0.46]];
-const BLUE: V = [0.05, 0.11, 0.26];
-const BRASS: V = [0.72, 0.5, 0.17];
-const COPPER: V = [0.75, 0.3, 0.14];
-const CHROME: V = [0.6, 0.62, 0.65];
-const IRON: V = [0.018, 0.018, 0.02];
+pub const CREAM: V = [0.56, 0.52, 0.38];
+pub const SHADE: V = [0.17, 0.15, 0.1];
+pub const OAK: V = [0.26, 0.135, 0.052];
+pub const BEECH: V = [0.42, 0.25, 0.11];
+pub const PORCELAIN: V = [0.74, 0.73, 0.68];
+pub const STONEWARE: [V; 3] = [[0.5, 0.4, 0.22], [0.1, 0.22, 0.17], [0.6, 0.56, 0.46]];
+pub const BLUE: V = [0.05, 0.11, 0.26];
+pub const BRASS: V = [0.72, 0.5, 0.17];
+pub const COPPER: V = [0.75, 0.3, 0.14];
+pub const CHROME: V = [0.6, 0.62, 0.65];
+pub const IRON: V = [0.018, 0.018, 0.02];
 
 /// The height of the worktop.
-const TOP: f32 = 0.9;
+pub const TOP: f32 = 0.9;
 /// How deep the cupboards are, and half the width of the sink.
-const DEEP: f32 = 0.58;
+pub const DEEP: f32 = 0.58;
 const SINK: f32 = 0.34;
 
 /// A shape turned about a line from `base` along `axis`. The profile gives the
 /// distance from the line and along it, going up the outside and back down any
 /// inside.
-fn lathe(b: &mut Builder, base: V, axis: V, profile: &[[f32; 2]], stuff: u32, color: V) {
+pub fn lathe(b: &mut Builder, base: V, axis: V, profile: &[[f32; 2]], stuff: u32, color: V) {
     const SIDES: usize = 28;
     let axis = unit(axis);
     let beside = if axis[1].abs() > 0.9 {
@@ -59,7 +59,7 @@ fn lathe(b: &mut Builder, base: V, axis: V, profile: &[[f32; 2]], stuff: u32, co
 }
 
 /// A bent bar or pipe through some points.
-fn tube(b: &mut Builder, points: &[V], radius: f32, stuff: u32, color: V) {
+pub fn tube(b: &mut Builder, points: &[V], radius: f32, stuff: u32, color: V) {
     for pair in points.windows(2) {
         b.rod(pair[0], pair[1], radius, stuff, color);
     }
@@ -71,7 +71,7 @@ fn tube(b: &mut Builder, points: &[V], radius: f32, stuff: u32, color: V) {
     }
 }
 
-fn ball(b: &mut Builder, middle: V, radius: f32, stuff: u32, color: V) {
+pub fn ball(b: &mut Builder, middle: V, radius: f32, stuff: u32, color: V) {
     let profile: Vec<[f32; 2]> = (0..=8)
         .map(|i| {
             let angle = (i as f32 / 8.0 - 0.5) * std::f32::consts::PI;
@@ -82,13 +82,13 @@ fn ball(b: &mut Builder, middle: V, radius: f32, stuff: u32, color: V) {
 }
 
 /// A slightly different shade for the `n`th of a row of boards.
-fn shade(color: V, n: usize) -> V {
+pub fn shade(color: V, n: usize) -> V {
     scale(color, [1.0, 0.86, 1.1, 0.93, 1.05, 0.82, 0.97][n % 7])
 }
 
 /// A framed door or drawer front, its panel set back, standing on the face at
 /// `z`.
-fn front(b: &mut Builder, [left, right]: [f32; 2], [low, high]: [f32; 2], z: f32) {
+pub fn front(b: &mut Builder, [left, right]: [f32; 2], [low, high]: [f32; 2], z: f32) {
     let (x, y) = ((left + right) / 2.0, (low + high) / 2.0);
     let (w, h) = ((right - left) / 2.0 - 0.003, (high - low) / 2.0 - 0.003);
     let rim = 0.055_f32.min(h * 0.55);
@@ -131,7 +131,7 @@ fn front(b: &mut Builder, [left, right]: [f32; 2], [low, high]: [f32; 2], z: f32
     }
 }
 
-fn knob(b: &mut Builder, at: V) {
+pub fn knob(b: &mut Builder, at: V) {
     lathe(
         b,
         at,
@@ -150,7 +150,7 @@ fn knob(b: &mut Builder, at: V) {
 }
 
 /// A drawer pull shaped like half a cup.
-fn cup_handle(b: &mut Builder, [x, y, z]: V) {
+pub fn cup_handle(b: &mut Builder, [x, y, z]: V) {
     let bend: Vec<V> = (0..=8)
         .map(|i| {
             let angle = i as f32 / 8.0 * std::f32::consts::PI;
@@ -168,7 +168,7 @@ fn cup_handle(b: &mut Builder, [x, y, z]: V) {
 }
 
 /// The worktop between two places along x, laid in narrow boards.
-fn worktop(b: &mut Builder, left: f32, right: f32, [from, to]: [f32; 2]) {
+pub fn worktop(b: &mut Builder, left: f32, right: f32, [from, to]: [f32; 2]) {
     let boards = ((to - from) / 0.09).round().max(1.0) as usize;
     let each = (to - from) / boards as f32;
     for i in 0..boards {
@@ -187,7 +187,7 @@ fn worktop(b: &mut Builder, left: f32, right: f32, [from, to]: [f32; 2]) {
 }
 
 /// Glazed tiles on the wall above the worktop.
-fn tiles(b: &mut Builder, left: f32, right: f32) {
+pub fn tiles(b: &mut Builder, left: f32, right: f32) {
     const WIDE: f32 = 0.15;
     const HIGH: f32 = 0.075;
     for row in 0..4 {
@@ -556,7 +556,7 @@ pub fn worktop_things(b: &mut Builder, width: f32) {
 }
 
 /// A stoneware jar with its label and wooden lid.
-fn jar(b: &mut Builder, at: V, tall: f32, color: V) {
+pub fn jar(b: &mut Builder, at: V, tall: f32, color: V) {
     let up = [0.0, 1.0, 0.0];
     lathe(
         b,
@@ -746,7 +746,7 @@ fn hung_mug(b: &mut Builder, screw: V, swing: f32, color: V) {
 }
 
 /// A copper kettle standing at `at`.
-fn kettle(b: &mut Builder, at: V) {
+pub fn kettle(b: &mut Builder, at: V) {
     let [x, y, z] = at;
     let up = [0.0, 1.0, 0.0];
     lathe(

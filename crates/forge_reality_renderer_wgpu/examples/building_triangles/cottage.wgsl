@@ -40,6 +40,7 @@ const BRICK: u32 = 12u;
 const BULB: u32 = 13u;
 const METAL: u32 = 14u;
 const ENAMEL: u32 = 15u;
+const STEEL: u32 = 16u;
 // Where the bulb of the lamp over the table hangs.
 const LAMP: vec3<f32> = vec3<f32>(1.15, 2.02, 0.2);
 
@@ -249,6 +250,20 @@ fn weathered(color: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return mix(color * (1.0 - 0.6 * streaked(p, n)), vec3<f32>(0.45, 0.42, 0.38), bloom);
 }
 
+// The grain of brushed steel at a place, about -0.8 to 0.8: fine lines running
+// level, which fade before they are too small to draw.
+fn brushed(p: vec3<f32>, n: vec3<f32>, world: vec3<f32>) -> f32 {
+    var over = p.y;
+    if abs(n.y) > 0.7 {
+        over = p.z;
+    }
+    let along = p.x + p.z * 0.3;
+    let near = 1.0 - smoothstep(2.5, 6.0, length(world - view.eye.xyz));
+    let fine = cloudy(vec2<f32>(along * 3.0, over * 380.0)) - 0.5;
+    let coarse = cloudy(vec2<f32>(along * 1.3, over * 90.0)) - 0.5;
+    return fine * near + coarse * 0.6;
+}
+
 fn surface(corner: Corner) -> Surface {
     let p = corner.built;
     let n = normalize(corner.built_normal);
@@ -329,6 +344,10 @@ fn surface(corner: Corner) -> Surface {
         case 14u: {
             // Most of what polished metal shows is what it reflects, added after.
             return Surface(color * (0.3 + 0.1 * cloudy((p.xy + p.z) * 60.0)), 0.7, vec2<f32>(0.0));
+        }
+        case 16u: {
+            let grain = brushed(p, n, corner.world);
+            return Surface(color * 0.2 * (1.0 + grain * 0.5), 0.0, vec2<f32>(0.0));
         }
         case 15u: {
             return Surface(color * (0.96 + 0.08 * cloudy((p.xy + p.z) * 25.0)), 0.6, vec2<f32>(0.0));
@@ -650,6 +669,37 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
         } else {
             color += (room * (0.04 + 0.5 * pow(1.0 - facing, 4.0)) + glint * 0.6);
         }
+    }
+    // Brushing smears what steel reflects up and down, leaving soft upright
+    // bands of light and dark, and draws each highlight out the same way.
+    if corner.look == STEEL {
+        let grain = brushed(corner.built, normalize(corner.built_normal), corner.world);
+        let back = reflect(ray, normal);
+        let turn = atan2(back.x, back.z);
+        var room = mix(vec3<f32>(0.08, 0.075, 0.07), vec3<f32>(0.55, 0.56, 0.58), smoothstep(-0.7, 0.5, back.y));
+        // Across a flat face the place changes more than the way reflected.
+        let sweep = turn * 3.0 + corner.world.x * 7.5 + corner.world.y * 1.2;
+        room *= 0.4 + 1.0 * smoothstep(-0.9, 0.9, sin(sweep));
+        room += vec3<f32>(0.55, 0.62, 0.75) * pow(max(sin(sweep * 0.5 + 2.2), 0.0), 14.0);
+        room *= select(1.0, 0.18, night());
+        var along = vec3<f32>(1.0, 0.0, 0.0);
+        if abs(normal.y) <= 0.7 {
+            along = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), normal));
+        }
+        var shone = vec3<f32>(1.0, 0.94, 0.84) * lit * select(0.7, 0.12, night())
+            * pow(max(1.0 - pow(dot(along, half), 2.0), 0.0), 60.0) * pow(max(dot(normal, half), 0.0), 3.0);
+        if lamp > 0.5 && indoors(corner.world) {
+            var lamp_at = LAMP;
+            if corner.world.x > HALF_WIDTH - 0.002 {
+                lamp_at = KITCHEN_LAMP;
+            }
+            let between = normalize(normalize(lamp_at - corner.world) - ray);
+            shone += vec3<f32>(1.0, 0.72, 0.4) * pow(max(1.0 - pow(dot(along, between), 2.0), 0.0), 60.0)
+                * pow(max(dot(normal, between), 0.0), 3.0) * 0.8;
+            room += vec3<f32>(0.14, 0.1, 0.06);
+        }
+        let edge = pow(1.0 - clamp(-dot(ray, normal), 0.0, 1.0), 5.0);
+        color += corner.color * room * (1.0 + grain * 0.35) + room * edge * 0.4 + shone * (1.0 + grain);
     }
     if corner.look == BULB && lamp > 0.5 {
         color = vec3<f32>(3.2, 2.5, 1.4);

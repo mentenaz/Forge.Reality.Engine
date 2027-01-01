@@ -20,6 +20,9 @@ pub mod stuff {
     pub const BULB: u32 = 13;
     pub const METAL: u32 = 14;
     pub const ENAMEL: u32 = 15;
+    /// Brushed stainless steel, its grain running level.
+    #[allow(dead_code)] // Only the fittings study has steel.
+    pub const STEEL: u32 = 16;
 }
 
 #[repr(C)]
