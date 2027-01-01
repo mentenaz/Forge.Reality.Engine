@@ -39,10 +39,14 @@ const RUG: u32 = 11u;
 const BRICK: u32 = 12u;
 const BULB: u32 = 13u;
 // Where the bulb of the lamp over the table hangs.
-const LAMP: vec3<f32> = vec3<f32>(1.48, 2.02, 0.2);
+const LAMP: vec3<f32> = vec3<f32>(1.15, 2.02, 0.2);
 
 const HALF_WIDTH: f32 = 2.844;
 const HALF_DEPTH: f32 = 2.133;
+// The kitchen on the right-hand end, and the lamp in it.
+const KITCHEN_END: f32 = 5.444;
+const KITCHEN_HALF_DEPTH: f32 = 1.75;
+const KITCHEN_LAMP: vec3<f32> = vec3<f32>(4.144, 2.02, 0.0);
 const THICK: f32 = 0.25;
 const WINDOW_AT: f32 = 1.392;
 const DOOR_AT: f32 = 1.044;
@@ -170,10 +174,26 @@ fn brickwork(uv: vec2<f32>) -> vec3<f32> {
     return mix(mortar, clay, smoothstep(0.0, 0.004, brick.z));
 }
 
+// How far inside the house's walls, and the kitchen's, a place is in x and z;
+// below 0 in either, it is out of that room.
+fn in_house(p: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(HALF_WIDTH - THICK, HALF_DEPTH - THICK) - abs(p.xz);
+}
+
+fn in_kitchen(p: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(min(p.x - HALF_WIDTH, KITCHEN_END - THICK - p.x), KITCHEN_HALF_DEPTH - THICK - abs(p.z));
+}
+
+fn indoors(p: vec3<f32>) -> bool {
+    let house = in_house(p);
+    let kitchen = in_kitchen(p);
+    return min(house.x, house.y) > -0.002 || min(kitchen.x, kitchen.y) > -0.002;
+}
+
 fn wall_surface(p: vec3<f32>, n: vec3<f32>) -> Surface {
     let uv = on_face(p, n);
     // The inside of the walls is painted, whatever the outside is.
-    if abs(p.x) < HALF_WIDTH - THICK + 0.002 && abs(p.z) < HALF_DEPTH - THICK + 0.002 {
+    if indoors(p) {
         let paint = vec3<f32>(0.7, 0.66, 0.56) * (0.92 + 0.14 * cloudy(uv * 3.0)) * (0.96 + 0.08 * grain(uv * 60.0));
         return Surface(paint, 0.02, vec2<f32>(0.0));
     }
@@ -330,15 +350,17 @@ fn sunlit(world: vec3<f32>, normal: vec3<f32>) -> f32 {
 
 // How near a place is to one of the windows or the glazed doors, from 0 to 1.
 fn by_a_window(p: vec3<f32>) -> f32 {
-    var openings = array<vec3<f32>, 5>(
+    var openings = array<vec3<f32>, 7>(
         vec3<f32>(-1.896, WINDOW_AT, HALF_DEPTH),
         vec3<f32>(1.896, WINDOW_AT, HALF_DEPTH),
         vec3<f32>(0.0, DOOR_AT, -HALF_DEPTH),
-        vec3<f32>(HALF_WIDTH, WINDOW_AT, 0.0),
         vec3<f32>(-HALF_WIDTH, WINDOW_AT, 0.0),
+        vec3<f32>(3.694, WINDOW_AT, KITCHEN_HALF_DEPTH),
+        vec3<f32>(KITCHEN_END, WINDOW_AT, 0.0),
+        vec3<f32>(4.144, WINDOW_AT, -KITCHEN_HALF_DEPTH),
     );
     var near = 0.0;
-    for (var i = 0; i < 5; i++) {
+    for (var i = 0; i < 7; i++) {
         near = max(near, 1.0 - smoothstep(0.3, 2.4, distance(p, openings[i])));
     }
     return near;
@@ -347,7 +369,10 @@ fn by_a_window(p: vec3<f32>) -> f32 {
 // How open a place is to the sky: a little less in the corners of the room and
 // at the foot of the walls.
 fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
-    let within = vec2<f32>(HALF_WIDTH - THICK, HALF_DEPTH - THICK) - abs(p.xz);
+    var within = in_house(p);
+    if within.x < -0.001 || within.y < -0.001 {
+        within = in_kitchen(p);
+    }
     if within.x < -0.001 || within.y < -0.001 {
         return 0.65 + 0.35 * smoothstep(0.0, 0.25, p.y + max(normal.y, 0.0));
     }
@@ -565,7 +590,7 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     if night() {
         let sky_night = mix(vec3<f32>(0.012, 0.012, 0.016), vec3<f32>(0.05, 0.075, 0.14), bumped.y * 0.5 + 0.5);
         color = what.color * (vec3<f32>(0.16, 0.23, 0.4) * direct + sky_night * openness(corner.world, normal));
-        let outside = abs(corner.world.x) > HALF_WIDTH - 0.02 || abs(corner.world.z) > HALF_DEPTH - 0.02;
+        let outside = !indoors(corner.world);
         if outside && (view.eye.w < -1.5 || view.finish.z > 0.5) {
             color += what.color * spill(corner.world);
         }
@@ -579,9 +604,13 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     // In w of the way to the right, 1 while the lamp is on. It lights only what
     // is indoors, under its own ceiling.
     let lamp = view.right.w * view.sun.w;
-    let within = vec2<f32>(HALF_WIDTH - THICK, HALF_DEPTH - THICK) - abs(corner.world.xz);
-    if lamp > 0.5 && min(within.x, within.y) > -0.001 && corner.world.y < HEIGHT {
-        let to = LAMP - corner.world;
+    if lamp > 0.5 && indoors(corner.world) && corner.world.y < HEIGHT {
+        // Each room has its own lamp.
+        var lamp_at = LAMP;
+        if corner.world.x > HALF_WIDTH - 0.002 {
+            lamp_at = KITCHEN_LAMP;
+        }
+        let to = lamp_at - corner.world;
         let far = dot(to, to);
         var reach = 3.0 / (1.0 + 0.8 * far);
         // The shade keeps most of the light off what is above it.
@@ -690,22 +719,27 @@ fn smoke_fragment(puff: Puff) -> @location(0) vec4<f32> {
 // What the lamp and the fire throw out of doors: a warm patch before each
 // window and door, fading with distance.
 fn spill(p: vec3<f32>) -> vec3<f32> {
-    var places = array<vec3<f32>, 5>(
+    var places = array<vec3<f32>, 7>(
         vec3<f32>(-1.896, 1.4, 2.133),
         vec3<f32>(1.896, 1.4, 2.133),
         vec3<f32>(0.0, 1.1, -2.133),
-        vec3<f32>(2.844, 1.4, 0.0),
         vec3<f32>(-2.844, 1.4, 0.0),
+        // The kitchen's front, end and back.
+        vec3<f32>(3.694, 1.4, 1.75),
+        vec3<f32>(5.444, 1.4, 0.0),
+        vec3<f32>(4.144, 1.4, -1.75),
     );
-    var ways = array<vec3<f32>, 5>(
+    var ways = array<vec3<f32>, 7>(
         vec3<f32>(0.0, 0.0, 1.0),
         vec3<f32>(0.0, 0.0, 1.0),
         vec3<f32>(0.0, 0.0, -1.0),
-        vec3<f32>(1.0, 0.0, 0.0),
         vec3<f32>(-1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 0.0, -1.0),
     );
     var reach = 0.0;
-    for (var i = 0; i < 5; i++) {
+    for (var i = 0; i < 7; i++) {
         let off = p - places[i];
         let far = dot(off, off);
         let out_way = dot(off, ways[i]) / sqrt(max(far, 0.0001));

@@ -92,7 +92,7 @@ fn layout() -> Vec<Planted> {
         ("rose bush", [4.3, 5.1]),
         ("sunflowers", [4.9, 3.1]),
         ("daisies", [2.5, 5.2]),
-        ("ornamental grass", [5.3, 1.5]),
+        ("ornamental grass", [5.9, 2.2]),
     ] {
         put(name, at);
     }
@@ -102,8 +102,8 @@ fn layout() -> Vec<Planted> {
         ("berry bush", [-4.3, 0.7]),
         ("holly", [-4.8, -2.6]),
         ("foxgloves", [-3.8, -1.4]),
-        ("hydrangea", [4.2, 0.1]),
-        ("conifer", [5.2, -1.7]),
+        ("hydrangea", [6.05, 0.5]),
+        ("conifer", [5.9, -2.6]),
         ("golden shrub", [4.3, -3.1]),
         ("ornamental grass", [-3.9, -3.5]),
     ] {
@@ -152,6 +152,11 @@ fn indoors([x, z]: [f32; 2]) -> bool {
     x.abs() < 2.6 && z.abs() < 1.9
 }
 
+/// Whether the kitchen is built over a place.
+fn under_kitchen([x, z]: [f32; 2]) -> bool {
+    (0.0..5.53).contains(&x) && z.abs() < 1.84
+}
+
 const LAWN: &str = "lawn grass";
 
 /// Tufts of grass thickly inside the hedge and more thinly beyond it, none on
@@ -165,7 +170,7 @@ fn lawn() -> Vec<Stand> {
             // Shaken off the lines of the grid.
             let x = -10.0 + ((i % steps) as f32 + chance(i)) * apart;
             let z = -10.0 + ((i / steps) as f32 + chance(i + 77_777)) * apart;
-            let built_on = x.abs() < 2.93 && z.abs() < 2.22;
+            let built_on = (x.abs() < 2.93 && z.abs() < 2.22) || under_kitchen([x, z]);
             let path = x.abs() < 0.8 && z > 0.0;
             if inside(x, z) != near || built_on || path {
                 continue;

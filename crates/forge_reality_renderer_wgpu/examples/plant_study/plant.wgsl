@@ -297,7 +297,9 @@ fn plant_fragment(corner: Corner) -> @location(0) vec4<f32> {
     // see less of the sky.
     var open = 1.0;
     let at = corner.world;
-    if view.sun.w > 0.5 && abs(at.x) < 2.6 && abs(at.z) < 1.89 && at.y < 2.6 {
+    let kitchen = at.x > 2.844 && at.x < 5.19 && abs(at.z) < 1.5;
+    let within = (abs(at.x) < 2.6 && abs(at.z) < 1.89) || kitchen;
+    if view.sun.w > 0.5 && within && at.y < 2.6 {
         open = 0.55;
     }
     // A house drawing its garden at night gives w of the eye below 0, and
@@ -311,10 +313,10 @@ fn plant_fragment(corner: Corner) -> @location(0) vec4<f32> {
     }
     var color = what.color * (sunshine * direct + skyshine);
     if night {
-        if abs(at.x) > 2.82 || abs(at.z) > 2.11 {
+        if (abs(at.x) > 2.82 || abs(at.z) > 2.11) && !kitchen {
             color += what.color * spill(at);
         } else if view.eye.w < -1.5 && view.sun.w > 0.5 && at.y < 2.6 {
-            let to = vec3<f32>(1.48, 2.02, 0.2) - at;
+            let to = select(vec3<f32>(1.15, 2.02, 0.2), vec3<f32>(4.144, 2.02, 0.0), kitchen) - at;
             color += what.color * vec3<f32>(1.0, 0.72, 0.4) * 3.0 / (1.0 + 0.8 * dot(to, to));
         }
     }
@@ -375,22 +377,27 @@ fn shadow_fragment(falling: Cast) {
 // What the lamp and the fire throw out of doors: a warm patch before each
 // window and door, fading with distance.
 fn spill(p: vec3<f32>) -> vec3<f32> {
-    var places = array<vec3<f32>, 5>(
+    var places = array<vec3<f32>, 7>(
         vec3<f32>(-1.896, 1.4, 2.133),
         vec3<f32>(1.896, 1.4, 2.133),
         vec3<f32>(0.0, 1.1, -2.133),
-        vec3<f32>(2.844, 1.4, 0.0),
         vec3<f32>(-2.844, 1.4, 0.0),
+        // The kitchen's front, end and back.
+        vec3<f32>(3.694, 1.4, 1.75),
+        vec3<f32>(5.444, 1.4, 0.0),
+        vec3<f32>(4.144, 1.4, -1.75),
     );
-    var ways = array<vec3<f32>, 5>(
+    var ways = array<vec3<f32>, 7>(
         vec3<f32>(0.0, 0.0, 1.0),
         vec3<f32>(0.0, 0.0, 1.0),
         vec3<f32>(0.0, 0.0, -1.0),
-        vec3<f32>(1.0, 0.0, 0.0),
         vec3<f32>(-1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 0.0, -1.0),
     );
     var reach = 0.0;
-    for (var i = 0; i < 5; i++) {
+    for (var i = 0; i < 7; i++) {
         let off = p - places[i];
         let far = dot(off, off);
         let out_way = dot(off, ways[i]) / sqrt(max(far, 0.0001));

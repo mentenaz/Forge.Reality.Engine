@@ -2,17 +2,38 @@
 //! The cottage's roof: a gable laid with plain clay tiles. The tiles come from
 //! the roof study; the gable ends and the timbers are built here, so that the
 //! ends take the same brick or plaster as the walls. The chimney stands over
-//! the fireplace, through the back slope.
+//! the fireplace, through the back slope. The kitchen has a smaller gable of
+//! its own, built the same way against the right-hand end.
 
-use crate::cottage::{HALF_DEPTH, HALF_WIDTH, HEIGHT, THICK};
+use crate::cottage::{
+    HALF_DEPTH, HALF_WIDTH, HEIGHT, KITCHEN_HALF_DEPTH, KITCHEN_MIDDLE, KITCHEN_WIDTH, THICK,
+};
 use crate::shapes::{Builder, V, Vertex, add, scale, stuff, sub, unit};
 use crate::tiles::{self, Batch, Kind, SORTS};
 
 /// How far the roof reaches past the walls, at the eaves and at the gables.
 const EAVES_OUT: f32 = 0.27;
 const VERGE_OUT: f32 = 0.12;
-const HALF_WIDE: f32 = HALF_WIDTH + VERGE_OUT;
-const HALF_DEEP: f32 = HALF_DEPTH + EAVES_OUT;
+
+/// One gabled roof: how far it runs along x, the ends of the walls under it,
+/// and half their depth from front to back.
+#[derive(Clone, Copy)]
+struct Wing {
+    roof: [f32; 2],
+    walls: [f32; 2],
+    half: f32,
+}
+
+const HOUSE: Wing = Wing {
+    roof: [-HALF_WIDTH - VERGE_OUT, HALF_WIDTH + VERGE_OUT],
+    walls: [-HALF_WIDTH, HALF_WIDTH],
+    half: HALF_DEPTH,
+};
+const KITCHEN: Wing = Wing {
+    roof: [HALF_WIDTH, HALF_WIDTH + KITCHEN_WIDTH + VERGE_OUT],
+    walls: [HALF_WIDTH, HALF_WIDTH + KITCHEN_WIDTH],
+    half: KITCHEN_HALF_DEPTH,
+};
 
 const TIMBER: V = [0.16, 0.085, 0.035];
 const LEAD: V = [0.17, 0.18, 0.2];
@@ -60,19 +81,33 @@ fn eaves() -> f32 {
     HEIGHT + 0.1 - EAVES_OUT * pitch().tan()
 }
 
-fn ridge() -> f32 {
-    eaves() + HALF_DEEP * pitch().tan()
+impl Wing {
+    /// From the middle out to the lower edge of a slope.
+    fn deep(self) -> f32 {
+        self.half + EAVES_OUT
+    }
+
+    fn ridge(self) -> f32 {
+        eaves() + self.deep() * pitch().tan()
+    }
+
+    /// The height of a slope's face over a place `z` from the middle.
+    fn over(self, z: f32) -> f32 {
+        self.ridge() - z.abs() * pitch().tan()
+    }
 }
 
-/// The height of a slope's face over a place `z` from the middle.
-fn over(z: f32) -> f32 {
-    ridge() - z.abs() * pitch().tan()
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Front,
+    Back,
+    Ridge,
 }
 
-/// The tiles and what they hang on, and which of them are the front slope's.
+/// The tiles and what they hang on, and which side of a roof each batch is.
 pub struct Covering {
     pub batches: Vec<Batch>,
-    front: usize,
+    sides: Vec<Side>,
 }
 
 impl Covering {
@@ -80,7 +115,7 @@ impl Covering {
         match cover {
             Cover::On => true,
             // The ridge tiles go with the front slope.
-            Cover::Open => batch >= self.front && batch + 1 < self.batches.len(),
+            Cover::Open => self.sides[batch] == Side::Back,
             Cover::Off => false,
         }
     }
@@ -88,15 +123,26 @@ impl Covering {
 
 pub fn covering() -> Covering {
     let sort = &SORTS[0];
-    let [front, back, ridge] = tiles::covering(sort, HALF_WIDE, HALF_DEEP, eaves());
-    let count = front.len();
-    let mut batches = front;
-    batches.extend(back);
-    batches.extend(ridge);
-    Covering {
-        batches,
-        front: count,
+    let mut batches = Vec::new();
+    let mut sides = Vec::new();
+    for wing in [HOUSE, KITCHEN] {
+        let [left, right] = wing.roof;
+        let slopes = tiles::covering(sort, (right - left) / 2.0, wing.deep(), eaves());
+        for (side, slope) in [Side::Front, Side::Back, Side::Ridge]
+            .into_iter()
+            .zip(slopes)
+        {
+            for (vertices, mut lies) in slope {
+                // Laid about the middle, then moved along to its place.
+                for lie in &mut lies {
+                    lie.origin[0] += (left + right) / 2.0;
+                }
+                batches.push((vertices, lies));
+                sides.push(side);
+            }
+        }
     }
+    Covering { batches, sides }
 }
 
 /// The parts of the roof drawn as the cottage is: what goes when the roof is
@@ -108,33 +154,49 @@ pub struct Shell {
 
 /// The rafters, boards and edges under one slope; `way` is 1 at the front and
 /// -1 at the back.
-fn timbers(way: f32) -> Vec<Vertex> {
+fn timbers(wing: Wing, way: f32) -> Vec<Vertex> {
     let mut b = Builder::default();
+    let deep = wing.deep();
+    let [left, right] = wing.walls;
     let drop = 0.11;
-    let foot = |x: f32| [x, over(HALF_DEEP) - drop, way * HALF_DEEP];
-    let head = |x: f32| [x, ridge() - drop, 0.0];
-    let mut x = -HALF_WIDTH + THICK + 0.3;
-    while x < HALF_WIDTH - THICK {
+    let foot = |x: f32| [x, wing.over(deep) - drop, way * deep];
+    let head = |x: f32| [x, wing.ridge() - drop, 0.0];
+    let mut x = left + THICK + 0.3;
+    while x < right - THICK {
         b.rod(foot(x), head(x), 0.045, stuff::WOOD, TIMBER);
         x += 0.6;
     }
-    // The barge boards up each gable, and the board along the eaves.
-    for x in [-HALF_WIDE, HALF_WIDE] {
-        let lower = [x, over(HALF_DEEP) - 0.05, way * HALF_DEEP];
-        b.rod(lower, [x, ridge() - 0.05, 0.0], 0.055, stuff::WOOD, TIMBER);
+    // The barge boards up each gable that shows, and the board along the eaves.
+    let [from, to] = wing.roof;
+    for x in [from, to] {
+        if x == HALF_WIDTH && from == HALF_WIDTH {
+            continue;
+        }
+        let lower = [x, wing.over(deep) - 0.05, way * deep];
+        b.rod(
+            lower,
+            [x, wing.ridge() - 0.05, 0.0],
+            0.055,
+            stuff::WOOD,
+            TIMBER,
+        );
     }
-    let edge = over(HALF_DEEP) - 0.07;
+    let edge = wing.over(deep) - 0.07;
     b.rod(
-        [-HALF_WIDE, edge, way * (HALF_DEEP - 0.02)],
-        [HALF_WIDE, edge, way * (HALF_DEEP - 0.02)],
+        [from, edge, way * (deep - 0.02)],
+        [to, edge, way * (deep - 0.02)],
         0.05,
         stuff::WOOD,
         TIMBER,
     );
     // The plate the rafters sit on.
     b.block(
-        [0.0, HEIGHT + 0.025, way * (HALF_DEPTH - THICK / 2.0)],
-        [HALF_WIDTH, 0.025, THICK / 2.0],
+        [
+            (left + right) / 2.0,
+            HEIGHT + 0.025,
+            way * (wing.half - THICK / 2.0),
+        ],
+        [(right - left) / 2.0, 0.025, THICK / 2.0],
         0.004,
         stuff::WOOD,
         TIMBER,
@@ -142,19 +204,19 @@ fn timbers(way: f32) -> Vec<Vertex> {
     b.solid
 }
 
-/// The wall that fills the end of the roof, `way` being -1 at the left and 1 at
-/// the right.
-fn gable(b: &mut Builder, way: f32) {
-    let outside = way * HALF_WIDTH;
-    let inside = way * (HALF_WIDTH - THICK);
+/// The wall that fills the end of a roof, at the end of the walls at `outside`,
+/// `way` being -1 if it faces left and 1 if right.
+fn gable(b: &mut Builder, wing: Wing, outside: f32, way: f32) {
+    let inside = outside - way * THICK;
     let under = 0.06;
+    let half = wing.half;
     // Round the end, from the foot at the front.
     let outline = [
-        [HALF_DEPTH, HEIGHT],
-        [HALF_DEPTH, over(HALF_DEPTH) - under],
-        [0.0, ridge() - under],
-        [-HALF_DEPTH, over(HALF_DEPTH) - under],
-        [-HALF_DEPTH, HEIGHT],
+        [half, HEIGHT],
+        [half, wing.over(half) - under],
+        [0.0, wing.ridge() - under],
+        [-half, wing.over(half) - under],
+        [-half, HEIGHT],
     ];
     let at = |x: f32, [z, y]: [f32; 2]| [x, y, z];
     for (x, normal) in [(outside, [way, 0.0, 0.0]), (inside, [-way, 0.0, 0.0])] {
@@ -167,7 +229,7 @@ fn gable(b: &mut Builder, way: f32) {
 
 /// Where the smoke comes out: the height of the tops of the pots.
 pub fn pot_top() -> f32 {
-    ridge() + STACK_OVER + 0.05 + POT
+    HOUSE.ridge() + STACK_OVER + 0.05 + POT
 }
 
 /// The flue up from the fireplace, the brick stack through the roof, its cap
@@ -175,9 +237,9 @@ pub fn pot_top() -> f32 {
 fn chimney(b: &mut Builder) {
     let [x, z] = STACK;
     let [wide, deep] = STACK_HALF;
-    let top = ridge() + STACK_OVER;
+    let top = HOUSE.ridge() + STACK_OVER;
     // The back slope falls away behind, so the stack is met lower there.
-    let low = over(z - deep);
+    let low = HOUSE.over(z - deep);
     let mut block = |from: f32, to: f32, more: f32, stuff: u32, color: V| {
         b.block(
             [x, (from + to) / 2.0, z],
@@ -219,7 +281,7 @@ fn chimney(b: &mut Builder) {
     // Lead dressed round where the tiles meet the brick.
     let (left, right) = (x - wide - 0.02, x + wide + 0.02);
     let (behind, before) = (z - deep - 0.02, z + deep + 0.02);
-    let (under, above) = (over(behind) + 0.05, over(before) + 0.05);
+    let (under, above) = (HOUSE.over(behind) + 0.05, HOUSE.over(before) + 0.05);
     let corners = [
         [left, under, behind],
         [right, under, behind],
@@ -231,12 +293,11 @@ fn chimney(b: &mut Builder) {
     }
 }
 
-/// A lamp on its cord over the table: a shade with the bulb showing beneath.
-/// The shader lights the room from the same place.
-fn lamp(b: &mut Builder) {
-    let [x, z] = [1.48, 0.2];
+/// A lamp on its cord: a shade with the bulb showing beneath. The shaders
+/// light each room from the same places.
+fn lamp(b: &mut Builder, [x, z]: [f32; 2]) {
     b.rod(
-        [x, HEIGHT - 0.14, z],
+        [x, HEIGHT - 0.02, z],
         [x, 2.14, z],
         0.008,
         stuff::PLAIN,
@@ -293,31 +354,57 @@ fn ceiling() -> Vec<Vertex> {
             TIMBER,
         );
     }
-    lamp(&mut b);
+    lamp(&mut b, [1.15, 0.2]);
+
+    // The kitchen's, the same way.
+    let end = HALF_WIDTH + KITCHEN_WIDTH - THICK;
+    let deep = KITCHEN_HALF_DEPTH - THICK;
+    b.block(
+        [(HALF_WIDTH + end) / 2.0, HEIGHT - 0.02, 0.0],
+        [(end - HALF_WIDTH) / 2.0, 0.02, deep],
+        0.0,
+        stuff::BOARDS,
+        [1.0; 3],
+    );
+    for i in -1_i8..=1 {
+        b.block(
+            [KITCHEN_MIDDLE + f32::from(i) * 0.7, under - 0.06, 0.0],
+            [0.055, 0.06, deep],
+            0.012,
+            stuff::WOOD,
+            TIMBER,
+        );
+    }
+    lamp(&mut b, [KITCHEN_MIDDLE, 0.0]);
     b.solid
 }
 
 pub fn shell() -> Shell {
     let mut ends = Builder::default();
-    gable(&mut ends, -1.0);
-    gable(&mut ends, 1.0);
+    gable(&mut ends, HOUSE, -HALF_WIDTH, -1.0);
+    gable(&mut ends, HOUSE, HALF_WIDTH, 1.0);
+    gable(&mut ends, KITCHEN, HALF_WIDTH + KITCHEN_WIDTH, 1.0);
     let mut rest = ends.solid;
-    rest.extend(timbers(-1.0));
-    // The ridge board, which both slopes meet at.
-    let mut board = Builder::default();
-    let top = ridge() - 0.14;
-    board.rod(
-        [-HALF_WIDTH, top, 0.0],
-        [HALF_WIDTH, top, 0.0],
-        0.05,
-        stuff::WOOD,
-        TIMBER,
-    );
-    rest.extend(board.solid);
+    let mut front = Vec::new();
+    for wing in [HOUSE, KITCHEN] {
+        rest.extend(timbers(wing, -1.0));
+        front.extend(timbers(wing, 1.0));
+        // The ridge board, which both slopes meet at.
+        let mut board = Builder::default();
+        let top = wing.ridge() - 0.14;
+        let [left, right] = wing.walls;
+        board.rod(
+            [left, top, 0.0],
+            [right, top, 0.0],
+            0.05,
+            stuff::WOOD,
+            TIMBER,
+        );
+        rest.extend(board.solid);
+    }
     let mut stack = Builder::default();
     chimney(&mut stack);
     rest.extend(stack.solid);
-    let mut front = timbers(1.0);
     front.extend(ceiling());
     Shell { front, rest }
 }
@@ -325,7 +412,10 @@ pub fn shell() -> Shell {
 /// Whether the roof stands between an eye and a place.
 pub fn hides(cover: Cover, eye: V, place: V) -> bool {
     let way = sub(place, eye);
-    [1.0_f32, -1.0].into_iter().any(|side| {
+    let slopes = [HOUSE, KITCHEN]
+        .into_iter()
+        .flat_map(|wing| [(wing, 1.0_f32), (wing, -1.0)]);
+    slopes.into_iter().any(|(wing, side)| {
         let drawn = match cover {
             Cover::On => true,
             Cover::Open => side < 0.0,
@@ -333,7 +423,7 @@ pub fn hides(cover: Cover, eye: V, place: V) -> bool {
         };
         let (sin, cos) = pitch().sin_cos();
         let out = unit([0.0, cos, side * sin]);
-        let foot = [0.0, eaves(), side * HALF_DEEP];
+        let foot = [0.0, eaves(), side * wing.deep()];
         let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let toward = dot(way, out);
         if !drawn || toward.abs() < 1.0e-6 {
@@ -342,29 +432,30 @@ pub fn hides(cover: Cover, eye: V, place: V) -> bool {
         let part = dot(sub(foot, eye), out) / toward;
         let at = add(eye, scale(way, part));
         (0.0..0.999).contains(&part)
-            && at[0].abs() <= HALF_WIDE
+            && (wing.roof[0]..=wing.roof[1]).contains(&at[0])
             && at[2] * side >= 0.0
-            && at[2].abs() <= HALF_DEEP
+            && at[2].abs() <= wing.deep()
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Cover, HALF_DEPTH, HEIGHT, STACK, STACK_HALF, covering, eaves, hides, over, pot_top, ridge,
-        shell,
+        Cover, HALF_DEPTH, HEIGHT, HOUSE, KITCHEN, STACK, STACK_HALF, covering, eaves, hides,
+        pot_top, shell,
     };
 
     #[test]
     fn the_roof_clears_the_walls_and_the_windows() {
-        assert!(over(HALF_DEPTH) > HEIGHT);
+        assert!(HOUSE.over(HALF_DEPTH) > HEIGHT);
+        assert!(KITCHEN.ridge() < HOUSE.ridge());
         // The highest window reaches a little over two metres.
         assert!(eaves() > 2.3);
     }
 
     #[test]
     fn the_chimney_stands_clear_of_the_ridge_within_the_walls() {
-        assert!(pot_top() > ridge() + 0.4);
+        assert!(pot_top() > HOUSE.ridge() + 0.4);
         assert!(STACK[1] - STACK_HALF[1] > -HALF_DEPTH);
         assert!(STACK[1] + STACK_HALF[1] < 0.0);
     }

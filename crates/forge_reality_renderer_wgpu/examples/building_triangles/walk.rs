@@ -35,7 +35,7 @@ const BACK_DOORS: usize = 3;
 
 /// The walls, with gaps for the doors, and the furniture: each as its middle
 /// and half its size.
-const SOLIDS: [[f32; 4]; 11] = {
+pub const SOLIDS: [[f32; 4]; 11] = {
     let front = (HALF_WIDTH - FRONT) / 2.0;
     let back = (HALF_WIDTH - BACK) / 2.0;
     let deep = HALF_DEPTH - THICK / 2.0;
@@ -64,6 +64,8 @@ pub struct Walker {
     turn: f32,
     pitch: f32,
     held: HashSet<KeyCode>,
+    /// The walls and furniture.
+    pub fixed: Vec<[f32; 4]>,
     /// What else is in the way, besides walls and furniture.
     pub blocked: Vec<[f32; 4]>,
     stepped: Instant,
@@ -77,6 +79,7 @@ impl Default for Walker {
             turn: 0.0,
             pitch: -0.08,
             held: HashSet::new(),
+            fixed: SOLIDS.to_vec(),
             blocked: Vec::new(),
             stepped: Instant::now(),
         }
@@ -84,6 +87,16 @@ impl Default for Walker {
 }
 
 impl Walker {
+    /// A walker with other walls and furniture in the way than the cottage's
+    /// own. Not every example that walks has any.
+    #[allow(dead_code)]
+    pub fn among(fixed: Vec<[f32; 4]>) -> Self {
+        Self {
+            fixed,
+            ..Self::default()
+        }
+    }
+
     /// Notes a key going down or up.
     pub fn key(&mut self, code: KeyCode, down: bool) {
         if down {
@@ -115,7 +128,7 @@ impl Walker {
 
     /// Walks as the held keys say for the time since last asked. Whether any
     /// key that moves is held.
-    pub fn step(&mut self, open: &[f32; 6]) -> bool {
+    pub fn step(&mut self, open: &[f32]) -> bool {
         let seconds = self.stepped.elapsed().as_secs_f32().min(0.05);
         self.stepped = Instant::now();
         let held = |a: KeyCode, b: KeyCode| {
@@ -138,7 +151,7 @@ impl Walker {
 
     /// Goes a short way, sliding along whatever is met. `open` is how far open
     /// each window and door is.
-    pub fn advance(&mut self, forward: f32, sideways: f32, distance: f32, open: &[f32; 6]) {
+    pub fn advance(&mut self, forward: f32, sideways: f32, distance: f32, open: &[f32]) {
         let (sin, cos) = self.turn.sin_cos();
         let way = [
             sin * forward + cos * sideways,
@@ -148,7 +161,7 @@ impl Walker {
         self.at = [0, 1].map(|i| (self.at[i] + way[i] * by).clamp(-REACH, REACH));
         // Twice, as being pushed off one thing may push into another.
         for _ in 0..2 {
-            let in_the_way = SOLIDS.into_iter().chain(self.blocked.iter().copied());
+            let in_the_way = self.fixed.iter().chain(&self.blocked).copied();
             for [x, z, w, d] in in_the_way.collect::<Vec<_>>() {
                 let nearest = [
                     self.at[0].clamp(x - w, x + w),
@@ -180,7 +193,7 @@ impl Walker {
 }
 
 /// Each door leaf as it now hangs, from its hinge to its free edge.
-fn leaves(open: &[f32; 6]) -> [([f32; 2], [f32; 2]); 3] {
+fn leaves(open: &[f32]) -> [([f32; 2], [f32; 2]); 3] {
     // Eased as they are drawn.
     let swung = |which: usize| {
         let open = open[which];

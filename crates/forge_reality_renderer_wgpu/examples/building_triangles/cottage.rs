@@ -2,6 +2,7 @@
 //! The cottage of the `building` example, built as triangles: the same walls,
 //! windows, doors and furniture, in the same places.
 
+use crate::kitchen;
 use crate::shapes::{Builder, Frame, V, add, scale, stuff};
 
 pub const HALF_WIDTH: f32 = 2.844;
@@ -10,13 +11,25 @@ pub const HEIGHT: f32 = 2.61;
 pub const THICK: f32 = 0.25;
 pub const WINDOW_AT: f32 = 1.392;
 pub const DOOR_AT: f32 = 1.044;
+/// The kitchen built on to the right-hand end: how far it reaches out, and
+/// half its depth from front to back.
+pub const KITCHEN_WIDTH: f32 = 2.6;
+pub const KITCHEN_HALF_DEPTH: f32 = 1.75;
+/// The middle of the kitchen along x.
+pub const KITCHEN_MIDDLE: f32 = HALF_WIDTH + KITCHEN_WIDTH / 2.0;
+/// Half the width of the way through to it, and how high that is.
+pub const DOORWAY: f32 = 0.55;
+const DOORWAY_HIGH: f32 = 2.1;
+/// The walls: the house's four, then the kitchen's front, end and back.
+pub const WALLS: usize = 7;
 /// How many moving parts there may be, the still one included.
 pub const PARTS: usize = 16;
 
 /// A window or a door in one of the walls.
 pub struct Opening {
     pub name: &'static str,
-    /// 0 is the front; then the right, the back and the left.
+    /// 0 is the front; then the right, the back and the left; then the
+    /// kitchen's front, end and back.
     pub wall: usize,
     /// Where along the wall, from its middle, left to right seen from outside.
     pub along: f32,
@@ -25,7 +38,7 @@ pub struct Opening {
     pub half: [f32; 2],
 }
 
-pub const OPENINGS: [Opening; 6] = [
+pub const OPENINGS: [Opening; 8] = [
     Opening {
         name: "panelled front door",
         wall: 0,
@@ -56,7 +69,7 @@ pub const OPENINGS: [Opening; 6] = [
     },
     Opening {
         name: "round window",
-        wall: 1,
+        wall: 5,
         along: 0.0,
         door: false,
         half: [0.55, 0.55],
@@ -64,6 +77,20 @@ pub const OPENINGS: [Opening; 6] = [
     Opening {
         name: "cottage window",
         wall: 3,
+        along: 0.0,
+        door: false,
+        half: [0.42, 0.46],
+    },
+    Opening {
+        name: "kitchen sash window",
+        wall: 4,
+        along: -0.45,
+        door: false,
+        half: [0.5, 0.7],
+    },
+    Opening {
+        name: "window over the sink",
+        wall: 6,
         along: 0.0,
         door: false,
         half: [0.42, 0.46],
@@ -101,16 +128,41 @@ pub struct Cottage {
 /// The frame of a wall: across it from left to right seen from outside, and out
 /// of its face, which is at z = 0.
 pub fn wall_frame(wall: usize) -> Frame {
-    let (across, out, face): (V, V, f32) = match wall {
-        0 => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], HALF_DEPTH),
-        1 => ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0], HALF_WIDTH),
-        2 => ([-1.0, 0.0, 0.0], [0.0, 0.0, -1.0], HALF_DEPTH),
-        _ => ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], HALF_WIDTH),
+    let (across, out, origin): (V, V, V) = match wall {
+        0 => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, HALF_DEPTH]),
+        1 => ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [HALF_WIDTH, 0.0, 0.0]),
+        2 => ([-1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, -HALF_DEPTH]),
+        3 => ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [-HALF_WIDTH, 0.0, 0.0]),
+        4 => (
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [KITCHEN_MIDDLE, 0.0, KITCHEN_HALF_DEPTH],
+        ),
+        5 => (
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [HALF_WIDTH + KITCHEN_WIDTH, 0.0, 0.0],
+        ),
+        _ => (
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [KITCHEN_MIDDLE, 0.0, -KITCHEN_HALF_DEPTH],
+        ),
     };
     Frame {
-        origin: scale(out, face),
+        origin,
         across,
         out,
+    }
+}
+
+/// Half the length of a wall, as far as it can be seen from outside.
+pub fn wall_half(wall: usize) -> f32 {
+    match wall {
+        0 | 2 => HALF_WIDTH,
+        1 | 3 => HALF_DEPTH,
+        4 | 6 => KITCHEN_WIDTH / 2.0,
+        _ => KITCHEN_HALF_DEPTH,
     }
 }
 
@@ -820,16 +872,16 @@ pub fn build() -> Cottage {
         [1.0; 3],
     );
     let mut coping = Builder::default();
-    for side in 0..4 {
-        // The front and back run the whole width; the sides fit between them.
-        let whole = side == 0 || side == 2;
-        let length = if whole {
-            2.0 * HALF_WIDTH
-        } else {
-            2.0 * (HALF_DEPTH - THICK)
-        };
+    for side in 0..WALLS {
+        // The fronts and backs run the whole width; the ends fit between them.
+        let whole = matches!(side, 0 | 2 | 4 | 6);
+        let length = 2.0 * (wall_half(side) - if whole { 0.0 } else { THICK });
         let mut holes = Vec::new();
         let mut round = None;
+        if side == 1 {
+            // The way through to the kitchen.
+            holes.push([-DOORWAY, DOORWAY, -0.1, DOORWAY_HIGH]);
+        }
         for o in OPENINGS.iter().filter(|o| o.wall == side) {
             let middle = if o.door { DOOR_AT } else { WINDOW_AT };
             if o.name == "round window" {
@@ -865,12 +917,34 @@ pub fn build() -> Cottage {
         b.frame = Some(frame);
         match which {
             0 => front_door(&mut b, &mut parts, frame, which),
-            1 | 2 => sash_window(&mut b, &mut parts, frame, which),
+            1 | 2 | 6 => sash_window(&mut b, &mut parts, frame, which),
             3 => french_doors(&mut b, &mut parts, frame, which),
             4 => round_window(&mut b, &mut parts, frame, which),
             _ => cottage_window(&mut b, &mut parts, frame, which),
         }
     }
+
+    // The frame of the way through, in oak.
+    b.frame = Some(wall_frame(1));
+    for side in [-1.0, 1.0] {
+        b.block(
+            [side * DOORWAY, DOORWAY_HIGH / 2.0, -THICK / 2.0],
+            [0.035, DOORWAY_HIGH / 2.0, THICK / 2.0 + 0.015],
+            0.01,
+            stuff::WOOD,
+            OAK,
+        );
+    }
+    b.block(
+        [0.0, DOORWAY_HIGH + 0.035, -THICK / 2.0],
+        [DOORWAY + 0.07, 0.045, THICK / 2.0 + 0.015],
+        0.01,
+        stuff::WOOD,
+        OAK,
+    );
+
+    b.frame = None;
+    kitchen::furnish(&mut b);
 
     // The furniture, standing on the boards where the other cottage has it.
     let stand = |x: f32, z: f32, angle: f32| {
@@ -884,7 +958,7 @@ pub fn build() -> Cottage {
     coffee_table(&mut b);
     b.frame = Some(stand(-1.55, 0.95, 3.02));
     armchair(&mut b);
-    let at = stand(1.5, 0.2, std::f32::consts::FRAC_PI_2);
+    let at = stand(1.15, 0.2, std::f32::consts::FRAC_PI_2);
     b.frame = Some(at);
     dining_table(&mut b, at);
     b.frame = Some(stand(1.72, -1.68, 0.0));

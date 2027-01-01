@@ -16,6 +16,7 @@
 
 mod cottage;
 mod garden;
+mod kitchen;
 mod legend;
 #[allow(dead_code)]
 #[path = "../plant_study/planting.rs"]
@@ -50,7 +51,8 @@ use winit::{
 };
 
 use cottage::{
-    DOOR_AT, HALF_DEPTH, HALF_WIDTH, HEIGHT, Motion, OPENINGS, PARTS, Part, WINDOW_AT, wall_frame,
+    DOOR_AT, HEIGHT, Motion, OPENINGS, PARTS, Part, WALLS as WALL_COUNT, WINDOW_AT, wall_frame,
+    wall_half,
 };
 use planting::Planting;
 use roofing::{Cover, Covering};
@@ -62,10 +64,10 @@ use walk::Walker;
 const FIELD: f32 = 0.55;
 /// Where it is first seen from, as turn and height, and from how far.
 const VIEW: [f32; 2] = [0.5, 0.62];
-const DISTANCE: f32 = 18.0;
+const DISTANCE: f32 = 19.0;
 const SUN: [f32; 2] = [0.95, 0.8];
 /// The point looked at.
-const TARGET: V = [0.0, 1.6, 0.0];
+const TARGET: V = [1.0, 1.5, 0.0];
 /// How long a window or door takes to open.
 const SWING: f32 = 0.7;
 /// How many puffs of smoke there are; the shader counts the same.
@@ -194,11 +196,7 @@ fn direction([turn, height]: [f32; 2]) -> V {
 fn picked(eye: V, ray: V) -> Option<(usize, V)> {
     let met = |wall: usize| {
         let frame = wall_frame(wall);
-        let half = if wall == 0 || wall == 2 {
-            HALF_WIDTH
-        } else {
-            HALF_DEPTH
-        };
+        let half = wall_half(wall);
         let toward = dot(ray, frame.out);
         if toward.abs() < 1.0e-6 {
             return None;
@@ -209,8 +207,9 @@ fn picked(eye: V, ray: V) -> Option<(usize, V)> {
         (away > 0.0 && place[0].abs() <= half && (0.0..=HEIGHT).contains(&place[1]))
             .then_some((wall, away, place))
     };
-    let (wall, away, [along, height]) =
-        (0..4).filter_map(met).min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let (wall, away, [along, height]) = (0..WALL_COUNT)
+        .filter_map(met)
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
     let which = OPENINGS.iter().position(|o| {
         let middle = if o.door { DOOR_AT } else { WINDOW_AT };
         o.wall == wall
@@ -511,8 +510,8 @@ struct Viewer {
     distance: f32,
     finish: usize,
     /// How far open each opening is, and is to be.
-    open: [f32; 6],
-    wanted: [f32; 6],
+    open: [f32; 8],
+    wanted: [f32; 8],
     swung_at: Instant,
     /// Whether the fire burns and the keys are listed.
     lit: bool,
@@ -726,8 +725,8 @@ impl Viewer {
             sun: SUN,
             distance: DISTANCE,
             finish: 1,
-            open: [0.0; 6],
-            wanted: [0.0; 6],
+            open: [0.0; 8],
+            wanted: [0.0; 8],
             swung_at: Instant::now(),
             pointer: [0.0; 2],
             held: None,
@@ -746,7 +745,7 @@ impl Viewer {
         self.sun = SUN;
         self.distance = DISTANCE;
         self.finish = 1;
-        self.wanted = [0.0; 6];
+        self.wanted = [0.0; 8];
         self.swung_at = Instant::now();
     }
 
@@ -1047,7 +1046,7 @@ impl Viewer {
                 }
                 self.walker = match self.walker {
                     Some(_) => None,
-                    None => Some(Walker::default()),
+                    None => Some(Walker::among(kitchen::solids())),
                 };
                 return true;
             }
@@ -1127,7 +1126,7 @@ impl Viewer {
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("o") => {
                         let shut = self.wanted.iter().all(|&w| w < 0.5);
-                        self.wanted = [if shut { 1.0 } else { 0.0 }; 6];
+                        self.wanted = [if shut { 1.0 } else { 0.0 }; 8];
                         self.swung_at = Instant::now();
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("p") => {
