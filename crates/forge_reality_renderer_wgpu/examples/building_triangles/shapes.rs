@@ -18,6 +18,8 @@ pub mod stuff {
     pub const RUG: u32 = 11;
     pub const BRICK: u32 = 12;
     pub const BULB: u32 = 13;
+    pub const METAL: u32 = 14;
+    pub const ENAMEL: u32 = 15;
 }
 
 #[repr(C)]

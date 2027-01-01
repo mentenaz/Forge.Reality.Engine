@@ -38,6 +38,8 @@ const BOARDS: u32 = 10u;
 const RUG: u32 = 11u;
 const BRICK: u32 = 12u;
 const BULB: u32 = 13u;
+const METAL: u32 = 14u;
+const ENAMEL: u32 = 15u;
 // Where the bulb of the lamp over the table hangs.
 const LAMP: vec3<f32> = vec3<f32>(1.15, 2.02, 0.2);
 
@@ -323,6 +325,13 @@ fn surface(corner: Corner) -> Surface {
                 uv = p.zy;
             }
             return Surface(brickwork(uv), 0.02, vec2<f32>(0.0));
+        }
+        case 14u: {
+            // Most of what polished metal shows is what it reflects, added after.
+            return Surface(color * (0.3 + 0.1 * cloudy((p.xy + p.z) * 60.0)), 0.7, vec2<f32>(0.0));
+        }
+        case 15u: {
+            return Surface(color * (0.96 + 0.08 * cloudy((p.xy + p.z) * 25.0)), 0.6, vec2<f32>(0.0));
         }
         default: {
             return Surface(color, 0.15, vec2<f32>(0.0));
@@ -617,6 +626,30 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
         reach *= mix(1.0, 0.25, smoothstep(-0.05, 0.15, -to.y));
         let facing = 0.35 + 0.65 * max(dot(bumped, to / sqrt(max(far, 0.0001))), 0.0);
         color += what.color * vec3<f32>(1.0, 0.72, 0.4) * reach * facing;
+    }
+    // Metal and glaze mirror the room: dark floor, pale walls and the bright
+    // of the windows, and the lamp where it is lit.
+    if corner.look == METAL || corner.look == ENAMEL {
+        let back = reflect(ray, normal);
+        var room = mix(vec3<f32>(0.1, 0.06, 0.035), vec3<f32>(0.6, 0.55, 0.47), smoothstep(-0.35, 0.35, back.y));
+        room += vec3<f32>(0.75, 0.82, 0.95) * smoothstep(0.55, 0.85, back.z * 0.75 + back.y * 0.55) ;
+        room *= select(1.0, 0.18, night());
+        var glint = vec3<f32>(0.0);
+        if lamp > 0.5 && indoors(corner.world) {
+            var lamp_at = LAMP;
+            if corner.world.x > HALF_WIDTH - 0.002 {
+                lamp_at = KITCHEN_LAMP;
+            }
+            let toward = max(dot(back, normalize(lamp_at - corner.world)), 0.0);
+            glint = vec3<f32>(1.0, 0.75, 0.45) * pow(toward, 40.0) * 2.0;
+            room += vec3<f32>(0.25, 0.18, 0.1);
+        }
+        let facing = clamp(-dot(ray, normal), 0.0, 1.0);
+        if corner.look == METAL {
+            color += corner.color * (room * 0.85 + glint);
+        } else {
+            color += (room * (0.04 + 0.5 * pow(1.0 - facing, 4.0)) + glint * 0.6);
+        }
     }
     if corner.look == BULB && lamp > 0.5 {
         color = vec3<f32>(3.2, 2.5, 1.4);

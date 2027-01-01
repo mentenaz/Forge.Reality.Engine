@@ -31,7 +31,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - `building_triangles` has a gabled roof of plain clay tiles, with gable ends in the walls'
   finish and timbers beneath; `C` lifts off its front, then all of it. A brick chimney stands
   over the fireplace and smokes while the fire is lit. Indoors is a boarded ceiling on beams,
-  under which the room is dimmer away from the windows, lit by a lamp over the table (`L`). `N` turns to night, with stars, a moon and light from the windows. A kitchen with its own gable, through a doorway from the dining table.
+  under which the room is dimmer away from the windows, lit by a lamp over the table (`L`). `N` turns to night, with stars, a moon and light from the windows. A kitchen with its own gable, through a doorway from the dining table. Its furniture has a study of its own (`--example kitchen_study`).
 
 ### Plant study and garden
 
