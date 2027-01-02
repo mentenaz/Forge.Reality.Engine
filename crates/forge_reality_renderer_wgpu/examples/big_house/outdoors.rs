@@ -248,7 +248,7 @@ fn paths(b: &mut Builder) {
     walk(b, [-12.4, 7.5], [-12.4, -7.4], 1.0);
     walk(b, [-12.9, -7.8], [-6.6, -7.8], 1.0);
     // And from the back door.
-    walk(b, [5.8, -6.05], [5.8, -7.2], 1.1);
+    walk(b, [5.6, -6.05], [5.6, -7.2], 1.8);
     // The drive to the garage, in setts.
     let mut z = 4.1;
     let mut row = 0;
