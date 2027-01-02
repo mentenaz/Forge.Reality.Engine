@@ -1353,8 +1353,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        BenchmarkMode, adjacent_object_index, isometric_view, obj_scene, parse_viewer_arguments,
-        pick_scene_object,
+        BenchmarkMode, Input, adjacent_object_index, isometric_view, obj_scene,
+        parse_viewer_arguments, pick_scene_object,
     };
     use forge_reality_engine::{
         Camera, Mesh, StressSceneObject, Transform, build_stress_scene, parse_obj,
