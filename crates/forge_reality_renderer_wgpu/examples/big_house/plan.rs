@@ -17,18 +17,29 @@ pub const PORCH: [f32; 4] = [-5.0, 2.0, 4.0, 6.2];
 pub const POOL: [f32; 4] = [-4.0, 4.0, -12.5, -8.5];
 /// Where the pool's water lies.
 pub const LEVEL: f32 = -0.08;
-/// The ceiling lamps of the entry, the passage and the kitchen, as x and z.
-pub const FITTINGS: [[f32; 2]; 9] = [
-    [-9.2, -0.25],
-    [-5.6, -0.25],
-    [-1.5, -0.25],
-    [1.1, -0.25],
-    [-1.5, 2.1],
-    [3.4, -4.3],
-    [5.6, -4.3],
-    [3.4, -1.2],
-    [5.6, -1.2],
+/// The ceiling lamps: the room each lights, and where as x and z. The entry's
+/// counts as the passage's.
+pub const FITTINGS: [(&str, [f32; 2]); 13] = [
+    ("passage", [-9.2, -0.25]),
+    ("passage", [-5.6, -0.25]),
+    ("passage", [-1.5, -0.25]),
+    ("passage", [1.1, -0.25]),
+    ("passage", [-1.5, 2.1]),
+    ("kitchen", [3.4, -4.3]),
+    ("kitchen", [5.6, -4.3]),
+    ("kitchen", [3.4, -1.2]),
+    ("kitchen", [5.6, -1.2]),
+    ("lounge", [-9.0, 2.1]),
+    ("lounge", [-5.0, 2.1]),
+    ("garage", [9.0, -0.9]),
+    ("garage", [9.0, 2.0]),
 ];
+/// The water in the bath: its middle, and half its length and width.
+pub const BATH_WATER: (V, [f32; 2]) = ([-2.5, 0.53, -5.33], [0.719, 0.299]);
+/// The glass over the basin, facing +x: its middle and radius.
+pub const MIRROR: (V, f32) = ([-3.331, 1.58, -3.0], 0.292);
+/// The wicks of the candles on the dining table.
+pub const WICKS: [V; 2] = [[3.3, 1.087, 2.2], [3.9, 1.087, 2.2]];
 /// The fence round the property.
 pub const FENCE: [f32; 4] = [-15.0, 15.0, -15.0, 12.0];
 /// How high the walls are, and how thick outside and in.
@@ -59,7 +70,7 @@ pub const ROOMS: [Room; 10] = [
     room("passage", [-10.8, 2.2, -0.95, 0.45], [-1.5, -0.25]),
     room("lounge", [-10.8, -3.05, 0.55, 3.8], [-7.2, 2.1]),
     room("entry", [-2.95, -0.05, 0.55, 3.8], [-1.5, 2.1]),
-    room("dining room", [0.05, 6.8, 0.55, 3.8], [4.2, 2.1]),
+    room("dining room", [0.05, 6.8, 0.55, 3.8], [3.6, 2.2]),
     room("garage", [7.0, 10.8, -2.8, 3.8], [9.0, 0.5]),
 ];
 

@@ -424,7 +424,7 @@ fn lounge(b: &mut Builder, [left, right, back, front]: [f32; 4]) {
 fn dining_room(b: &mut Builder, [_, right, back, _]: [f32; 4]) {
     let mx = 3.6;
     rug(b, [mx - 1.55, mx + 1.55, back + 0.55, back + 2.75]);
-    against(b, [mx, back], Faces::Front, |b| sets::dining(b, 1.65));
+    against(b, [mx, back], Faces::Front, |b| sets::laid(b, 1.65, true));
     // The dresser along the end wall, and pictures on the kitchen wall.
     against(b, [right, 2.15], Faces::Left, sets::dressers);
     for (x, colors) in [(1.0, [RUST, CREAM, GREEN]), (2.25, [NAVY, TEAL, CREAM])] {
@@ -511,13 +511,13 @@ fn kitchen(b: &mut Builder, [left, right, back, _]: [f32; 4]) {
 fn washroom(b: &mut Builder, [left, right, back, front]: [f32; 4]) {
     let mx = (left + right) / 2.0;
     against(b, [mx, back], Faces::Front, |b| {
-        bathroom::bath(b, [-0.3, 0.47]);
+        bathroom::filled(b, [-0.3, 0.47], false);
         bathroom::towel_rail(b, 0.86);
         bathroom::dado(b, [-1.15, 1.15], 0.0, 12);
     });
     against(b, [left, -3.0], Faces::Right, |b| {
         bathroom::basin(b, 0.0);
-        bathroom::mirror(b, [0.0, 1.55]);
+        bathroom::mirror_frame(b, [0.0, 1.55]);
         bathroom::dado(b, [-2.0, 2.8], 0.0, 12);
     });
     against(b, [right, -3.0], Faces::Left, |b| {

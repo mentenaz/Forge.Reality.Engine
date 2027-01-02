@@ -150,7 +150,7 @@ fn chair(b: &mut Builder) {
 }
 
 /// A plate, a knife, a fork, a napkin and a cup, before a diner sitting at +z.
-fn setting(b: &mut Builder, high: f32) {
+fn setting(b: &mut Builder, high: f32, dressed: bool) {
     lathe(
         b,
         [0.0, high, 0.0],
@@ -189,26 +189,113 @@ fn setting(b: &mut Builder, high: f32) {
         stuff::CLOTH,
         LINEN,
     );
+    if dressed {
+        wine_glass(b, [0.16, high, -0.15]);
+        tumbler(b, [0.06, high, -0.175]);
+    } else {
+        lathe(
+            b,
+            [0.16, high, -0.15],
+            UP,
+            &[
+                [0.028, 0.0],
+                [0.036, 0.012],
+                [0.038, 0.085],
+                [0.033, 0.085],
+                [0.031, 0.012],
+                [0.0, 0.01],
+            ],
+            stuff::ENAMEL,
+            BLUE,
+        );
+    }
+}
+
+/// A stemmed glass of red wine.
+fn wine_glass(b: &mut Builder, at: V) {
+    let [x, y, z] = at;
+    // Out over the foot, up the stem and the bowl, over the rim and down
+    // inside.
     lathe(
         b,
-        [0.16, high, -0.15],
+        at,
         UP,
         &[
-            [0.028, 0.0],
-            [0.036, 0.012],
-            [0.038, 0.085],
-            [0.033, 0.085],
-            [0.031, 0.012],
-            [0.0, 0.01],
+            [0.0, 0.0015],
+            [0.034, 0.0],
+            [0.033, 0.003],
+            [0.008, 0.007],
+            [0.0035, 0.02],
+            [0.0035, 0.083],
+            [0.012, 0.09],
+            [0.032, 0.106],
+            [0.039, 0.128],
+            [0.037, 0.153],
+            [0.031, 0.175],
+            [0.0295, 0.175],
+            [0.0355, 0.152],
+            [0.0375, 0.128],
+            [0.0305, 0.108],
+            [0.012, 0.094],
+            [0.0, 0.093],
+        ],
+        stuff::CRYSTAL,
+        [0.85, 0.92, 0.95],
+    );
+    lathe(
+        b,
+        [x, y, z],
+        UP,
+        &[
+            [0.0, 0.095],
+            [0.011, 0.096],
+            [0.029, 0.109],
+            [0.036, 0.127],
+            [0.0358, 0.132],
+            [0.0, 0.132],
         ],
         stuff::ENAMEL,
-        BLUE,
+        [0.16, 0.004, 0.015],
+    );
+}
+
+/// A plain glass of water.
+fn tumbler(b: &mut Builder, at: V) {
+    lathe(
+        b,
+        at,
+        UP,
+        &[
+            [0.0, 0.001],
+            [0.027, 0.0],
+            [0.029, 0.004],
+            [0.034, 0.105],
+            [0.0325, 0.105],
+            [0.0275, 0.012],
+            [0.0, 0.011],
+        ],
+        stuff::CRYSTAL,
+        [0.85, 0.92, 0.95],
+    );
+    lathe(
+        b,
+        at,
+        UP,
+        &[[0.0, 0.012], [0.027, 0.013], [0.031, 0.07], [0.0, 0.07]],
+        stuff::CRYSTAL,
+        [0.6, 0.8, 0.9],
     );
 }
 
 /// A laid table with six chairs, under a lamp hung from above. Its middle is
 /// `out` from the wall.
 pub fn dining(b: &mut Builder, out: f32) {
+    laid(b, out, false);
+}
+
+/// The same; `dressed` with glasses, and its candles left unlit for whoever
+/// draws their flames.
+pub fn laid(b: &mut Builder, out: f32, dressed: bool) {
     const HIGH: f32 = 0.76;
     at(b, [0.0, 0.0, out], 0.0, |b| {
         // A plank top on turned legs.
@@ -246,8 +333,8 @@ pub fn dining(b: &mut Builder, out: f32) {
         for x in [-0.32, 0.32] {
             at(b, [x, 0.0, -0.52], 0.0, chair);
             at(b, [x, 0.0, 0.52], PI, chair);
-            at(b, [x, 0.0, -0.23], PI, |b| setting(b, HIGH));
-            at(b, [x, 0.0, 0.23], 0.0, |b| setting(b, HIGH));
+            at(b, [x, 0.0, -0.23], PI, |b| setting(b, HIGH, dressed));
+            at(b, [x, 0.0, 0.23], 0.0, |b| setting(b, HIGH, dressed));
         }
         at(b, [-0.87, 0.0, 0.0], -PI / 2.0, chair);
         at(b, [0.87, 0.0, 0.0], PI / 2.0, chair);
@@ -303,14 +390,25 @@ pub fn dining(b: &mut Builder, out: f32) {
                 stuff::ENAMEL,
                 PORCELAIN,
             );
-            lathe(
-                b,
-                [x, HIGH + 0.29, 0.0],
-                UP,
-                &[[0.0, 0.0], [0.009, 0.012], [0.005, 0.028], [0.0, 0.042]],
-                stuff::BULB,
-                [1.0, 0.5, 0.1],
-            );
+            if dressed {
+                // A wick.
+                b.rod(
+                    [x, HIGH + 0.29, 0.0],
+                    [x, HIGH + 0.297, 0.0],
+                    0.0015,
+                    stuff::PLAIN,
+                    IRON,
+                );
+            } else {
+                lathe(
+                    b,
+                    [x, HIGH + 0.29, 0.0],
+                    UP,
+                    &[[0.0, 0.0], [0.009, 0.012], [0.005, 0.028], [0.0, 0.042]],
+                    stuff::BULB,
+                    [1.0, 0.5, 0.1],
+                );
+            }
         }
         // The lamp.
         b.rod([0.0, 1.95, 0.0], [0.0, 2.5, 0.0], 0.004, stuff::PLAIN, IRON);

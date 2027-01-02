@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::plan::{DOOR_HIGH, FITTINGS, Fill, LIGHTS, ROOMS, WALLS};
+use crate::plan::{DOOR_HIGH, FITTINGS, Fill, LIGHTS, ROOMS, WALLS, WICKS};
 use crate::shapes::V;
 
 fn list(into: &mut String, name: &str, kind: &str, entries: impl Iterator<Item = String>) {
@@ -47,14 +47,24 @@ pub fn source() -> String {
         "vec3<f32>",
         LIGHTS.iter().map(|&l| place(l)),
     );
+    let room = |name: &str| ROOMS.iter().position(|r| r.name == name).unwrap_or(0);
     list(
         &mut all,
         "FITTINGS",
-        "vec3<f32>",
-        FITTINGS.iter().map(|&[x, z]| place([x, 2.3, z])),
+        "vec4<f32>",
+        FITTINGS.iter().map(|&(name, [x, z])| {
+            let r = room(name);
+            format!("vec4<f32>({x:?}, 2.3, {z:?}, {r}.0)")
+        }),
     );
-    for name in ["passage", "entry", "kitchen"] {
-        let at = ROOMS.iter().position(|r| r.name == name).unwrap_or(0);
+    list(
+        &mut all,
+        "WICKS",
+        "vec3<f32>",
+        WICKS.iter().map(|&w| place(w)),
+    );
+    for name in ["passage", "entry"] {
+        let at = room(name);
         let _ = writeln!(all, "const {}: i32 = {at};", name.to_uppercase());
     }
     let windows: Vec<V> = WALLS

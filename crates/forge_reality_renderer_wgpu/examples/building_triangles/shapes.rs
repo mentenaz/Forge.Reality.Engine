@@ -32,6 +32,9 @@ pub mod stuff {
     /// Colours taken from a photo, which has its own light, and so given none.
     #[allow(dead_code)] // Only the cottage's mugs hold drinks.
     pub const PICTURE: u32 = 19;
+    /// A drinking glass: clear, with the room glancing off it.
+    #[allow(dead_code)] // Not every study lays a table.
+    pub const CRYSTAL: u32 = 20;
 }
 
 #[repr(C)]
@@ -149,7 +152,7 @@ impl Builder {
             return;
         }
         let look = stuff | (self.part << 8);
-        let list = if stuff == stuff::GLASS || stuff == stuff::LEADED {
+        let list = if [stuff::GLASS, stuff::LEADED, stuff::CRYSTAL].contains(&stuff) {
             &mut self.glass
         } else {
             &mut self.solid

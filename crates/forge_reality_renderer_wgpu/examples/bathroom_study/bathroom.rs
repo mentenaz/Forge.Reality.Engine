@@ -181,7 +181,12 @@ fn towel(b: &mut Builder, [x, y, z]: V, half: f32, [front, back]: [f32; 2], colo
 }
 
 /// A roll-top bath on four feet, filled, with its taps at the left end.
-pub fn bath(b: &mut Builder, [x, z]: [f32; 2]) {
+pub fn bath(b: &mut Builder, at: [f32; 2]) {
+    filled(b, at, true);
+}
+
+/// The bath, and its water unless that is drawn another way.
+pub fn filled(b: &mut Builder, [x, z]: [f32; 2], water_drawn: bool) {
     let half = [0.78, 0.36];
     let full = 2.7;
     // Painted outside, up to the roll of the rim.
@@ -224,14 +229,16 @@ pub fn bath(b: &mut Builder, [x, z]: [f32; 2]) {
         WHITE,
     );
     let water = 0.5;
-    pool(
-        b,
-        [x, water, z],
-        [half[0] - 0.061, half[1] - 0.061],
-        full,
-        stuff::LIQUID,
-        WATER,
-    );
+    if water_drawn {
+        pool(
+            b,
+            [x, water, z],
+            [half[0] - 0.061, half[1] - 0.061],
+            full,
+            stuff::LIQUID,
+            WATER,
+        );
+    }
     // Froth heaped toward the far end.
     for i in 0..170_u32 {
         let chance = |salt: f32| ((i as f32 * salt).sin() * 43_758.55).rem_euclid(1.0);
@@ -350,7 +357,7 @@ pub fn basin(b: &mut Builder, x: f32) {
 
 /// A round glass in an oak frame, with a lamp to each side.
 pub fn mirror(b: &mut Builder, [x, y]: [f32; 2]) {
-    b.ring([x, y, 0.022], [0.29, 0.335], 0.022, stuff::WOOD, OAK);
+    mirror_frame(b, [x, y]);
     b.ring([x, y, 0.012], [0.0, 0.292], 0.006, stuff::METAL, SILVER);
     // Two slants of light across the glass.
     for (from, wide) in [(-0.1, 0.035), (0.02, 0.012)] {
@@ -363,6 +370,11 @@ pub fn mirror(b: &mut Builder, [x, y]: [f32; 2]) {
         ];
         b.quad(face, [0.0, 0.0, 1.0], stuff::PLAIN, WHITE);
     }
+}
+
+/// The mirror's frame and its two lamps, without the glass.
+pub fn mirror_frame(b: &mut Builder, [x, y]: [f32; 2]) {
+    b.ring([x, y, 0.022], [0.29, 0.335], 0.022, stuff::WOOD, OAK);
     for side in [-0.43, 0.43] {
         b.ring(
             [x + side, y, 0.008],

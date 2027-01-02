@@ -14,6 +14,7 @@
 #[allow(dead_code)]
 #[path = "../bathroom_study/bathroom.rs"]
 mod bathroom;
+mod flames;
 mod furniture;
 mod garden;
 mod house;

@@ -6,6 +6,22 @@ const HAZE: vec2<f32> = vec2<f32>(60.0, 150.0);
 // The plaster is new.
 const WEAR: f32 = 0.0;
 
+// The candles on the dining table light what is close about them.
+fn extra_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var wicks = WICKS;
+    var reach = 0.0;
+    for (var i = 0; i < 2; i++) {
+        let to = wicks[i] + vec3<f32>(0.0, 0.04, 0.0) - p;
+        let far = dot(to, to);
+        if far < 6.0 {
+            let flick = 0.9 + 0.1 * sin(view.finish.y * 11.0 + f32(i) * 2.7);
+            let facing = 0.3 + 0.7 * max(dot(n, to / sqrt(max(far, 0.0001))), 0.0);
+            reach += facing * flick / (1.0 + 7.0 * far);
+        }
+    }
+    return vec3<f32>(1.0, 0.55, 0.18) * reach * select(0.25, 1.3, night());
+}
+
 // The room a place is in, counted from 0, or -1 out of doors.
 fn room_of(p: vec3<f32>) -> i32 {
     var rooms = ROOM_FLOORS;
@@ -23,17 +39,18 @@ fn indoors(p: vec3<f32>) -> bool {
 }
 
 fn lamp_of(p: vec3<f32>) -> vec3<f32> {
-    var lamps = ROOM_LAMPS;
     let room = max(room_of(p), 0);
-    if room != PASSAGE && room != ENTRY && room != KITCHEN {
-        return lamps[room];
-    }
-    // These have several fittings between them: the nearest lights a place.
+    // The entry and passage are open to one another, and share their fittings.
+    let share = select(room, PASSAGE, room == ENTRY);
     var fittings = FITTINGS;
-    var nearest = fittings[0];
-    for (var i = 1; i < FITTING_COUNT; i++) {
-        if distance(p.xz, fittings[i].xz) < distance(p.xz, nearest.xz) {
-            nearest = fittings[i];
+    var lamps = ROOM_LAMPS;
+    var nearest = lamps[room];
+    var least = 1000000.0;
+    for (var i = 0; i < FITTING_COUNT; i++) {
+        let far = distance(p.xz, fittings[i].xz);
+        if i32(fittings[i].w) == share && far < least {
+            least = far;
+            nearest = fittings[i].xyz;
         }
     }
     return nearest;

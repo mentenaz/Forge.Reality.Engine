@@ -431,9 +431,10 @@ fn covers(b: &mut Builder) {
         stuff::SHINY,
         [0.2, 0.08, 0.05],
     );
-    for [l, r, back, front] in [HOUSE, GARAGE] {
+    // The garage's left wall is the house's, which ends where the garage begins.
+    for ([l, r, back, front], shared) in [(HOUSE, false), (GARAGE, true)] {
         let sides = [
-            l + OUTER / 2.0,
+            if shared { l } else { l + OUTER / 2.0 },
             r - OUTER / 2.0,
             back + OUTER / 2.0,
             front - OUTER / 2.0,
@@ -449,7 +450,7 @@ fn covers(b: &mut Builder) {
             [0.72, 0.7, 0.66],
         );
     }
-    for at in FITTINGS {
+    for (_, at) in FITTINGS {
         fitting(b, at);
     }
 }

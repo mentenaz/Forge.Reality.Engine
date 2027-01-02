@@ -44,6 +44,7 @@ const STEEL: u32 = 16u;
 const COPPER: u32 = 17u;
 const LIQUID: u32 = 18u;
 const PICTURE: u32 = 19u;
+const CRYSTAL: u32 = 20u;
 // Where the bulb of the lamp over the table hangs.
 const LAMP: vec3<f32> = vec3<f32>(1.15, 2.02, 0.2);
 
@@ -659,6 +660,7 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
         let facing = 0.35 + 0.65 * max(dot(bumped, to / sqrt(max(far, 0.0001))), 0.0);
         color += what.color * vec3<f32>(1.0, 0.72, 0.4) * reach * facing;
     }
+    color += what.color * extra_light(corner.world, bumped);
     // Metal and glaze mirror the room: dark floor, pale walls and the bright
     // of the windows, and the lamp where it is lit.
     if corner.look == COPPER {
@@ -763,6 +765,24 @@ fn glass_fragment(corner: Corner) -> @location(0) vec4<f32> {
     let back = reflect(ray, normal * select(1.0, -1.0, facing > 0.0));
     var color = rolled(sky(back));
     var cover = shine + 0.06;
+    if corner.look == CRYSTAL {
+        // A glass mirrors the room close about it: pale walls over a darker
+        // floor, upright strips of window, and the lamps, sharp and bright at
+        // its edges.
+        let dim = select(1.0, 0.45, night());
+        let turn = atan2(back.x, back.z);
+        var room = mix(vec3<f32>(0.08, 0.05, 0.035), vec3<f32>(0.75, 0.72, 0.66), smoothstep(-0.25, 0.4, back.y));
+        room += vec3<f32>(0.8, 0.86, 1.0) * pow(max(sin(turn * 2.0 + 0.7), 0.0), 24.0);
+        room += vec3<f32>(1.0, 0.75, 0.45) * pow(max(sin(turn * 5.0 + 2.1), 0.0), 60.0);
+        var glint = 0.0;
+        if view.right.w * view.sun.w > 0.5 || night() {
+            let toward = normalize(lamp_of(corner.world) - corner.world);
+            glint = pow(max(dot(back, toward), 0.0), 120.0) * 2.5;
+        }
+        let edge = pow(1.0 - clamp(abs(facing), 0.0, 1.0), 2.0);
+        cover = clamp(0.07 + 0.6 * edge + glint, 0.0, 1.0);
+        color = (room * dim + vec3<f32>(1.0, 0.9, 0.75) * glint) * corner.color;
+    }
     if corner.look == LEADED {
         // Diamonds of glass held in lead.
         let q = on_face(corner.built, normalize(corner.built_normal));

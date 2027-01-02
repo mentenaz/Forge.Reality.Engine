@@ -20,6 +20,7 @@ use winit::{
 };
 
 use crate::{
+    flames::Flames,
     furniture, garden,
     house::{self, EAVES_OUT, PITCH},
     keys, legend, outdoors,
@@ -487,6 +488,7 @@ struct Viewer {
     /// The inside of the pool, under the water.
     basin: (wgpu::Buffer, u32),
     water: Water,
+    flames: Flames,
     glass: (wgpu::Buffer, u32),
     tiling: Tiling,
     planting: Planting,
@@ -675,6 +677,7 @@ impl Viewer {
             adapter.get_info().name
         );
         let keys = Keys::new(&device, &queue, format);
+        let flames = Flames::new(&device, format, SAMPLES);
         Ok(Self {
             window,
             surface,
@@ -693,6 +696,7 @@ impl Viewer {
             roof,
             basin,
             water,
+            flames,
             glass,
             tiling,
             planting,
@@ -919,6 +923,9 @@ impl Viewer {
         pass.set_pipeline(glass);
         pass.set_vertex_buffer(0, self.glass.0.slice(..));
         pass.draw(0..self.glass.1, 0..1);
+        if !mirrored {
+            self.flames.draw(pass);
+        }
     }
 
     fn draw(&mut self) {
@@ -969,17 +976,24 @@ impl Viewer {
             ],
             parts,
         };
-        // As the water sees it: from under its level, every way turned over.
-        let flipped = |v: [f32; 4]| [v[0], -v[1], v[2], v[3]];
-        let below = Uniforms {
-            screen: water::upside_down(uniforms.screen),
-            eye: wide(water::mirrored(eye), uniforms.eye[3]),
-            right: flipped(uniforms.right),
-            up: flipped(uniforms.up),
-            forward: flipped(uniforms.forward),
-            ..uniforms
-        };
-        let mirroring = water::in_sight(uniforms.screen, eye);
+        // As each surface that mirrors sees it: turned over in its plane.
+        let scaled = [scale(right, half[0]), scale(up, half[1])];
+        let surfaces = water::surfaces();
+        let seen = surfaces.map(|surface| surface.in_sight(uniforms.screen, eye));
+        let views = surfaces.map(|surface| {
+            let turned = |v: [f32; 4]| {
+                let [x, y, z] = surface.turned([v[0], v[1], v[2]]);
+                [x, y, z, v[3]]
+            };
+            Uniforms {
+                screen: surface.view(uniforms.screen, [eye, forward, scaled[0], scaled[1]]),
+                eye: wide(surface.mirrored(eye), uniforms.eye[3]),
+                right: turned(uniforms.right),
+                up: turned(uniforms.up),
+                forward: turned(uniforms.forward),
+                ..uniforms
+            }
+        });
         let shown = surface_texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor {
@@ -1004,9 +1018,9 @@ impl Viewer {
             },
         };
 
-        // The shadows and the mirrored picture go first, on their own, as the
-        // views are written over for what follows.
-        self.give(&below);
+        // The shadows and the mirrored pictures go first, each on its own, as
+        // the views are written over for what follows.
+        self.give(&uniforms);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1035,26 +1049,41 @@ impl Viewer {
             let roofed = self.roofed;
             self.tiling.draw_shadows(&mut pass, |_| roofed);
         }
-        if mirroring {
-            let mirror = &self.water.mirror;
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("big_house_mirror"),
-                color_attachments: &[Some(colour(&mirror.color, &mirror.picture))],
-                depth_stencil_attachment: Some(depth(&mirror.depth)),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            self.scene(&mut pass, true);
-        }
         self.queue.submit([encoder.finish()]);
+        for ((view, picture), _) in views
+            .iter()
+            .zip(&self.water.pictures)
+            .zip(seen)
+            .filter(|&(_, seen)| seen)
+        {
+            self.give(view);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("big_house_mirrored"),
+                    color_attachments: &[Some(colour(&picture.color, &picture.shown))],
+                    depth_stencil_attachment: Some(depth(&picture.depth)),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                self.scene(&mut pass, true);
+            }
+            self.queue.submit([encoder.finish()]);
+        }
 
         self.give(&uniforms);
         self.water.set(
             &self.queue,
             uniforms.screen,
-            uniforms.eye,
-            uniforms.sun,
+            [uniforms.eye, uniforms.sun],
+            uniforms.finish[1],
+            seen,
+        );
+        self.flames.set(
+            &self.queue,
+            uniforms.screen,
+            [right, up],
             uniforms.finish[1],
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
