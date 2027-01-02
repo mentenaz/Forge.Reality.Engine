@@ -105,7 +105,8 @@ fn poolside(b: &mut Builder) {
     paved(b, [left - 0.35, left, back, front], 0.07, coping);
     paved(b, [right, right + 0.35, back, front], 0.07, coping);
     let (l, r) = (left - 2.6, right + 2.6);
-    paved(b, [l, r, front + 0.35, front + 1.6], 0.035, PAVING);
+    let back_door_side = front + 1.6;
+    paved(b, [l, r, front + 0.35, back_door_side], 0.035, PAVING);
     paved(b, [l, r, back - 1.35, back - 0.35], 0.035, PAVING);
     paved(
         b,
@@ -119,6 +120,8 @@ fn poolside(b: &mut Builder) {
         0.035,
         PAVING,
     );
+    // On to the back steps, in the same courses: three flags along from the end.
+    paved(b, [r - 1.8, r, back_door_side, -6.0], 0.035, PAVING);
     // A ladder at one end, and steps in at the other.
     for z in [-9.9, -10.5] {
         let x = right - 0.08;
@@ -247,8 +250,6 @@ fn paths(b: &mut Builder) {
     walk(b, [-2.1, 7.0], [-11.9, 7.0], 1.0);
     walk(b, [-12.4, 7.5], [-12.4, -7.4], 1.0);
     walk(b, [-12.9, -7.8], [-6.6, -7.8], 1.0);
-    // And from the back door.
-    walk(b, [5.6, -6.05], [5.6, -7.2], 1.8);
     // The drive to the garage, in setts.
     let mut z = 4.1;
     let mut row = 0;
