@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A drink seen in a cup: told from the cup by its colour, and made into a flat
+//! surface a little under the rim, painted with what the photo shows of it.
+
+use std::f32::consts::TAU;
+
+use crate::projection::{Cup, Photo, SIDE, THICK, Vertex, colour, project};
+use crate::window::Extra;
+
+/// How far down from the rim the surface is, as a share of the cup's length.
+const LEVEL: f32 = 0.04;
+/// Across the surface's colours, before they are spread over the atlas.
+const ACROSS: usize = SIDE / 2;
+/// Steps from the middle of the surface to its edge.
+const RINGS_ACROSS: usize = 48;
+
+type V = [f32; 3];
+type P = [f32; 2];
+
+/// How strong the colour is, and how light.
+fn tint_and_light(c: [u8; 4]) -> [f32; 2] {
+    let [r, g, b, _] = c.map(f32::from);
+    [r.max(g).max(b) - r.min(g).min(b), (r + g + b) / 3.0]
+}
+
+fn average(found: impl Iterator<Item = [u8; 4]>) -> Option<[f32; 2]> {
+    let (mut sum, mut count) = ([0.0, 0.0], 0.0);
+    for c in found {
+        let of = tint_and_light(c);
+        sum = [sum[0] + of[0], sum[1] + of[1]];
+        count += 1.0;
+    }
+    (count > 0.0).then(|| sum.map(|v| v / count))
+}
+
+/// Whether a place is inside an outline that has no dents.
+fn within([x, y]: P, outline: &[P]) -> bool {
+    let mut sides = outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .map(|(a, b)| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]));
+    sides
+        .try_fold(0.0_f32, |way, side| {
+            (way * side >= 0.0).then_some(if side == 0.0 { way } else { side })
+        })
+        .is_some()
+}
+
+/// The drink in the cup, if there seems to be one. Its pixels are marked in the
+/// photo, so that the inside of the cup is not painted with them.
+pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Extra> {
+    let [u, v] = cup.sides();
+    let radius = cup.radius(LEVEL) - THICK;
+    let centre: V = std::array::from_fn(|k| cup.mouth[k] + cup.axis[k] * LEVEL * cup.long);
+    let at = |x: f32, y: f32| -> V {
+        std::array::from_fn(|k| centre[k] + (u[k] * x + v[k] * y) * radius)
+    };
+    let seen = |photo: &Photo, place: V| {
+        (!cup.hides(place))
+            .then(|| colour(photo, project(place, photo.size)))
+            .flatten()
+    };
+    let surface = average((0..400).filter_map(|i| {
+        let far = 0.7 * ((i as f32 + 0.5) / 400.0).sqrt();
+        let (sin, cos) = (i as f32 * 2.4).sin_cos();
+        seen(photo, at(far * cos, far * sin))
+    }))?;
+    let body = average((0..400).filter_map(|i| {
+        let along = 0.25 + 0.5 * (i / 20) as f32 / 20.0;
+        let angle = (i % 20) as f32 / 20.0 * TAU;
+        seen(photo, cup.point(angle, along, 0.0).0)
+    }))?;
+    // Coffee and tea are far richer in colour than a cup's glaze, or far
+    // darker.
+    if surface[0] < body[0] + 25.0 && surface[1] * 2.0 > body[1] {
+        return None;
+    }
+
+    let middle = colour(photo, project(centre, photo.size)).unwrap_or([120, 80, 50, 255]);
+    // Seen nearly edge on, the drink cannot be stretched into a circle without
+    // smearing. From side to side it is not foreshortened, so its colours are
+    // taken along there, and carried round in rings.
+    let [eu, ev] = [u, v].map(|way| -(0..3).map(|k| way[k] * centre[k]).sum::<f32>());
+    let long = eu.hypot(ev).max(1.0e-6);
+    let across = [-ev / long, eu / long];
+    let mut rings: Vec<[f32; 4]> = Vec::new();
+    for step in 0..RINGS_ACROSS {
+        let far = 0.93 * step as f32 / (RINGS_ACROSS - 1) as f32;
+        let mut sum = [0.0; 4];
+        let mut count = 0.0;
+        for side in [-1.0, 1.0] {
+            let [x, y] = across.map(|a| a * far * side);
+            if let Some(c) = seen(photo, at(x, y)) {
+                sum = std::array::from_fn(|k| sum[k] + f32::from(c[k]));
+                count += 1.0;
+            }
+        }
+        rings.push(if count > 0.0 {
+            sum.map(|v| v / count)
+        } else {
+            rings.last().copied().unwrap_or(middle.map(f32::from))
+        });
+    }
+    let small: Vec<[u8; 4]> = (0..ACROSS * ACROSS)
+        .map(|i| {
+            let place = |n: usize| (n as f32 + 0.5) / ACROSS as f32 * 2.0 - 1.0;
+            let far = place(i % ACROSS).hypot(place(i / ACROSS)) / 0.93;
+            let at = far.min(1.0) * (RINGS_ACROSS - 1) as f32;
+            let k = (at as usize).min(RINGS_ACROSS - 2);
+            let share = at - k as f32;
+            std::array::from_fn(|c| (rings[k][c] + (rings[k + 1][c] - rings[k][c]) * share) as u8)
+        })
+        .collect();
+    let colours = (0..SIDE * SIDE * 2)
+        .map(|i| {
+            let (column, row) = (i % SIDE, i / SIDE);
+            small[(row * ACROSS / (2 * SIDE)) * ACROSS + column * ACROSS / SIDE]
+        })
+        .collect();
+
+    // The part of the photo that shows the surface is inside both the mouth
+    // and the surface's own outline.
+    let flat: Vec<P> = (0..90)
+        .map(|i| {
+            let (sin, cos) = (i as f32 / 90.0 * TAU).sin_cos();
+            project(at(cos, sin), photo.size)
+        })
+        .collect();
+    let mouth: Vec<P> = (0..90)
+        .map(|i| {
+            let angle = i as f32 / 90.0 * TAU;
+            project(cup.point(angle, 0.0, THICK).0, photo.size)
+        })
+        .collect();
+    let width = photo.size[0] as usize;
+    for (i, pixel) in photo.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let here = [(i % width) as f32 + 0.5, (i / width) as f32 + 0.5];
+        if pixel[3] > 0 && within(here, &mouth) && within(here, &flat) {
+            pixel[3] = 160;
+        }
+    }
+
+    const ROUND: usize = 120;
+    let corner = |x: f32, y: f32| Vertex {
+        position: at(x, y),
+        uv: [0.5 + x * 0.498, 0.5 + y * 0.498],
+        // From the photo's view it is the photo itself.
+        seen: 1.0,
+        normal: [-cup.axis[0], -cup.axis[1], -cup.axis[2], 2.0],
+    };
+    let rim = |i: usize| {
+        let (sin, cos) = (i as f32 / ROUND as f32 * TAU).sin_cos();
+        corner(cos, sin)
+    };
+    let corners = (0..ROUND)
+        .flat_map(|i| [corner(0.0, 0.0), rim(i), rim(i + 1)])
+        .collect();
+    Some(Extra { colours, corners })
+}

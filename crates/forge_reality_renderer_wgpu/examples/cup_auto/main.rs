@@ -5,8 +5,9 @@
 //!
 //! `cargo run --release -p forge-reality-renderer-wgpu --example cup_auto -- <cup.png or .jpg>`
 //!
-//! It opens as the camera saw it. Drag to turn, scroll to come nearer, R to go
-//! back, Esc to close. A mug's handle is found if it is seen from the side. A
+//! It opens from where the camera stood. Drag to turn, scroll to come nearer, R
+//! to go back, Esc to close. A plain cup is painted by the engine, the same from
+//! every side; P shows the photo on it instead, where the camera saw it. A mug's handle is found if it is seen from the side. A
 //! second cup, a dark shadow or a background that is not white will stop it,
 //! and it says so.
 //!
@@ -16,6 +17,7 @@
 mod draft;
 mod fit;
 mod handle;
+mod liquid;
 #[allow(dead_code)]
 #[path = "../cup_photo/projection.rs"]
 mod projection;
@@ -51,7 +53,12 @@ fn main() -> anyhow::Result<()> {
         built
     });
     let Some(file) = write else {
-        return window::run(&photo, vec![found.cup], handle);
+        let mut extras: Vec<_> = handle.into_iter().collect();
+        if let Some(drink) = liquid::find(&mut photo, &found.cup) {
+            println!("with a drink in it");
+            extras.push(drink);
+        }
+        return window::run(&photo, vec![found.cup], extras);
     };
     let material = projection::atlas(&photo, std::slice::from_ref(&found.cup))
         .1

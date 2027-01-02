@@ -55,7 +55,12 @@ pub struct Cup {
     pub wide: f32,
     pub narrow: f32,
     pub long: f32,
+    /// The radius at even steps from the mouth to the base.
+    pub profile: [f32; RINGS],
 }
+
+/// Steps in a cup's profile.
+pub const RINGS: usize = 17;
 
 impl Cup {
     pub fn new(mouth: V, axis: V, size: f32, narrow: f32, long: f32) -> Self {
@@ -65,11 +70,22 @@ impl Cup {
             wide: MOUTH * size,
             narrow: narrow * size,
             long: long * size,
+            profile: std::array::from_fn(|k| {
+                let share = k as f32 / (RINGS - 1) as f32;
+                (MOUTH + (narrow - MOUTH) * share) * size
+            }),
         }
     }
 
+    /// The radius a share of the way from mouth to base.
+    pub fn radius(&self, along: f32) -> f32 {
+        let at = along.clamp(0.0, 1.0) * (RINGS - 1) as f32;
+        let k = (at as usize).min(RINGS - 2);
+        self.profile[k] + (self.profile[k + 1] - self.profile[k]) * (at - k as f32)
+    }
+
     /// Two ways square to the axis and to each other.
-    fn sides(&self) -> [V; 2] {
+    pub fn sides(&self) -> [V; 2] {
         let u = unit(cross(self.axis, [0.0, 0.0, 1.0]));
         [u, cross(self.axis, u)]
     }
@@ -80,12 +96,14 @@ impl Cup {
         let [u, v] = self.sides();
         let (sin, cos) = angle.sin_cos();
         let out = add(scale(u, cos), scale(v, sin));
-        let radius = self.wide + (self.narrow - self.wide) * along - inset;
+        let radius = self.radius(along) - inset;
         let at = add(
             add(self.mouth, scale(self.axis, along * self.long)),
             scale(out, radius),
         );
-        let lean = (self.narrow - self.wide) / self.long;
+        let step = 0.5 / (RINGS - 1) as f32;
+        let (above, below) = ((along - step).max(0.0), (along + step).min(1.0));
+        let lean = (self.radius(below) - self.radius(above)) / ((below - above) * self.long);
         (at, unit(sub(out, scale(self.axis, lean))))
     }
 
@@ -107,19 +125,24 @@ impl Cup {
         // The wall, where the distance from the axis is the radius there.
         let w0 = sub(from, scale(self.axis, h0));
         let wd = sub(place, scale(self.axis, hd));
-        let lean = (self.narrow - self.wide) / self.long;
-        let r0 = self.wide + lean * h0;
-        let a = dot(wd, wd) - lean * lean * hd * hd;
-        let b = 2.0 * (dot(w0, wd) - lean * hd * r0);
-        let c = dot(w0, w0) - r0 * r0;
-        let under = b * b - 4.0 * a * c;
-        if a.abs() < 1.0e-9 || under < 0.0 {
-            return false;
-        }
-        [-1.0, 1.0].iter().any(|sign| {
-            let t = (-b + sign * under.sqrt()) / (2.0 * a);
-            let h = h0 + t * hd;
-            t > 0.0 && t < NEAR && h > 0.0 && h < self.long
+        // Each step of the profile is a cone of its own.
+        let high = self.long / (RINGS - 1) as f32;
+        (0..RINGS - 1).any(|k| {
+            let top = k as f32 * high;
+            let lean = (self.profile[k + 1] - self.profile[k]) / high;
+            let r0 = self.profile[k] + lean * (h0 - top);
+            let a = dot(wd, wd) - lean * lean * hd * hd;
+            let b = 2.0 * (dot(w0, wd) - lean * hd * r0);
+            let c = dot(w0, w0) - r0 * r0;
+            let under = b * b - 4.0 * a * c;
+            if a.abs() < 1.0e-9 || under < 0.0 {
+                return false;
+            }
+            [-1.0, 1.0].iter().any(|sign| {
+                let t = (-b + sign * under.sqrt()) / (2.0 * a);
+                let h = h0 + t * hd;
+                t > 0.0 && t < NEAR && h > top && h <= top + high
+            })
         })
     }
 }
@@ -377,7 +400,7 @@ fn surface(
     cups: &[Cup],
     which: usize,
     inner: bool,
-) -> (Vec<[u8; 4]>, Option<Shades>) {
+) -> (Vec<[u8; 4]>, Option<Shades>, usize) {
     let cup = &cups[which];
     let facing = if inner { -1.0 } else { 1.0 };
     let inset = if inner { THICK } else { 0.0 };
@@ -465,10 +488,10 @@ fn surface(
         soften(&mut filled, &seen);
     }
     // What nothing reaches takes the middling colour of what was seen.
-    let count = seen.iter().flatten().count().max(1);
+    let count = seen.iter().flatten().count();
     let middling = std::array::from_fn(|k| {
         let sum: usize = seen.iter().flatten().map(|c| usize::from(c[k])).sum();
-        (sum / count) as u8
+        (sum / count.max(1)) as u8
     });
     let texels = filled
         .into_iter()
@@ -478,18 +501,26 @@ fn surface(
             [r, g, b, sureness]
         })
         .collect();
-    (texels, table)
+    (texels, table, count)
 }
 
 /// The atlas of all the surfaces: the cups side by side, the outsides above
 /// the insides. With it, the material of a single plain cup.
 pub fn atlas(photo: &Photo, cups: &[Cup]) -> (Vec<u8>, Option<Material>) {
     let mut tables = Vec::new();
+    let mut outer = Vec::new();
     let wide = SIDE * cups.len();
     let mut atlas = vec![0; wide * SIDE * 8];
     for which in 0..cups.len() {
         for inner in [false, true] {
-            let (painted, table) = surface(photo, cups, which, inner);
+            let (mut painted, mut table, count) = surface(photo, cups, which, inner);
+            if !inner {
+                outer.clone_from(&painted);
+            } else if count < SIDE * SIDE / 50 {
+                painted.clone_from(&outer);
+                painted.iter_mut().for_each(|texel| texel[3] = 0);
+                table = tables.last().copied();
+            }
             tables.extend(table);
             for (row, line) in painted.chunks(SIDE).enumerate() {
                 let start = ((usize::from(inner) * SIDE + row) * wide + which * SIDE) * 4;

@@ -122,6 +122,7 @@ struct Study {
     stand: Stand,
     material: Option<Material>,
     painted: bool,
+    has_photo: bool,
     shine: f32,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -324,6 +325,7 @@ impl Study {
             stand: app.scene.stand,
             material: app.scene.material,
             painted: app.scene.painted,
+            has_photo: app.scene.has_photo,
             shine: app.scene.shine,
             window,
             surface,
@@ -465,10 +467,15 @@ impl Study {
                 self.zoom = (self.zoom * 1.1_f32.powf(notches)).clamp(0.4, 6.0);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if !matches!(event.logical_key.as_ref(), Key::Character("r" | "R")) {
-                    return false;
+                match event.logical_key.as_ref() {
+                    Key::Character("r" | "R") => {
+                        (self.yaw, self.pitch, self.zoom) = (0.0, 0.0, 1.0);
+                    }
+                    Key::Character("p" | "P") if self.has_photo && self.material.is_some() => {
+                        self.painted = !self.painted;
+                    }
+                    _ => return false,
                 }
-                (self.yaw, self.pitch, self.zoom) = (0.0, 0.0, 1.0);
             }
             _ => return false,
         }
@@ -487,7 +494,9 @@ pub struct Scene {
     pub atlas: Vec<u8>,
     /// The photo's pixels, `stand.size` of them.
     pub photo: Vec<u8>,
-    /// Painted from the material even from the front, as there is no photo.
+    /// Whether there is a photo to show at all.
+    pub has_photo: bool,
+    /// Painted from the material even from the front, if there is one.
     pub painted: bool,
     /// How strong the gloss added to the material is.
     pub shine: f32,
@@ -541,7 +550,7 @@ pub struct Extra {
 }
 
 /// Paints the photo on the cups and shows them until the window is closed.
-pub fn run(photo: &Photo, cups: Vec<Cup>, extra: Option<Extra>) -> anyhow::Result<()> {
+pub fn run(photo: &Photo, cups: Vec<Cup>, extras: Vec<Extra>) -> anyhow::Result<()> {
     anyhow::ensure!(!cups.is_empty(), "there are no cups to show");
     let middle = |i: usize| {
         cups.iter()
@@ -556,33 +565,36 @@ pub fn run(photo: &Photo, cups: Vec<Cup>, extra: Option<Extra>) -> anyhow::Resul
     };
     let (mut atlas, material) = projection::atlas(photo, &cups);
     let mut mesh = projection::mesh(&cups);
-    let mut columns = cups.len();
-    // The extra thing's colours stand beside the cups'.
-    if let Some(extra) = extra {
+    // The extra things' colours stand beside the cups'.
+    let columns = cups.len() + extras.len();
+    let share = |column: f32| column / columns as f32;
+    for corner in &mut mesh {
+        corner.uv[0] *= share(cups.len() as f32);
+    }
+    for (number, extra) in extras.into_iter().enumerate() {
+        let before = cups.len() + number;
         atlas = atlas
-            .chunks(SIDE * columns * 4)
+            .chunks(SIDE * before * 4)
             .zip(extra.colours.chunks(SIDE))
             .flat_map(|(row, more)| row.iter().chain(more.as_flattened()).copied())
             .collect();
-        let share = columns as f32 / (columns + 1) as f32;
-        for corner in &mut mesh {
-            corner.uv[0] *= share;
-        }
         mesh.extend(extra.corners.into_iter().map(|mut corner| {
-            corner.uv[0] = share + corner.uv[0] * (1.0 - share);
+            corner.uv[0] = share(before as f32 + corner.uv[0]);
             corner
         }));
-        columns += 1;
     }
     show(Scene {
-        title: "Cups from a photo - drag to turn, R to go back",
+        title: "Cups from a photo - drag to turn, R to go back, P for the photo",
         stand,
         material,
         columns,
         mesh,
         atlas,
         photo: photo.rgba.clone(),
-        painted: false,
+        has_photo: true,
+        // A plain thing looks the same from every side when all of it is
+        // painted; P shows the photo on it instead.
+        painted: true,
         shine: 0.0,
     })
 }

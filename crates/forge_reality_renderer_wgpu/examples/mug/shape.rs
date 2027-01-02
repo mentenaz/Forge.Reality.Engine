@@ -4,7 +4,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use crate::projection::{MOUTH, Material, Vertex};
+use crate::projection::{Material, RINGS, Vertex};
 
 type V = [f32; 3];
 
@@ -13,8 +13,8 @@ pub struct Draft {
     pub picture: [u32; 2],
     pub mouth: V,
     pub axis: V,
-    pub base: f32,
     pub height: f32,
+    pub profile: [f32; RINGS],
     pub handle: &'static [V],
     pub outside: [V; 32],
     pub inside: [V; 32],
@@ -25,9 +25,8 @@ pub struct Mug {
     pub picture: [u32; 2],
     pub mouth: V,
     pub axis: V,
-    /// The radius at the mouth and at the base.
-    pub top: f32,
-    pub base: f32,
+    /// The radius at even steps from the mouth to the base.
+    pub profile: [f32; RINGS],
     pub height: f32,
     pub wall: f32,
     /// The radius of the rounding of the bottom edge.
@@ -44,8 +43,7 @@ impl From<&Draft> for Mug {
             picture: draft.picture,
             mouth: draft.mouth,
             axis: draft.axis,
-            top: MOUTH,
-            base: draft.base,
+            profile: draft.profile,
             height: draft.height,
             wall: 0.008,
             foot: 0.0,
@@ -93,7 +91,17 @@ struct Side {
 impl Mug {
     /// The outer radius at a depth.
     fn radius(&self, down: f32) -> f32 {
-        self.top + (self.base - self.top) * down / self.height
+        let at = (down / self.height).clamp(0.0, 1.0) * (RINGS - 1) as f32;
+        let k = (at as usize).min(RINGS - 2);
+        self.profile[k] + (self.profile[k + 1] - self.profile[k]) * (at - k as f32)
+    }
+
+    /// The way out of the outer wall at a depth, as (out, down).
+    fn way(&self, down: f32) -> [f32; 2] {
+        let step = self.height / (RINGS - 1) as f32 / 2.0;
+        let lean = (self.radius(down + step) - self.radius(down - step)) / (2.0 * step);
+        let long = 1.0_f32.hypot(lean);
+        [1.0 / long, -lean / long]
     }
 
     /// From the middle of the floor, up the inside, over the lip, down the
@@ -105,33 +113,42 @@ impl Mug {
             way,
             inside,
         };
-        let lean = (self.base - self.top) / self.height;
-        let long = 1.0_f32.hypot(lean);
-        // Out of the outer wall.
-        let way = [1.0 / long, -lean / long];
-        let inward = [-way[0], -way[1]];
+        let top = self.profile[0];
         let floor = self.height - self.wall;
         let lip = self.wall / 2.0;
         let mut outline = vec![
             side(0.0, floor, [0.0, -1.0], true),
             side(self.radius(floor) - self.wall, floor, [0.0, -1.0], true),
-            side(self.radius(floor) - self.wall, floor, inward, true),
-            side(self.top - self.wall, lip, inward, true),
         ];
+        for i in (0..=24).rev() {
+            let down = lip + (floor - lip) * i as f32 / 24.0;
+            let [out, along] = self.way(down);
+            outline.push(side(
+                self.radius(down) - self.wall,
+                down,
+                [-out, -along],
+                true,
+            ));
+        }
         // The rounded lip, from facing in, over the top, to facing out.
         for i in 0..=12 {
             let angle = PI - i as f32 / 12.0 * PI;
             let (sin, cos) = angle.sin_cos();
             outline.push(side(
-                self.top - lip + cos * lip,
+                top - lip + cos * lip,
                 lip - sin * lip,
                 [cos, -sin],
                 i < 6,
             ));
         }
-        let foot = self.foot.clamp(0.0, self.base.min(self.height) / 2.0);
+        let foot = self
+            .foot
+            .clamp(0.0, self.profile[RINGS - 1].min(self.height) / 2.0);
         let turn = self.height - foot;
-        outline.push(side(self.radius(turn), turn, way, false));
+        for i in 1..=24 {
+            let down = lip + (turn - lip) * i as f32 / 24.0;
+            outline.push(side(self.radius(down), down, self.way(down), false));
+        }
         for i in 0..=8 {
             let (sin, cos) = (i as f32 / 8.0 * FRAC_PI_2).sin_cos();
             outline.push(side(

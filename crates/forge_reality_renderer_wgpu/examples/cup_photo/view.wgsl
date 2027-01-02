@@ -43,7 +43,7 @@ fn shade(normal: vec4<f32>) -> vec3<f32> {
     let facing = normalize(look.turned * normal.xyz).x;
     let step = clamp((facing + 1.0) * 16.0 - 0.5, 0.0, 31.0);
     let low = u32(step);
-    let first = u32(normal.w + 0.5) * 32u;
+    let first = min(u32(normal.w + 0.5), 1u) * 32u;
     let here = look.shades[first + low].rgb;
     let next = look.shades[first + min(low + 1u, 31u)].rgb;
     return mix(here, next, step - f32(low));
@@ -78,5 +78,10 @@ fn corner_fragment(corner: Corner) -> @location(0) vec4<f32> {
     // Turned from the photo's view, a plain thing is painted from its
     // material, the seen and unseen alike, so that no seam shows between them.
     let shaded = mix(shade(corner.normal), vec3<f32>(1.0), gloss(corner.normal) * look.lens.w);
+    // A drink keeps the colours it was painted with, not a material's shades.
+    if corner.normal.w > 1.5 {
+        let taken = mix(painted.rgb, direct.rgb, smoothstep(0.5, 0.6, direct.a));
+        return vec4<f32>(mix(taken, painted.rgb, look.lens.z), 1.0);
+    }
     return vec4<f32>(mix(photographed, shaded, look.lens.z), 1.0);
 }

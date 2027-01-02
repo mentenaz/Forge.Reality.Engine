@@ -15,6 +15,7 @@ pub fn text(size: [u32; 2], cup: &Cup, handle: &[[f32; 3]], material: &Material)
         })
     };
     let points = list(&mut handle.iter().map(|p| three(p)));
+    let radii = list(&mut cup.profile.iter().map(|r| format!("{r:.5}")));
     let [outside, inside] = material.map(|side| list(&mut side.iter().map(|c| three(c))));
     format!(
         "// SPDX-License-Identifier: GPL-3.0-or-later
@@ -30,9 +31,10 @@ pub const DRAFT: Draft = Draft {{
     // The middle of the mouth, seen from that camera, and the way to the base.
     mouth: {},
     axis: {},
-    // The radius at the base and the height, where the mouth's radius is 0.34.
-    base: {:.5},
+    // The height, and the radius at even steps from the mouth to the base.
     height: {:.5},
+    profile: [
+{radii}    ],
     // The handle's middle line: out from the axis, down from the mouth, radius.
     handle: &[
 {points}    ],
@@ -47,7 +49,6 @@ pub const DRAFT: Draft = Draft {{
         size[1],
         three(&cup.mouth),
         three(&cup.axis),
-        cup.narrow,
         cup.long,
     )
 }

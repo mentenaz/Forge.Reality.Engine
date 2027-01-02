@@ -27,7 +27,7 @@ fn kept_out(cup: &Cup, place: V) -> V {
     let out: V = std::array::from_fn(|k| from[k] - along * cup.axis[k]);
     let far = out[0].hypot(out[1]).hypot(out[2]);
     let share = along / cup.long;
-    let wall = cup.wide + (cup.narrow - cup.wide) * share - THICK / 2.0;
+    let wall = cup.radius(share) - THICK / 2.0;
     if !(0.0..=1.0).contains(&share) || far >= wall || far < 1.0e-6 {
         return place;
     }
@@ -146,6 +146,8 @@ impl Handle {
                 corners.extend([a, b, c, a, c, d]);
             }
         }
+        // Where there is no photo to take, the colour half way along.
+        let usual = colour(photo, self.line[points / 2]).unwrap_or([200, 200, 200, 255]);
         let colours = (0..SIDE * SIDE * 2)
             .map(|texel| {
                 let (column, row) = (texel % SIDE, texel / SIDE);
@@ -164,7 +166,7 @@ impl Handle {
                 let at = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * share);
                 colour(photo, at)
                     .or_else(|| colour(photo, self.line[i]))
-                    .unwrap_or([200, 200, 200, 255])
+                    .unwrap_or(usual)
             })
             .collect();
         Extra { colours, corners }

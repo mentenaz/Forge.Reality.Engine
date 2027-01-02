@@ -38,6 +38,7 @@ fn main() -> anyhow::Result<()> {
         // There is no photo and nothing painted from one.
         atlas: vec![0; SIDE * SIDE * 8],
         photo: vec![0; (size[0] * size[1] * 4) as usize],
+        has_photo: false,
         painted: true,
         shine: mug.shine,
     })
