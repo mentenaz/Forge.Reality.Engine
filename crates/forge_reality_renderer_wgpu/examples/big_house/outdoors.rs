@@ -140,8 +140,8 @@ fn poolside(b: &mut Builder) {
         0.035,
         PAVING,
     );
-    // On to the back steps, in the same courses: three flags along from the end.
-    paved(b, [r - 1.8, r, back_door_side, -6.0], 0.035, PAVING);
+    // On to the back steps, in the same courses: four flags along from the end.
+    paved(b, [r - 2.4, r, back_door_side, -6.0], 0.035, PAVING);
     // One course more down that side, to give the steps room, in the same
     // lengths as what it runs beside.
     for run in [
