@@ -4,7 +4,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use crate::projection::{Material, RINGS, Vertex};
+use crate::projection::{Material, RINGS, Vertex, handle_blend, handle_section};
 
 type V = [f32; 3];
 
@@ -205,7 +205,7 @@ impl Mug {
 
     /// The handle: rings round its middle line.
     fn bar(&self, right: V, quad: &mut impl FnMut([Vertex; 4])) {
-        const ROUND: usize = 24;
+        const ROUND: usize = 48;
         let count = self.handle.len();
         if count < 2 {
             return;
@@ -214,20 +214,34 @@ impl Mug {
         let flat = unit(cross(self.axis, right));
         let middle =
             |[out, down, _]: V| add(self.mouth, add(scale(self.axis, down), scale(right, out)));
+        let gap = |i: usize| self.handle[i][0].abs() - self.radius(self.handle[i][1]);
+        let room = (0..count).map(gap).fold(0.0, f32::max);
+        let section = |i: usize| handle_section(self.handle[i][2], gap(i), room);
         let ring = |i: usize, j: usize| {
-            let from = middle(self.handle[i.saturating_sub(1)]);
-            let to = middle(self.handle[(i + 1).min(count - 1)]);
-            let along = unit(add(to, scale(from, -1.0)));
+            let [before, after] = [i.saturating_sub(1), (i + 1).min(count - 1)];
+            let from = middle(self.handle[before]);
+            let to = middle(self.handle[after]);
+            let step = add(to, scale(from, -1.0));
+            let along = unit(step);
             let across = unit(cross(flat, along));
             let (sin, cos) = (j as f32 / ROUND as f32 * TAU).sin_cos();
-            let way = add(scale(across, cos), scale(flat, sin));
-            let mut at = add(middle(self.handle[i]), scale(way, self.handle[i][2]));
+            let [thick, broad] = section(i);
+            let out = add(scale(across, cos * thick), scale(flat, sin * broad));
+            let mut at = add(middle(self.handle[i]), out);
+            // The way out of an oval bar, leaning where it swells.
+            let slope =
+                (section(after)[0] - section(before)[0]) / dot(step, step).sqrt().max(1.0e-6);
+            let way = unit(add(scale(across, cos / thick), scale(flat, sin / broad)));
+            let way = unit(add(way, scale(along, -slope * cos.abs())));
             // The ends are stopped in the wall, not let through it.
             let from = add(at, scale(self.mouth, -1.0));
             let down = dot(from, self.axis);
             let out = add(from, scale(self.axis, -down));
             let far = dot(out, out).sqrt();
             let wall = self.radius(down) - self.wall / 2.0;
+            let blend = handle_blend(far - self.radius(down), self.handle[i][2]);
+            let radial = scale(out, 1.0 / far.max(1.0e-6));
+            let way = unit(add(scale(way, 1.0 - blend), scale(radial, blend)));
             if (0.0..=self.height).contains(&down) && far < wall && far > 1.0e-6 {
                 at = add(at, scale(out, wall / far - 1.0));
             }

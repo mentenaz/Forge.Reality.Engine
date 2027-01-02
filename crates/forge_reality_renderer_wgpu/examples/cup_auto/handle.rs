@@ -4,11 +4,13 @@
 
 use std::f32::consts::TAU;
 
-use crate::projection::{self, Cup, Photo, SIDE, THICK, Vertex, colour, focal};
+use crate::projection::{
+    self, Cup, Photo, SIDE, THICK, Vertex, colour, focal, handle_blend, handle_section,
+};
 use crate::window::Extra;
 
 /// Steps round the bar.
-const ROUND: usize = 24;
+const ROUND: usize = 48;
 
 type V = [f32; 3];
 
@@ -17,6 +19,19 @@ type V = [f32; 3];
 pub struct Handle {
     pub line: Vec<[f32; 2]>,
     pub half: Vec<f32>,
+}
+
+/// A handle's shading at a place, turned toward the wall's where it meets it.
+fn blended(cup: &Cup, place: V, way: V, half: f32) -> V {
+    let from: V = std::array::from_fn(|k| place[k] - cup.mouth[k]);
+    let along: f32 = (0..3).map(|k| from[k] * cup.axis[k]).sum();
+    let out: V = std::array::from_fn(|k| from[k] - along * cup.axis[k]);
+    let far = out[0].hypot(out[1]).hypot(out[2]).max(1.0e-6);
+    let share = (along / cup.long).clamp(0.0, 1.0);
+    let blend = handle_blend(far - cup.radius(share), half);
+    let mixed: V = std::array::from_fn(|k| way[k] * (1.0 - blend) + out[k] / far * blend);
+    let size = mixed[0].hypot(mixed[1]).hypot(mixed[2]).max(1.0e-6);
+    mixed.map(|v| v / size)
 }
 
 /// A place that would be inside the cup, moved out into its wall, so that the
@@ -145,16 +160,40 @@ impl Handle {
         let (placed, normal) = self.placed(photo, cup);
         let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let points = self.line.len();
+        // How far each point of the line is from the cup's wall.
+        let gaps: Vec<f32> = self
+            .in_cup(photo, cup)
+            .iter()
+            .map(|&[out, down, _]| out.abs() - cup.radius((down / cup.long).clamp(0.0, 1.0)))
+            .collect();
+        let room = gaps.iter().copied().fold(0.0, f32::max);
+        let section = |i: usize| handle_section(placed[i].1, gaps[i], room);
         let corner = |i: usize, j: usize| {
             let (sin, cos) = (j as f32 / ROUND as f32 * TAU).sin_cos();
-            let (at, radius) = placed[i];
+            let at = placed[i].0;
+            let [thick, broad] = section(i);
+            let [before, after] = [i.saturating_sub(1), (i + 1).min(points - 1)];
+            let step: V = std::array::from_fn(|k| placed[after].0[k] - placed[before].0[k]);
+            let long = dot(step, step).sqrt().max(1.0e-6);
             let [x, y] = self.across(i);
             // Across the picture is x and down; toward the eye is the normal.
             let out = [x, -y, 0.0];
             let toward = if dot(normal, at) < 0.0 { 1.0 } else { -1.0 };
-            let way: V = std::array::from_fn(|k| cos * out[k] + sin * toward * normal[k]);
+            // The way out of an oval bar, leaning where it swells.
+            let slope = (section(after)[0] - section(before)[0]) / long;
+            let way: V =
+                std::array::from_fn(|k| cos / thick * out[k] + sin / broad * toward * normal[k]);
+            let size = dot(way, way).sqrt();
+            let way: V =
+                std::array::from_fn(|k| way[k] / size - slope * cos.abs() * step[k] / long);
+            let size = dot(way, way).sqrt();
+            let way = way.map(|v| v / size);
+            let place: V = std::array::from_fn(|k| {
+                at[k] + thick * cos * out[k] + broad * sin * toward * normal[k]
+            });
+            let way = blended(cup, place, way, placed[i].1);
             Vertex {
-                position: kept_out(cup, std::array::from_fn(|k| at[k] + radius * way[k])),
+                position: kept_out(cup, place),
                 normal: [way[0], way[1], way[2], 0.0],
                 uv: [
                     (j as f32 + 0.5) / (ROUND + 1) as f32,
