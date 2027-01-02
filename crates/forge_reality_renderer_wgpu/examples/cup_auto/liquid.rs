@@ -108,7 +108,18 @@ fn clear_steam(colours: &mut [[u8; 4]]) -> f32 {
                 ((f32::from(*channel) - veil * STEAM) / (1.0 - veil)).clamp(0.0, 255.0) as u8;
         }
     }
-    veil.iter().filter(|&&v| v > 0.12).count() as f32 / veil.len() as f32
+    // Only a heavy veil is counted, as shine on a dark drink lifts it a little
+    // too, and only away from the edge, where the pale wall shows.
+    let middle = |i: usize| {
+        let place = |n: usize| (n as f32 + 0.5) / ACROSS as f32 * 2.0 - 1.0;
+        place(i % ACROSS).hypot(place(i / ACROSS)) < 0.65
+    };
+    let heavy = veil
+        .iter()
+        .enumerate()
+        .filter(|&(i, &v)| middle(i) && v > 0.3)
+        .count();
+    heavy as f32 / veil.len() as f32
 }
 
 /// The drink in the cup, if there seems to be one. Its pixels are marked in the
@@ -235,7 +246,12 @@ pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Drink> {
             std::array::from_fn(|c| (rings[k][c] + (rings[k + 1][c] - rings[k][c]) * share) as u8)
         })
         .collect();
-    let steamy = open && clear_steam(&mut small) > 0.02;
+    // A drink with no steam on it is left just as it was.
+    let mut cleared = small.clone();
+    let steamy = open && clear_steam(&mut cleared) > 0.02;
+    if steamy {
+        small = cleared;
+    }
     let colours = (0..SIDE * SIDE * 2)
         .map(|i| {
             let (column, row) = (i % SIDE, i / SIDE);

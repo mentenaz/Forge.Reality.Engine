@@ -651,21 +651,32 @@ fn rim_front(photo: &Photo, body: &[bool]) -> Option<f32> {
     let high = bottom - top;
     let (a, b) = rows[top + high / 2]?;
     let middle = (a + b) / 2;
-    let tint = |x: usize, y: usize| {
-        let p = &photo.rgba[(y * width + x) * 4..];
-        u32::from(p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]))
-    };
-    let usual = (top + high / 2..top + high * 3 / 4)
-        .map(|y| tint(middle, y))
-        .sum::<u32>()
-        / (high / 4).max(1) as u32;
-    let rich = |y: usize| {
+    // How strong the colour is, and how light, across a few pixels of a row.
+    let look = |y: usize| {
         let across = middle.saturating_sub(4)..=(middle + 4).min(width - 1);
-        across.clone().map(|x| tint(x, y)).sum::<u32>() / across.count() as u32 > usual + 30
+        let mut sum = [0, 0];
+        for x in across.clone() {
+            let p = &photo.rgba[(y * width + x) * 4..];
+            let (least, most) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+            sum[0] += u32::from(most - least);
+            sum[1] += u32::from(most);
+        }
+        sum.map(|v| v / across.clone().count() as u32)
+    };
+    let below = top + high / 2..top + high * 3 / 4;
+    let usual = below
+        .map(look)
+        .fold([0, 0], |sum, of| [sum[0] + of[0], sum[1] + of[1]])
+        .map(|v| v / (high / 4).max(1) as u32);
+    // The drink: richer in colour than the cup below it, or far darker, as
+    // black coffee is.
+    let drink = |y: usize| {
+        let [tint, light] = look(y);
+        tint > usual[0] + 30 || light * 5 < usual[1] * 2
     };
     let found = (top..top + high * 2 / 5)
         .rev()
-        .find(|&y| (0..4).all(|up| rich(y.saturating_sub(up))))?;
+        .find(|&y| (0..4).all(|up| drink(y.saturating_sub(up))))?;
     Some((found + 1) as f32)
 }
 
