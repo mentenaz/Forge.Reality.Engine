@@ -35,6 +35,12 @@ const KITCHEN: Wing = Wing {
     half: KITCHEN_HALF_DEPTH,
 };
 
+const BATHROOM: Wing = Wing {
+    roof: [-HALF_WIDTH - KITCHEN_WIDTH - VERGE_OUT, -HALF_WIDTH],
+    walls: [-HALF_WIDTH - KITCHEN_WIDTH, -HALF_WIDTH],
+    half: KITCHEN_HALF_DEPTH,
+};
+
 const TIMBER: V = [0.16, 0.085, 0.035];
 const LEAD: V = [0.17, 0.18, 0.2];
 const CLAY: V = [0.45, 0.16, 0.07];
@@ -125,7 +131,7 @@ pub fn covering() -> Covering {
     let sort = &SORTS[0];
     let mut batches = Vec::new();
     let mut sides = Vec::new();
-    for wing in [HOUSE, KITCHEN] {
+    for wing in [HOUSE, KITCHEN, BATHROOM] {
         let [left, right] = wing.roof;
         let slopes = tiles::covering(sort, (right - left) / 2.0, wing.deep(), eaves());
         for (side, slope) in [Side::Front, Side::Back, Side::Ridge]
@@ -169,7 +175,8 @@ fn timbers(wing: Wing, way: f32) -> Vec<Vertex> {
     // The barge boards up each gable that shows, and the board along the eaves.
     let [from, to] = wing.roof;
     for x in [from, to] {
-        if x == HALF_WIDTH && from == HALF_WIDTH {
+        // Where a smaller roof meets the house there is no gable to edge.
+        if (x == HALF_WIDTH && from == HALF_WIDTH) || (x == -HALF_WIDTH && to == -HALF_WIDTH) {
             continue;
         }
         let lower = [x, wing.over(deep) - 0.05, way * deep];
@@ -376,6 +383,16 @@ fn ceiling() -> Vec<Vertex> {
         );
     }
     lamp(&mut b, [KITCHEN_MIDDLE, 0.0]);
+
+    // The bathroom's.
+    b.block(
+        [-(HALF_WIDTH + end) / 2.0, HEIGHT - 0.02, 0.0],
+        [(end - HALF_WIDTH) / 2.0, 0.02, deep],
+        0.0,
+        stuff::BOARDS,
+        [1.0; 3],
+    );
+    lamp(&mut b, [-KITCHEN_MIDDLE, 0.0]);
     b.solid
 }
 
@@ -384,9 +401,10 @@ pub fn shell() -> Shell {
     gable(&mut ends, HOUSE, -HALF_WIDTH, -1.0);
     gable(&mut ends, HOUSE, HALF_WIDTH, 1.0);
     gable(&mut ends, KITCHEN, HALF_WIDTH + KITCHEN_WIDTH, 1.0);
+    gable(&mut ends, BATHROOM, -HALF_WIDTH - KITCHEN_WIDTH, -1.0);
     let mut rest = ends.solid;
     let mut front = Vec::new();
-    for wing in [HOUSE, KITCHEN] {
+    for wing in [HOUSE, KITCHEN, BATHROOM] {
         rest.extend(timbers(wing, -1.0));
         front.extend(timbers(wing, 1.0));
         // The ridge board, which both slopes meet at.
@@ -412,7 +430,7 @@ pub fn shell() -> Shell {
 /// Whether the roof stands between an eye and a place.
 pub fn hides(cover: Cover, eye: V, place: V) -> bool {
     let way = sub(place, eye);
-    let slopes = [HOUSE, KITCHEN]
+    let slopes = [HOUSE, KITCHEN, BATHROOM]
         .into_iter()
         .flat_map(|wing| [(wing, 1.0_f32), (wing, -1.0)]);
     slopes.into_iter().any(|(wing, side)| {

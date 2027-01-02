@@ -5,6 +5,7 @@
 use crate::engine_mug;
 use crate::kitchen;
 use crate::shapes::{Builder, Frame, V, add, scale, stuff};
+use crate::washroom;
 
 pub const HALF_WIDTH: f32 = 2.844;
 pub const HALF_DEPTH: f32 = 2.133;
@@ -18,11 +19,19 @@ pub const KITCHEN_WIDTH: f32 = 2.6;
 pub const KITCHEN_HALF_DEPTH: f32 = 1.75;
 /// The middle of the kitchen along x.
 pub const KITCHEN_MIDDLE: f32 = HALF_WIDTH + KITCHEN_WIDTH / 2.0;
+/// The middle of the bathroom along x: built on to the left-hand end, the same
+/// size as the kitchen.
+pub const BATH_MIDDLE: f32 = -KITCHEN_MIDDLE;
+/// Half the clear width of the bathroom's doorway.
+pub const BATH_DOOR: f32 = 0.43;
+/// How far the bathroom's door swings, in radians.
+pub const BATH_SWUNG: f32 = 1.5;
 /// Half the width of the way through to it, and how high that is.
 pub const DOORWAY: f32 = 0.55;
 const DOORWAY_HIGH: f32 = 2.1;
-/// The walls: the house's four, then the kitchen's front, end and back.
-pub const WALLS: usize = 7;
+/// The walls: the house's four, then the kitchen's front, end and back, then
+/// the bathroom's.
+pub const WALLS: usize = 10;
 /// How many moving parts there may be, the still one included.
 pub const PARTS: usize = 16;
 
@@ -30,7 +39,7 @@ pub const PARTS: usize = 16;
 pub struct Opening {
     pub name: &'static str,
     /// 0 is the front; then the right, the back and the left; then the
-    /// kitchen's front, end and back.
+    /// kitchen's front, end and back, and the bathroom's.
     pub wall: usize,
     /// Where along the wall, from its middle, left to right seen from outside.
     pub along: f32,
@@ -39,7 +48,7 @@ pub struct Opening {
     pub half: [f32; 2],
 }
 
-pub const OPENINGS: [Opening; 8] = [
+pub const OPENINGS: [Opening; 9] = [
     Opening {
         name: "panelled front door",
         wall: 0,
@@ -77,7 +86,7 @@ pub const OPENINGS: [Opening; 8] = [
     },
     Opening {
         name: "cottage window",
-        wall: 3,
+        wall: 8,
         along: 0.0,
         door: false,
         half: [0.42, 0.46],
@@ -95,6 +104,13 @@ pub const OPENINGS: [Opening; 8] = [
         along: 0.0,
         door: false,
         half: [0.42, 0.46],
+    },
+    Opening {
+        name: "bathroom door",
+        wall: 3,
+        along: 0.0,
+        door: true,
+        half: [BATH_DOOR, 1.0],
     },
 ];
 
@@ -144,10 +160,25 @@ pub fn wall_frame(wall: usize) -> Frame {
             [1.0, 0.0, 0.0],
             [HALF_WIDTH + KITCHEN_WIDTH, 0.0, 0.0],
         ),
-        _ => (
+        6 => (
             [-1.0, 0.0, 0.0],
             [0.0, 0.0, -1.0],
             [KITCHEN_MIDDLE, 0.0, -KITCHEN_HALF_DEPTH],
+        ),
+        7 => (
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [BATH_MIDDLE, 0.0, KITCHEN_HALF_DEPTH],
+        ),
+        8 => (
+            [0.0, 0.0, 1.0],
+            [-1.0, 0.0, 0.0],
+            [-HALF_WIDTH - KITCHEN_WIDTH, 0.0, 0.0],
+        ),
+        _ => (
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [BATH_MIDDLE, 0.0, -KITCHEN_HALF_DEPTH],
         ),
     };
     Frame {
@@ -162,7 +193,7 @@ pub fn wall_half(wall: usize) -> f32 {
     match wall {
         0 | 2 => HALF_WIDTH,
         1 | 3 => HALF_DEPTH,
-        4 | 6 => KITCHEN_WIDTH / 2.0,
+        4 | 6 | 7 | 9 => KITCHEN_WIDTH / 2.0,
         _ => KITCHEN_HALF_DEPTH,
     }
 }
@@ -369,6 +400,77 @@ fn panelled_leaf(b: &mut Builder) {
             }
         }
     }
+}
+
+/// The door to the bathroom: four panels in a painted leaf, in an oak frame,
+/// swinging into the bathroom.
+fn bathroom_door(b: &mut Builder, parts: &mut Vec<Part>, frame: Frame, which: usize) {
+    let high = DOOR_AT + 1.0;
+    for side in [-1.0, 1.0] {
+        b.block(
+            [side * BATH_DOOR, high / 2.0, -THICK / 2.0],
+            [0.035, high / 2.0, THICK / 2.0 + 0.015],
+            0.01,
+            stuff::WOOD,
+            OAK,
+        );
+    }
+    b.block(
+        [0.0, high + 0.035, -THICK / 2.0],
+        [BATH_DOOR + 0.07, 0.045, THICK / 2.0 + 0.015],
+        0.01,
+        stuff::WOOD,
+        OAK,
+    );
+    // A threshold between the boards and the tiles.
+    b.block(
+        [0.0, 0.025, -THICK / 2.0],
+        [BATH_DOOR - 0.035, 0.025, THICK / 2.0],
+        0.006,
+        stuff::WOOD,
+        OAK,
+    );
+    let half = BATH_DOOR - 0.04;
+    part(
+        b,
+        parts,
+        which,
+        hinge(frame, [half, 0.0, -0.02], UPRIGHT, BATH_SWUNG),
+    );
+    let middle = (0.054 + high - 0.05) / 2.0;
+    let tall = (high - 0.05 - 0.054) / 2.0;
+    b.block(
+        [0.0, middle, -0.04],
+        [half - 0.002, tall, 0.018],
+        0.006,
+        stuff::SHINY,
+        CREAM,
+    );
+    for z in [-0.018, -0.062] {
+        for x in [-0.17, 0.17] {
+            b.block(
+                [x, 0.52, z],
+                [0.12, 0.34, 0.006],
+                0.006,
+                stuff::SHINY,
+                CREAM,
+            );
+            b.block(
+                [x, 1.45, z],
+                [0.12, 0.44, 0.006],
+                0.006,
+                stuff::SHINY,
+                CREAM,
+            );
+        }
+        b.ball(
+            [-half + 0.07, 1.0, z + (z + 0.04).signum() * 0.03],
+            0.03,
+            stuff::SHINY,
+            BRASS,
+        );
+    }
+    b.part = 0;
 }
 
 fn french_doors(b: &mut Builder, parts: &mut Vec<Part>, frame: Frame, which: usize) {
@@ -910,7 +1012,7 @@ pub fn build() -> Cottage {
     let mut coping = Builder::default();
     for side in 0..WALLS {
         // The fronts and backs run the whole width; the ends fit between them.
-        let whole = matches!(side, 0 | 2 | 4 | 6);
+        let whole = matches!(side, 0 | 2 | 4 | 6 | 7 | 9);
         let length = 2.0 * (wall_half(side) - if whole { 0.0 } else { THICK });
         let mut holes = Vec::new();
         let mut round = None;
@@ -956,6 +1058,7 @@ pub fn build() -> Cottage {
             1 | 2 | 6 => sash_window(&mut b, &mut parts, frame, which),
             3 => french_doors(&mut b, &mut parts, frame, which),
             4 => round_window(&mut b, &mut parts, frame, which),
+            8 => bathroom_door(&mut b, &mut parts, frame, which),
             _ => cottage_window(&mut b, &mut parts, frame, which),
         }
     }
@@ -981,6 +1084,7 @@ pub fn build() -> Cottage {
 
     b.frame = None;
     kitchen::furnish(&mut b);
+    washroom::furnish(&mut b);
 
     // The furniture, standing on the boards where the other cottage has it.
     let stand = |x: f32, z: f32, angle: f32| {

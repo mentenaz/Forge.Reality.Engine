@@ -14,6 +14,9 @@
 //! of keys. C takes the front of the roof off, then all of it, then puts it
 //! back. B puts the sun low, R starts again. The title says how long the last picture took.
 
+#[allow(dead_code)]
+#[path = "../bathroom_study/bathroom.rs"]
+mod bathroom;
 mod cottage;
 mod engine_mug;
 mod garden;
@@ -48,6 +51,7 @@ mod tiles;
 #[path = "../roof_study/tiling.rs"]
 mod tiling;
 mod walk;
+mod washroom;
 
 use std::{
     sync::Arc,
@@ -79,10 +83,10 @@ use walk::Walker;
 const FIELD: f32 = 0.55;
 /// Where it is first seen from, as turn and height, and from how far.
 const VIEW: [f32; 2] = [0.5, 0.62];
-const DISTANCE: f32 = 19.0;
+const DISTANCE: f32 = 21.0;
 const SUN: [f32; 2] = [0.95, 0.8];
 /// The point looked at.
-const TARGET: V = [1.0, 1.5, 0.0];
+const TARGET: V = [0.0, 1.5, 0.0];
 /// How long a window or door takes to open.
 const SWING: f32 = 0.7;
 /// How many puffs of smoke there are; the shader counts the same.
@@ -527,8 +531,8 @@ struct Viewer {
     distance: f32,
     finish: usize,
     /// How far open each opening is, and is to be.
-    open: [f32; 8],
-    wanted: [f32; 8],
+    open: [f32; OPENINGS.len()],
+    wanted: [f32; OPENINGS.len()],
     swung_at: Instant,
     /// Whether the fire burns and the keys are listed.
     lit: bool,
@@ -742,8 +746,8 @@ impl Viewer {
             sun: SUN,
             distance: DISTANCE,
             finish: 1,
-            open: [0.0; 8],
-            wanted: [0.0; 8],
+            open: [0.0; OPENINGS.len()],
+            wanted: [0.0; OPENINGS.len()],
             swung_at: Instant::now(),
             pointer: [0.0; 2],
             held: None,
@@ -762,7 +766,7 @@ impl Viewer {
         self.sun = SUN;
         self.distance = DISTANCE;
         self.finish = 1;
-        self.wanted = [0.0; 8];
+        self.wanted = [0.0; OPENINGS.len()];
         self.swung_at = Instant::now();
     }
 
@@ -1065,7 +1069,11 @@ impl Viewer {
                 }
                 self.walker = match self.walker {
                     Some(_) => None,
-                    None => Some(Walker::among(kitchen::solids())),
+                    None => {
+                        let mut walker = Walker::among(kitchen::solids());
+                        walker.inner = Some(washroom::DOOR);
+                        Some(walker)
+                    }
                 };
                 return true;
             }
@@ -1145,7 +1153,7 @@ impl Viewer {
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("o") => {
                         let shut = self.wanted.iter().all(|&w| w < 0.5);
-                        self.wanted = [if shut { 1.0 } else { 0.0 }; 8];
+                        self.wanted = [if shut { 1.0 } else { 0.0 }; OPENINGS.len()];
                         self.swung_at = Instant::now();
                     }
                     Key::Character(key) if key.eq_ignore_ascii_case("p") => {

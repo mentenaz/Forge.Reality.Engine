@@ -57,6 +57,28 @@ pub const SOLIDS: [[f32; 4]; 11] = {
     ]
 };
 
+/// A door inside the house, which stands along z when shut: which opening it
+/// is, its hinge as x and z, its length, and how far it swings toward less x.
+#[allow(dead_code)] // Not every example that walks has one.
+#[derive(Clone, Copy)]
+pub struct Inner {
+    pub which: usize,
+    pub hinge: [f32; 2],
+    pub length: f32,
+    pub swung: f32,
+}
+
+impl Inner {
+    /// From its hinge to its free edge.
+    fn leaf(self, open: &[f32]) -> ([f32; 2], [f32; 2]) {
+        let open = open.get(self.which).copied().unwrap_or(0.0);
+        // Eased as it is drawn.
+        let (sin, cos) = (open * open * (3.0 - 2.0 * open) * self.swung).sin_cos();
+        let [x, z] = self.hinge;
+        (self.hinge, [x - sin * self.length, z - cos * self.length])
+    }
+}
+
 pub struct Walker {
     /// Where the walker stands, as x and z.
     pub at: [f32; 2],
@@ -68,6 +90,8 @@ pub struct Walker {
     pub fixed: Vec<[f32; 4]>,
     /// What else is in the way, besides walls and furniture.
     pub blocked: Vec<[f32; 4]>,
+    /// A door inside the house, if there is one.
+    pub inner: Option<Inner>,
     stepped: Instant,
 }
 
@@ -81,6 +105,7 @@ impl Default for Walker {
             held: HashSet::new(),
             fixed: SOLIDS.to_vec(),
             blocked: Vec::new(),
+            inner: None,
             stepped: Instant::now(),
         }
     }
@@ -169,7 +194,8 @@ impl Walker {
                 ];
                 self.keep_from(nearest, BODY);
             }
-            for (from, to) in leaves(open) {
+            let inner = self.inner.map(|door| door.leaf(open));
+            for (from, to) in leaves(open).into_iter().chain(inner) {
                 let along = [to[0] - from[0], to[1] - from[1]];
                 let length = along[0] * along[0] + along[1] * along[1];
                 let part = ((self.at[0] - from[0]) * along[0] + (self.at[1] - from[1]) * along[1])

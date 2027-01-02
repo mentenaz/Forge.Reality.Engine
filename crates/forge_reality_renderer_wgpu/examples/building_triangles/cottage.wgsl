@@ -54,6 +54,9 @@ const KITCHEN_END: f32 = 5.444;
 const KITCHEN_HALF_DEPTH: f32 = 1.75;
 const KITCHEN_LAMP: vec3<f32> = vec3<f32>(4.144, 2.02, 0.0);
 const THICK: f32 = 0.25;
+// The bathroom on the left-hand end, as deep as the kitchen.
+const BATH_END: f32 = -5.444;
+const BATH_LAMP: vec3<f32> = vec3<f32>(-4.144, 2.02, 0.0);
 const WINDOW_AT: f32 = 1.392;
 const DOOR_AT: f32 = 1.044;
 const HEIGHT: f32 = 2.61;
@@ -258,10 +261,27 @@ fn in_kitchen(p: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(min(p.x - HALF_WIDTH, KITCHEN_END - THICK - p.x), KITCHEN_HALF_DEPTH - THICK - abs(p.z));
 }
 
+fn in_bathroom(p: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(min(-HALF_WIDTH - p.x, p.x - BATH_END - THICK), KITCHEN_HALF_DEPTH - THICK - abs(p.z));
+}
+
 fn indoors(p: vec3<f32>) -> bool {
     let house = in_house(p);
     let kitchen = in_kitchen(p);
-    return min(house.x, house.y) > -0.002 || min(kitchen.x, kitchen.y) > -0.002;
+    let bathroom = in_bathroom(p);
+    return min(house.x, house.y) > -0.002 || min(kitchen.x, kitchen.y) > -0.002
+        || min(bathroom.x, bathroom.y) > -0.002;
+}
+
+// The lamp of the room a place is in.
+fn lamp_of(p: vec3<f32>) -> vec3<f32> {
+    if p.x > HALF_WIDTH - 0.002 {
+        return KITCHEN_LAMP;
+    }
+    if p.x < 0.002 - HALF_WIDTH {
+        return BATH_LAMP;
+    }
+    return LAMP;
 }
 
 fn wall_surface(p: vec3<f32>, n: vec3<f32>) -> Surface {
@@ -303,7 +323,7 @@ fn streaked(p: vec3<f32>, n: vec3<f32>) -> f32 {
         x = p.z;
         reach = 0.3;
         lift = 0.15;
-    } else if n.x < -0.5 && p.x < 0.2 - HALF_WIDTH {
+    } else if n.x < -0.5 && p.x < 0.2 + BATH_END {
         x = p.z;
         reach = 0.52;
         lift = 0.24;
@@ -461,7 +481,7 @@ fn by_a_window(p: vec3<f32>) -> f32 {
         vec3<f32>(-1.896, WINDOW_AT, HALF_DEPTH),
         vec3<f32>(1.896, WINDOW_AT, HALF_DEPTH),
         vec3<f32>(0.0, DOOR_AT, -HALF_DEPTH),
-        vec3<f32>(-HALF_WIDTH, WINDOW_AT, 0.0),
+        vec3<f32>(BATH_END, WINDOW_AT, 0.0),
         vec3<f32>(3.694, WINDOW_AT, KITCHEN_HALF_DEPTH),
         vec3<f32>(KITCHEN_END, WINDOW_AT, 0.0),
         vec3<f32>(4.144, WINDOW_AT, -KITCHEN_HALF_DEPTH),
@@ -479,6 +499,9 @@ fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
     var within = in_house(p);
     if within.x < -0.001 || within.y < -0.001 {
         within = in_kitchen(p);
+    }
+    if within.x < -0.001 || within.y < -0.001 {
+        within = in_bathroom(p);
     }
     if within.x < -0.001 || within.y < -0.001 {
         return 0.65 + 0.35 * smoothstep(0.0, 0.25, p.y + max(normal.y, 0.0));
@@ -742,10 +765,7 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     let lamp = view.right.w * view.sun.w;
     if lamp > 0.5 && indoors(corner.world) && corner.world.y < HEIGHT {
         // Each room has its own lamp.
-        var lamp_at = LAMP;
-        if corner.world.x > HALF_WIDTH - 0.002 {
-            lamp_at = KITCHEN_LAMP;
-        }
+        let lamp_at = lamp_of(corner.world);
         let to = lamp_at - corner.world;
         let far = dot(to, to);
         var reach = 3.0 / (1.0 + 0.8 * far);
@@ -779,10 +799,7 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
         room *= select(1.0, 0.18, night());
         var glint = vec3<f32>(0.0);
         if lamp > 0.5 && indoors(corner.world) {
-            var lamp_at = LAMP;
-            if corner.world.x > HALF_WIDTH - 0.002 {
-                lamp_at = KITCHEN_LAMP;
-            }
+            let lamp_at = lamp_of(corner.world);
             let toward = max(dot(back, normalize(lamp_at - corner.world)), 0.0);
             glint = vec3<f32>(1.0, 0.75, 0.45) * pow(toward, 40.0) * 2.0;
             room += vec3<f32>(0.25, 0.18, 0.1);
@@ -813,10 +830,7 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
         var shone = vec3<f32>(1.0, 0.94, 0.84) * lit * select(0.7, 0.12, night())
             * pow(max(1.0 - pow(dot(along, half), 2.0), 0.0), 60.0) * pow(max(dot(normal, half), 0.0), 3.0);
         if lamp > 0.5 && indoors(corner.world) {
-            var lamp_at = LAMP;
-            if corner.world.x > HALF_WIDTH - 0.002 {
-                lamp_at = KITCHEN_LAMP;
-            }
+            let lamp_at = lamp_of(corner.world);
             let between = normalize(normalize(lamp_at - corner.world) - ray);
             shone += vec3<f32>(1.0, 0.72, 0.4) * pow(max(1.0 - pow(dot(along, between), 2.0), 0.0), 60.0)
                 * pow(max(dot(normal, between), 0.0), 3.0) * 0.8;
@@ -974,7 +988,7 @@ fn spill(p: vec3<f32>) -> vec3<f32> {
         vec3<f32>(-1.896, 1.4, 2.133),
         vec3<f32>(1.896, 1.4, 2.133),
         vec3<f32>(0.0, 1.1, -2.133),
-        vec3<f32>(-2.844, 1.4, 0.0),
+        vec3<f32>(-5.444, 1.4, 0.0),
         // The kitchen's front, end and back.
         vec3<f32>(3.694, 1.4, 1.75),
         vec3<f32>(5.444, 1.4, 0.0),

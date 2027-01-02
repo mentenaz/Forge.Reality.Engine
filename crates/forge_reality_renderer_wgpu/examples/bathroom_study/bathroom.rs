@@ -5,9 +5,9 @@
 use crate::pieces::{ball, lathe, tube};
 use crate::shapes::{Builder, Frame, V, Vertex, stuff};
 
-const WHITE: V = [0.74, 0.74, 0.71];
+pub const WHITE: V = [0.74, 0.74, 0.71];
 const NAVY: V = [0.022, 0.06, 0.13];
-const SAGE: V = [0.17, 0.27, 0.19];
+pub const SAGE: V = [0.17, 0.27, 0.19];
 const SILVER: V = [0.36, 0.44, 0.49];
 const BRASS: V = [0.72, 0.5, 0.17];
 const CHROME: V = [0.6, 0.62, 0.65];
@@ -181,7 +181,7 @@ fn towel(b: &mut Builder, [x, y, z]: V, half: f32, [front, back]: [f32; 2], colo
 }
 
 /// A roll-top bath on four feet, filled, with its taps at the left end.
-fn bath(b: &mut Builder, [x, z]: [f32; 2]) {
+pub fn bath(b: &mut Builder, [x, z]: [f32; 2]) {
     let half = [0.78, 0.36];
     let full = 2.7;
     // Painted outside, up to the roll of the rim.
@@ -262,7 +262,7 @@ fn bath(b: &mut Builder, [x, z]: [f32; 2]) {
 }
 
 /// A basin on a pedestal with two taps, its back to the wall.
-fn basin(b: &mut Builder, x: f32) {
+pub fn basin(b: &mut Builder, x: f32) {
     lathe(
         b,
         [x, 0.0, 0.2],
@@ -349,7 +349,7 @@ fn basin(b: &mut Builder, x: f32) {
 }
 
 /// A round glass in an oak frame, with a lamp to each side.
-fn mirror(b: &mut Builder, [x, y]: [f32; 2]) {
+pub fn mirror(b: &mut Builder, [x, y]: [f32; 2]) {
     b.ring([x, y, 0.022], [0.29, 0.335], 0.022, stuff::WOOD, OAK);
     b.ring([x, y, 0.012], [0.0, 0.292], 0.006, stuff::METAL, SILVER);
     // Two slants of light across the glass.
@@ -393,7 +393,7 @@ fn mirror(b: &mut Builder, [x, y]: [f32; 2]) {
 }
 
 /// A toilet with its cistern against the wall, the lid shut.
-fn toilet(b: &mut Builder, x: f32) {
+pub fn toilet(b: &mut Builder, x: f32) {
     let z = 0.43;
     vessel(
         b,
@@ -506,7 +506,7 @@ fn toilet(b: &mut Builder, x: f32) {
 }
 
 /// A ladder of warm bars on the wall, with towels over two of them.
-fn towel_rail(b: &mut Builder, x: f32) {
+pub fn towel_rail(b: &mut Builder, x: f32) {
     for side in [-0.24, 0.24] {
         b.rod(
             [x + side, 0.35, 0.07],
@@ -540,7 +540,7 @@ fn towel_rail(b: &mut Builder, x: f32) {
 }
 
 /// A shelf on two brackets with bottles, rolled towels and a candle.
-fn shelf(b: &mut Builder, [x, y]: [f32; 2], half: f32) {
+pub fn shelf(b: &mut Builder, [x, y]: [f32; 2], half: f32) {
     b.block([x, y, 0.09], [half, 0.016, 0.09], 0.006, stuff::WOOD, OAK);
     for side in [-1.0, 1.0] {
         let at = x + side * (half - 0.08);
@@ -581,42 +581,42 @@ fn shelf(b: &mut Builder, [x, y]: [f32; 2], half: f32) {
     candle(b, [x + half - 0.09, top, 0.11], 0.07);
 }
 
-/// The wall and its tiles, and a chequered floor before it.
-fn shell(b: &mut Builder) {
-    b.block(
-        [0.0, 1.25, WALL - 0.125],
-        [HALF, 1.25, 0.125],
-        0.0,
-        stuff::WALL,
-        [1.0; 3],
-    );
+/// A chequered floor over a stretch of x and of z.
+pub fn floor(b: &mut Builder, [left, right]: [f32; 2], [back, front]: [f32; 2]) {
     const TILE: f32 = 0.24;
-    let deep = -WALL + 0.25;
-    for i in 0..(2.0 * HALF / TILE).ceil() as usize {
-        for j in 0..(deep / TILE).ceil() as usize {
-            let from = [-HALF + i as f32 * TILE, WALL + j as f32 * TILE];
-            let to = [(from[0] + TILE).min(HALF), from[1] + TILE];
+    for i in 0..((right - left) / TILE).ceil() as usize {
+        for j in 0..((front - back) / TILE).ceil() as usize {
+            let from = [left + i as f32 * TILE, back + j as f32 * TILE];
+            let to = [(from[0] + TILE).min(right), (from[1] + TILE).min(front)];
             b.block(
                 [(from[0] + to[0]) / 2.0, 0.015, (from[1] + to[1]) / 2.0],
-                [(to[0] - from[0]) / 2.0 - 0.002, 0.015, TILE / 2.0 - 0.002],
+                [
+                    (to[0] - from[0]) / 2.0 - 0.002,
+                    0.015,
+                    (to[1] - from[1]) / 2.0 - 0.002,
+                ],
                 0.0,
                 stuff::SHINY,
                 if (i + j) % 2 == 0 { WHITE } else { BLACK },
             );
         }
     }
-    // White tiles laid brick-fashion, capped with a dark course.
+}
+
+/// White tiles laid brick-fashion on the face at `wall`, between two places
+/// along x and this many courses high, capped with a dark one.
+pub fn dado(b: &mut Builder, [left, right]: [f32; 2], wall: f32, courses: usize) {
     let (wide, high) = (0.2, 0.1);
-    for row in 0..12 {
-        let mut x = -HALF - if row % 2 == 1 { wide / 2.0 } else { 0.0 };
-        while x < HALF - 0.01 {
-            let (from, to) = (x.max(-HALF), (x + wide).min(HALF));
+    for row in 0..courses {
+        let mut x = left - if row % 2 == 1 { wide / 2.0 } else { 0.0 };
+        while x < right - 0.01 {
+            let (from, to) = (x.max(left), (x + wide).min(right));
             if to - from > 0.02 {
                 b.block(
                     [
                         (from + to) / 2.0,
                         0.03 + high * (row as f32 + 0.5),
-                        WALL + 0.004,
+                        wall + 0.004,
                     ],
                     [(to - from) / 2.0 - 0.0015, high / 2.0 - 0.0015, 0.005],
                     0.003,
@@ -628,12 +628,29 @@ fn shell(b: &mut Builder) {
         }
     }
     b.block(
-        [0.0, 1.255, WALL + 0.012],
-        [HALF, 0.025, 0.014],
+        [
+            (left + right) / 2.0,
+            0.055 + high * courses as f32,
+            wall + 0.012,
+        ],
+        [(right - left) / 2.0, 0.025, 0.014],
         0.01,
         stuff::SHINY,
         NAVY,
     );
+}
+
+/// The wall and its tiles, and a chequered floor before it.
+fn shell(b: &mut Builder) {
+    b.block(
+        [0.0, 1.25, WALL - 0.125],
+        [HALF, 1.25, 0.125],
+        0.0,
+        stuff::WALL,
+        [1.0; 3],
+    );
+    floor(b, [-HALF, HALF], [WALL, 0.25]);
+    dado(b, [-HALF, HALF], WALL, 12);
 }
 
 /// Everything that stands in the room, in a frame against its wall.

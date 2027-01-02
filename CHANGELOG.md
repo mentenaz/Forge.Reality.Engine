@@ -16,7 +16,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ### A bathroom study
 
-`--example bathroom_study` shows a bathroom built of triangles, to look at close to: a roll-top bath on brass feet with taps, water and froth; a basin on a pedestal under a round mirror and two lamps; a toilet with an oak seat; a ladder towel rail; a shelf of bottles, rolled towels and candles; tiled walls and a chequered floor. It is not yet in the cottage.
+`--example bathroom_study` shows a bathroom built of triangles, to look at close to: a roll-top bath on brass feet with taps, water and froth; a basin on a pedestal under a round mirror and two lamps; a toilet with an oak seat; a ladder towel rail; a shelf of bottles, rolled towels and candles; tiled walls and a chequered floor. In the cottage it is a room of its own on the left-hand end, with its own roof and lamp, behind a door from the living room that opens on a click; the small window there moved to the bathroom's end wall.
 
 ### Copper tumbler study
 

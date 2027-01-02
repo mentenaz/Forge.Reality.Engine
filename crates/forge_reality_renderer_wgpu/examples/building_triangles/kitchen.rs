@@ -9,6 +9,7 @@ use crate::larder;
 use crate::pieces;
 use crate::shapes::{Builder, V, stuff};
 use crate::walk::SOLIDS;
+use crate::washroom;
 
 const QUARRY: [V; 2] = [[0.32, 0.1, 0.05], [0.2, 0.07, 0.045]];
 
@@ -59,7 +60,7 @@ pub fn solids() -> Vec<[f32; 4]> {
     // The house's things, less its right-hand wall and its dining table.
     let mut all: Vec<[f32; 4]> = SOLIDS
         .into_iter()
-        .filter(|s| s[0] != right && s[0] != 1.5)
+        .filter(|s| s[0].abs() != right && s[0] != 1.5)
         .collect();
     let clear = DOORWAY - 0.035;
     for side in [-1.0, 1.0] {
@@ -82,6 +83,7 @@ pub fn solids() -> Vec<[f32; 4]> {
     all.push([(RUN + END) / 2.0, -DEEP + 0.32, (END - RUN) / 2.0, 0.32]);
     all.push([END - 0.53, DEEP - 0.32, 0.52, 0.32]);
     all.extend(larder::solids(HALF_WIDTH, END, DEEP));
+    all.extend(washroom::solids());
     all
 }
 
