@@ -40,6 +40,7 @@ fn main() -> anyhow::Result<()> {
         photo: vec![0; (size[0] * size[1] * 4) as usize],
         has_photo: false,
         painted: true,
+        steam: None,
         shine: mug.shine,
     })
 }

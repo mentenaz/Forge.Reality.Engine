@@ -57,6 +57,9 @@ pub struct Cup {
     pub long: f32,
     /// The radius at even steps from the mouth to the base.
     pub profile: [f32; RINGS],
+    /// How much of the length, at the bottom, curves in to the base, and how
+    /// far in it comes, as a radius. No length is a sharp edge.
+    pub foot: [f32; 2],
 }
 
 /// Steps in a cup's profile.
@@ -70,6 +73,7 @@ impl Cup {
             wide: MOUTH * size,
             narrow: narrow * size,
             long: long * size,
+            foot: [0.0; 2],
             profile: std::array::from_fn(|k| {
                 let share = k as f32 / (RINGS - 1) as f32;
                 (MOUTH + (narrow - MOUTH) * share) * size
@@ -81,7 +85,14 @@ impl Cup {
     pub fn radius(&self, along: f32) -> f32 {
         let at = along.clamp(0.0, 1.0) * (RINGS - 1) as f32;
         let k = (at as usize).min(RINGS - 2);
-        self.profile[k] + (self.profile[k + 1] - self.profile[k]) * (at - k as f32)
+        let side = self.profile[k] + (self.profile[k + 1] - self.profile[k]) * (at - k as f32);
+        let [length, inward] = self.foot;
+        if length <= 0.0 {
+            return side;
+        }
+        // A quarter of an ellipse, from the side round to under the base.
+        let down = ((along - (1.0 - length)) / length).clamp(0.0, 1.0);
+        side - inward * (1.0 - (1.0 - down * down).sqrt())
     }
 
     /// Two ways square to the axis and to each other.
@@ -101,7 +112,7 @@ impl Cup {
             add(self.mouth, scale(self.axis, along * self.long)),
             scale(out, radius),
         );
-        let step = 0.5 / (RINGS - 1) as f32;
+        let step = 1.0 / 80.0;
         let (above, below) = ((along - step).max(0.0), (along + step).min(1.0));
         let lean = (self.radius(below) - self.radius(above)) / ((below - above) * self.long);
         (at, unit(sub(out, scale(self.axis, lean))))

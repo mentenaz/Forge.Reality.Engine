@@ -76,6 +76,8 @@ struct Look {
     lens: [f32; 4],
     turned: [[f32; 4]; 3],
     shades: [[[f32; 4]; SHADES]; 2],
+    steam: [f32; 4],
+    rise: [f32; 4],
 }
 
 /// From the world to the screen, with the cups turned `yaw` and tipped `pitch`
@@ -120,6 +122,8 @@ fn screen(
 
 struct Study {
     stand: Stand,
+    steam: Option<([f32; 4], wgpu::RenderPipeline, wgpu::BindGroup)>,
+    started: std::time::Instant,
     material: Option<Material>,
     painted: bool,
     has_photo: bool,
@@ -314,6 +318,52 @@ impl Study {
                 },
             ],
         });
+        let steam = app.scene.steam.map(|from| {
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("steam"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("steam_vertex"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("steam_fragment"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                // Hidden by the cup, but hiding nothing itself.
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+            let bound = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("steam"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                }],
+            });
+            (from, pipeline, bound)
+        });
         let mesh = &app.scene.mesh;
         let corners = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cup_photo"),
@@ -323,6 +373,8 @@ impl Study {
         let targets = targets(&device, format, [configuration.width, configuration.height]);
         Ok(Self {
             stand: app.scene.stand,
+            steam,
+            started: std::time::Instant::now(),
             material: app.scene.material,
             painted: app.scene.painted,
             has_photo: app.scene.has_photo,
@@ -392,6 +444,11 @@ impl Study {
                 [turned[0][column], turned[1][column], turned[2][column], 0.0]
             }),
             shades: self.material.unwrap_or([[[0.0; 4]; SHADES]; 2]),
+            steam: self.steam.as_ref().map_or([0.0; 4], |(from, ..)| *from),
+            rise: {
+                let [x, y, z] = self.stand.upright;
+                [x, y, z, self.started.elapsed().as_secs_f32()]
+            },
         };
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&look));
@@ -430,10 +487,19 @@ impl Study {
             pass.set_bind_group(0, &self.bound, &[]);
             pass.set_vertex_buffer(0, self.corners.0.slice(..));
             pass.draw(0..self.corners.1, 0..1);
+            if let Some((_, pipeline, bound)) = &self.steam {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bound, &[]);
+                pass.draw(0..6, 0..1);
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         self.queue.present(frame);
+        // Steam keeps moving, so another frame is wanted.
+        if self.steam.is_some() {
+            self.window.request_redraw();
+        }
     }
 
     /// Whether the picture must be drawn again.
@@ -444,6 +510,8 @@ impl Study {
                 return false;
             }
             WindowEvent::Resized(size) => self.resize(size),
+            // Seen again after being covered: the steam goes on.
+            WindowEvent::Occluded(false) => {}
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -500,6 +568,8 @@ pub struct Scene {
     pub painted: bool,
     /// How strong the gloss added to the material is.
     pub shine: f32,
+    /// Where steam rises from, and how wide.
+    pub steam: Option<[f32; 4]>,
 }
 
 struct App {
@@ -550,7 +620,12 @@ pub struct Extra {
 }
 
 /// Paints the photo on the cups and shows them until the window is closed.
-pub fn run(photo: &Photo, cups: Vec<Cup>, extras: Vec<Extra>) -> anyhow::Result<()> {
+pub fn run(
+    photo: &Photo,
+    cups: Vec<Cup>,
+    extras: Vec<Extra>,
+    steam: Option<[f32; 4]>,
+) -> anyhow::Result<()> {
     anyhow::ensure!(!cups.is_empty(), "there are no cups to show");
     let middle = |i: usize| {
         cups.iter()
@@ -596,6 +671,7 @@ pub fn run(photo: &Photo, cups: Vec<Cup>, extras: Vec<Extra>) -> anyhow::Result<
         // painted; P shows the photo on it instead.
         painted: true,
         shine: 0.0,
+        steam,
     })
 }
 

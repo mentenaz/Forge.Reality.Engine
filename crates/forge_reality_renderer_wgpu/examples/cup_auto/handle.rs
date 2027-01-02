@@ -4,7 +4,7 @@
 
 use std::f32::consts::TAU;
 
-use crate::projection::{Cup, Photo, SIDE, THICK, Vertex, colour, focal};
+use crate::projection::{self, Cup, Photo, SIDE, THICK, Vertex, colour, focal};
 use crate::window::Extra;
 
 /// Steps round the bar.
@@ -42,6 +42,36 @@ impl Handle {
         let [x, y] = [to[0] - from[0], to[1] - from[1]];
         let long = x.hypot(y).max(1.0e-6);
         [-y / long, x / long]
+    }
+
+    /// Whether an end of the line is far enough into the cup that none of the
+    /// bar's end shows outside it.
+    fn is_home(&self, photo: &Photo, cup: &Cup, end: usize) -> bool {
+        let [far, down, radius] = self.in_cup(photo, cup)[end];
+        far.abs() + radius <= cup.radius((down / cup.long).clamp(0.0, 1.0))
+    }
+
+    /// Carries both ends on, level, until they are in the cup. Its outline in the picture is not quite where its side is,
+    /// most of all where that curves in, and an end would be left short.
+    pub fn join(&mut self, photo: &Photo, cup: &Cup) {
+        for first in [true, false] {
+            let end = |line: &[[f32; 2]]| if first { 0 } else { line.len() - 1 };
+            let i = end(&self.line);
+            // Level toward the cup: heading on downward would pass under it.
+            let axis = projection::project(cup.mouth, photo.size)[0];
+            let toward = (axis - self.line[i][0]).signum();
+            let half = self.half[i];
+            for _ in 0..photo.size[0] {
+                let i = end(&self.line);
+                if self.is_home(photo, cup, i) {
+                    break;
+                }
+                let at = [self.line[i][0] + toward * 2.0, self.line[i][1]];
+                let place = if first { 0 } else { self.line.len() };
+                self.line.insert(place, at);
+                self.half.insert(place, half);
+            }
+        }
     }
 
     /// Marks the handle's pixels in the photo, so that the cup behind is not

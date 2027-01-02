@@ -214,6 +214,7 @@ fn without_handle(inside: &[bool], [width, height]: [usize; 2]) -> (Vec<bool>, O
 /// way that does not run into the body.
 fn trace(
     apart: &Apart,
+    gone: &[bool],
     body: &[bool],
     sides: [usize; 2],
     side: f32,
@@ -269,7 +270,7 @@ fn trace(
         if at(point(inner + 2.0)).is_none_or(|i| body[i]) {
             continue;
         }
-        let Some(outer) = walk(inner, &|i| !apart.behind[i]) else {
+        let Some(outer) = walk(inner, &|i| !gone[i]) else {
             continue;
         };
         found.push((point((inner + outer) / 2.0), (outer - inner) / 2.0));
@@ -309,12 +310,12 @@ fn trace(
     }
     let mut line: Vec<[f32; 2]> = found.iter().map(|f| f.0).collect();
     // Each end is carried on, the way it was heading, into the body.
-    let into = |from: [f32; 2], behind: [f32; 2]| {
+    let into = |from: [f32; 2], behind: [f32; 2], rise: f32| {
         let [x, y] = [from[0] - behind[0], from[1] - behind[1]];
         let long = x.hypot(y).max(1.0e-6);
         // Never so steeply that it runs along the body instead.
         let toward = (side * x / long).min(-0.6);
-        let slope = (y / long).clamp(-0.8, 0.8);
+        let slope = (y / long).clamp(-rise, 0.3);
         let long = toward.hypot(slope);
         let mut at = from;
         for _ in 0..width {
@@ -325,12 +326,13 @@ fn trace(
         }
         at
     };
-    let first = into(line[0], line[5]);
-    let last = into(line[line.len() - 1], line[line.len() - 6]);
+    // The lower end may head any way; the upper goes in level, not up.
+    let first = into(line[0], line[5], 0.3);
+    let last = into(line[line.len() - 1], line[line.len() - 6], 0.0);
     line.insert(0, first);
     line.push(last);
     let mut line = evenly(&line, POINTS);
-    for _ in 0..6 {
+    for _ in 0..24 {
         line = (0..POINTS)
             .map(|i| {
                 let (a, b) = (line[i.saturating_sub(1)], line[(i + 1).min(POINTS - 1)]);
@@ -347,7 +349,7 @@ fn trace(
         .iter()
         .map(|&p| {
             let near = 1.0 - (clear(p) / (usual * 3.0)).clamp(0.0, 1.0);
-            usual * (1.0 + 0.35 * near * near)
+            usual * (1.0 + 0.25 * near * near)
         })
         .collect();
     Some((Handle { line, half }, hole))
@@ -448,14 +450,18 @@ fn cup([u, v, half, tip, roll, narrow, long]: [f32; 7], size: [u32; 2]) -> Cup {
     Cup::new(mouth, axis, 1.0, narrow, long)
 }
 
+/// Whether a cup's sides are straight.
+fn straight(cup: &Cup) -> bool {
+    (1..RINGS - 1).all(|k| {
+        let line = cup.wide + (cup.narrow - cup.wide) * k as f32 / (RINGS - 1) as f32;
+        (cup.profile[k] - line).abs() < 1.0e-5
+    })
+}
+
 /// The outline the camera would see of a cup: round both of its rims, and if
 /// its sides curve, round every step between.
 fn seen(cup: &Cup, size: [u32; 2]) -> Vec<P> {
-    let straight = (1..RINGS - 1).all(|k| {
-        let line = cup.wide + (cup.narrow - cup.wide) * k as f32 / (RINGS - 1) as f32;
-        (cup.profile[k] - line).abs() < 1.0e-5
-    });
-    let steps = if straight { 2 } else { RINGS };
+    let steps = if straight(cup) { 2 } else { RINGS };
     let rings = (0..steps).flat_map(|k| ring(cup, k as f32 / (steps - 1) as f32, size));
     hull(rings.collect())
 }
@@ -474,6 +480,44 @@ fn apart_by(cup: &Cup, marks: &[P], around: &[P], size: [u32; 2]) -> f32 {
     let there: f32 = marks.iter().map(|&p| away(p, &tried)).sum::<f32>() / marks.len() as f32;
     let back: f32 = tried.iter().map(|&p| away(p, around)).sum::<f32>() / tried.len() as f32;
     there + back
+}
+
+/// Replaces measured sides with the smooth curve nearest to them that only
+/// ever bellies out: how far they draw in from the mouth is made of a few
+/// powers of the depth, none taken away, the high ones rounding the foot.
+fn rounded(cup: &mut Cup) {
+    const POWERS: [i32; 4] = [1, 3, 6, 14];
+    let depth = |k: usize| k as f32 / (RINGS - 1) as f32;
+    let drawn_in: [f32; RINGS] = std::array::from_fn(|k| cup.wide - cup.profile[k]);
+    let mut amounts = [0.0_f32; POWERS.len()];
+    // Each amount in turn is made the best for the others, until they settle.
+    for _ in 0..2000 {
+        for (which, &power) in POWERS.iter().enumerate() {
+            let (mut with, mut own) = (0.0, 0.0);
+            for (k, &drawn) in drawn_in.iter().enumerate() {
+                let others: f32 = POWERS
+                    .iter()
+                    .zip(amounts)
+                    .enumerate()
+                    .filter(|&(other, _)| other != which)
+                    .map(|(_, (&p, amount))| amount * depth(k).powi(p))
+                    .sum();
+                let term = depth(k).powi(power);
+                with += term * (drawn - others);
+                own += term * term;
+            }
+            amounts[which] = (with / own).max(0.0);
+        }
+    }
+    for (k, radius) in cup.profile.iter_mut().enumerate() {
+        let drawn: f32 = POWERS
+            .iter()
+            .zip(amounts)
+            .map(|(&p, amount)| amount * depth(k).powi(p))
+            .sum();
+        *radius = (cup.wide - drawn).max(cup.wide * 0.15);
+    }
+    cup.narrow = cup.profile[RINGS - 1];
 }
 
 /// Curves a straight cup's sides until they follow the photo's, ring by ring,
@@ -513,13 +557,7 @@ fn bend(mut cup: Cup, body: &[bool], width: usize, size: [u32; 2]) -> Cup {
         let lowest = ring(&cup, 1.0, size).map(|p| p[1]).fold(f32::MIN, f32::max);
         cup.long += ((bottom + 1) as f32 - lowest) * pixel * 0.5;
     }
-    // A cup bellies out or runs straight; a dent or a ledge is a mismeasure.
-    for _ in 0..100 {
-        for k in 1..RINGS - 1 {
-            let chord = (cup.profile[k - 1] + cup.profile[k + 1]) / 2.0;
-            cup.profile[k] = cup.profile[k].max(chord);
-        }
-    }
+    rounded(&mut cup);
     cup
 }
 
@@ -686,7 +724,20 @@ pub fn find(photo: &mut Photo) -> anyhow::Result<Found> {
         pixel[3] = if behind { 0 } else { 255 };
     }
     let (body, lies) = without_handle(&apart.inside, sides);
-    let traced = lies.and_then(|(side, middle)| trace(&apart, &body, sides, side, middle));
+    // A checked background can be shut in between the handle and the body,
+    // where it was not reached. It is cleared before the handle is traced, so
+    // that it is not taken for part of it.
+    if let Some((side, middle)) = lies {
+        clear_checks(photo, &body, side, middle);
+    }
+    let gone: Vec<bool> = photo
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[3] == 0)
+        .collect();
+    let traced = lies.and_then(|(side, middle)| trace(&apart, &gone, &body, sides, side, middle));
     // What shows through a handle is background too, not to be painted with.
     let handle = traced.map(|(handle, hole)| {
         for i in hole {
@@ -694,11 +745,6 @@ pub fn find(photo: &mut Photo) -> anyhow::Result<Found> {
         }
         handle
     });
-    // A checked background can be shut in between the handle and the body,
-    // where it was not reached. Out past the body, its greys are cleared.
-    if let (Some(_), Some((side, middle))) = (&handle, lies) {
-        clear_checks(photo, &body, side, middle);
-    }
     // Only a side with a hole through it is a handle; anything else sticking
     // out stays, and is judged with the rest.
     let shape = if handle.is_some() {
@@ -793,6 +839,10 @@ pub fn find(photo: &mut Photo) -> anyhow::Result<Found> {
                 (found, off, least) = (curved, (outline / 2.0).sqrt(), all);
             }
         }
+    }
+    // A curved cup is rounded under too, which its outline hardly shows.
+    if !straight(&found) {
+        found.foot = [0.12, found.narrow * 0.2];
     }
     let allowed = if handle.is_some() {
         ALLOWED_MUG

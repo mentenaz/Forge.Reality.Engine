@@ -58,7 +58,7 @@ fn main() -> anyhow::Result<()> {
             pixel[3] = 0;
         }
     }
-    window::run(&photo, cups().to_vec(), Vec::new())
+    window::run(&photo, cups().to_vec(), Vec::new(), None)
 }
 
 #[cfg(test)]

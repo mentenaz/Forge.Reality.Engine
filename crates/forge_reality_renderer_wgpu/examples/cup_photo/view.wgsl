@@ -12,6 +12,10 @@ struct Look {
     turned: mat3x3<f32>,
     // A plain thing's colour by how far right it faces, outside then inside.
     shades: array<vec4<f32>, 64>,
+    // Where steam rises from, and how wide.
+    steam: vec4<f32>,
+    // The way up, and the seconds gone by.
+    rise: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> look: Look;
@@ -84,4 +88,47 @@ fn corner_fragment(corner: Corner) -> @location(0) vec4<f32> {
         return vec4<f32>(mix(taken, painted.rgb, look.lens.z), 1.0);
     }
     return vec4<f32>(mix(photographed, shaded, look.lens.z), 1.0);
+}
+
+// Steam: a sheet standing on the drink and turned to face the eye, with three
+// wandering strands drawn on it.
+struct Puff {
+    @builtin(position) position: vec4<f32>,
+    // Across from -1 to 1, and up from 0 to 1.
+    @location(0) at: vec2<f32>,
+}
+
+@vertex
+fn steam_vertex(@builtin(vertex_index) index: u32) -> Puff {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    let at = corners[index];
+    // Across the screen, as a way in the world before any turning.
+    let across = transpose(look.turned) * vec3<f32>(1.0, 0.0, 0.0);
+    let place = look.steam.xyz
+        + across * at.x * look.steam.w
+        + look.rise.xyz * at.y * look.steam.w * 1.25;
+    return Puff(look.screen * vec4<f32>(place, 1.0), at);
+}
+
+@fragment
+fn steam_fragment(puff: Puff) -> @location(0) vec4<f32> {
+    let time = look.rise.w;
+    let up = puff.at.y;
+    var thick = 0.0;
+    for (var i = 0; i < 3; i++) {
+        let n = f32(i);
+        let middle = (n - 1.0) * 0.28
+            + sin(up * 6.0 - time * 1.6 + n * 2.1) * (0.06 + 0.22 * up)
+            + sin(up * 13.0 - time * 2.7 + n * 4.3) * 0.07 * up;
+        let width = 0.05 + 0.11 * up;
+        let off = (puff.at.x - middle) / width;
+        let swell = 0.65 + 0.35 * sin(up * 10.0 - time * 3.1 + n * 1.7);
+        thick += exp(-off * off) * swell;
+    }
+    let fade = smoothstep(0.0, 0.18, up) * (1.0 - smoothstep(0.45, 1.0, up));
+    // A little grey, to show against white.
+    return vec4<f32>(vec3<f32>(0.62, 0.6, 0.58), clamp(thick * fade * 0.85, 0.0, 0.75));
 }

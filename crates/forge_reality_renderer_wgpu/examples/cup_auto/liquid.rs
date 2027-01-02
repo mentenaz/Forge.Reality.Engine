@@ -13,6 +13,9 @@ const LEVEL: f32 = 0.04;
 const ACROSS: usize = SIDE / 2;
 /// Steps from the middle of the surface to its edge.
 const RINGS_ACROSS: usize = 48;
+/// How open the surface must look, its height to its width, to be laid in as it
+/// is and not made into rings.
+const WELL_SEEN: f32 = 0.2;
 
 type V = [f32; 3];
 type P = [f32; 2];
@@ -46,9 +49,71 @@ fn within([x, y]: P, outline: &[P]) -> bool {
         .is_some()
 }
 
+/// What was found in the cup.
+pub struct Drink {
+    pub surface: Extra,
+    /// Where steam rises from, and how wide, if the photo showed any.
+    pub steam: Option<[f32; 4]>,
+}
+
+/// The light steam has, as the photo's values.
+const STEAM: f32 = 235.0;
+
+/// How much blue a colour has for its red: little for a brown drink.
+fn lean(c: &[u8; 4]) -> f32 {
+    f32::from(c[2]) / f32::from(c[0]).max(1.0)
+}
+
+/// Takes the veil of steam off a drink's colours, and gives the share of them it
+/// covered. Steam is near white, so it lifts the blue of a brown drink far
+/// above what is usual for its red. The veil is judged over a neighbourhood,
+/// which leaves the glints on bubbles alone.
+fn clear_steam(colours: &mut [[u8; 4]]) -> f32 {
+    let mut leans: Vec<f32> = colours.iter().step_by(7).map(lean).collect();
+    leans.sort_by(f32::total_cmp);
+    // Taken from the richer part, as steam may lie over half of it.
+    let usual = leans[leans.len() / 6];
+    // A milky drink is pale of itself, and would be taken for steam.
+    if usual > 0.4 {
+        return 0.0;
+    }
+    let veil: Vec<f32> = colours
+        .iter()
+        .map(|c| {
+            let clear = usual * f32::from(c[0]);
+            ((f32::from(c[2]) - clear) / (STEAM - clear) - 0.01).clamp(0.0, 0.8)
+        })
+        .collect();
+    const REACH: isize = 2;
+    let side = ACROSS as isize;
+    let blurred = |from: &[f32], step: [isize; 2]| -> Vec<f32> {
+        (0..side * side)
+            .map(|i| {
+                let (x, y) = (i % side, i / side);
+                let sum: f32 = (-REACH..=REACH)
+                    .map(|d| {
+                        let x = (x + d * step[0]).clamp(0, side - 1);
+                        let y = (y + d * step[1]).clamp(0, side - 1);
+                        from[(y * side + x) as usize]
+                    })
+                    .sum();
+                sum / (2 * REACH + 1) as f32
+            })
+            .collect()
+    };
+    let veil = blurred(&blurred(&veil, [1, 0]), [0, 1]);
+    for (colour, &veil) in colours.iter_mut().zip(&veil) {
+        for channel in colour.iter_mut().take(3) {
+            *channel =
+                ((f32::from(*channel) - veil * STEAM) / (1.0 - veil)).clamp(0.0, 255.0) as u8;
+        }
+    }
+    veil.iter().filter(|&&v| v > 0.12).count() as f32 / veil.len() as f32
+}
+
 /// The drink in the cup, if there seems to be one. Its pixels are marked in the
 /// photo, so that the inside of the cup is not painted with them.
-pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Extra> {
+pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Drink> {
     let [u, v] = cup.sides();
     let radius = cup.radius(LEVEL) - THICK;
     let centre: V = std::array::from_fn(|k| cup.mouth[k] + cup.axis[k] * LEVEL * cup.long);
@@ -101,16 +166,76 @@ pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Extra> {
             rings.last().copied().unwrap_or(middle.map(f32::from))
         });
     }
-    let small: Vec<[u8; 4]> = (0..ACROSS * ACROSS)
+    let flat: Vec<P> = (0..90)
+        .map(|i| {
+            let (sin, cos) = (i as f32 / 90.0 * TAU).sin_cos();
+            project(at(cos, sin), photo.size)
+        })
+        .collect();
+    let span = |k: usize| {
+        let values = flat.iter().map(|p| p[k]);
+        values.clone().fold(f32::MIN, f32::max) - values.fold(f32::MAX, f32::min)
+    };
+    // Seen well enough, the surface itself is laid in, bubbles and all.
+    let open = span(1) > span(0) * WELL_SEEN;
+    // Kept a little inside the mouth, since the fitted rim is a few pixels out.
+    let mouth_inner: Vec<P> = (0..90)
+        .map(|i| {
+            let angle = i as f32 / 90.0 * TAU;
+            project(cup.point(angle, 0.0, THICK + cup.wide * 0.05).0, photo.size)
+        })
+        .collect();
+    // At its edge a rich drink is kept clear of the pale wall of the cup.
+    let mut rich: Vec<f32> = (0..200)
+        .filter_map(|i| {
+            let far = 0.7 * ((i as f32 + 0.5) / 200.0).sqrt();
+            let (sin, cos) = (i as f32 * 2.4).sin_cos();
+            seen(photo, at(far * cos, far * sin)).map(|c| lean(&c))
+        })
+        .collect();
+    rich.sort_by(f32::total_cmp);
+    let rich = rich.get(rich.len() / 4).is_some_and(|&l| l < 0.4);
+    let clear = |x: f32, y: f32| {
+        let place = at(x, y);
+        within(project(place, photo.size), &mouth_inner)
+            .then(|| seen(photo, place))
+            .flatten()
+            .filter(|c| !rich || x.hypot(y) < 0.72 || lean(c) < 0.45)
+    };
+    let eye = [across[1], -across[0]];
+    let mut small: Vec<[u8; 4]> = (0..ACROSS * ACROSS)
         .map(|i| {
             let place = |n: usize| (n as f32 + 0.5) / ACROSS as f32 * 2.0 - 1.0;
-            let far = place(i % ACROSS).hypot(place(i / ACROSS)) / 0.93;
-            let at = far.min(1.0) * (RINGS_ACROSS - 1) as f32;
+            let [x, y] = [place(i % ACROSS), place(i / ACROSS)];
+            let out = x.hypot(y);
+            if open {
+                let [x, y] = [x / out.max(1.0), y / out.max(1.0)];
+                // What the near rim hides is taken from as far behind the
+                // middle, or from nearer in.
+                let toward = (x * eye[0] + y * eye[1]).max(0.0);
+                let behind = [x - 2.0 * toward * eye[0], y - 2.0 * toward * eye[1]];
+                // Past the edge of what is clear, the grain just inside it is
+                // mirrored outwards.
+                let mirrored = || {
+                    let back = (1.44 - x.hypot(y)) / x.hypot(y).max(1.0e-6);
+                    (back < 1.0).then(|| clear(x * back, y * back)).flatten()
+                };
+                return clear(x, y)
+                    .or_else(mirrored)
+                    .or_else(|| {
+                        (0..40)
+                            .map(|step| 0.96_f32.powi(step))
+                            .find_map(|share| clear(behind[0] * share, behind[1] * share))
+                    })
+                    .unwrap_or(middle);
+            }
+            let at = (out / 0.93).min(1.0) * (RINGS_ACROSS - 1) as f32;
             let k = (at as usize).min(RINGS_ACROSS - 2);
             let share = at - k as f32;
             std::array::from_fn(|c| (rings[k][c] + (rings[k + 1][c] - rings[k][c]) * share) as u8)
         })
         .collect();
+    let steamy = open && clear_steam(&mut small) > 0.02;
     let colours = (0..SIDE * SIDE * 2)
         .map(|i| {
             let (column, row) = (i % SIDE, i / SIDE);
@@ -120,12 +245,6 @@ pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Extra> {
 
     // The part of the photo that shows the surface is inside both the mouth
     // and the surface's own outline.
-    let flat: Vec<P> = (0..90)
-        .map(|i| {
-            let (sin, cos) = (i as f32 / 90.0 * TAU).sin_cos();
-            project(at(cos, sin), photo.size)
-        })
-        .collect();
     let mouth: Vec<P> = (0..90)
         .map(|i| {
             let angle = i as f32 / 90.0 * TAU;
@@ -144,8 +263,8 @@ pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Extra> {
     let corner = |x: f32, y: f32| Vertex {
         position: at(x, y),
         uv: [0.5 + x * 0.498, 0.5 + y * 0.498],
-        // From the photo's view it is the photo itself.
-        seen: 1.0,
+        // Steam in the photo must not come back from the front.
+        seen: if steamy { 0.0 } else { 1.0 },
         normal: [-cup.axis[0], -cup.axis[1], -cup.axis[2], 2.0],
     };
     let rim = |i: usize| {
@@ -155,5 +274,8 @@ pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Extra> {
     let corners = (0..ROUND)
         .flat_map(|i| [corner(0.0, 0.0), rim(i), rim(i + 1)])
         .collect();
-    Some(Extra { colours, corners })
+    Some(Drink {
+        surface: Extra { colours, corners },
+        steam: steamy.then(|| [centre[0], centre[1], centre[2], radius]),
+    })
 }

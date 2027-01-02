@@ -45,8 +45,9 @@ fn main() -> anyhow::Result<()> {
         found.off
     );
     let mut line = Vec::new();
-    let handle = found.handle.map(|handle| {
+    let handle = found.handle.map(|mut handle| {
         println!("and its handle");
+        handle.join(&photo, &found.cup);
         line = handle.in_cup(&photo, &found.cup);
         let built = handle.build(&photo, &found.cup);
         handle.mark(&mut photo);
@@ -54,11 +55,13 @@ fn main() -> anyhow::Result<()> {
     });
     let Some(file) = write else {
         let mut extras: Vec<_> = handle.into_iter().collect();
+        let mut steam = None;
         if let Some(drink) = liquid::find(&mut photo, &found.cup) {
             println!("with a drink in it");
-            extras.push(drink);
+            extras.push(drink.surface);
+            steam = drink.steam;
         }
-        return window::run(&photo, vec![found.cup], extras);
+        return window::run(&photo, vec![found.cup], extras, steam);
     };
     let material = projection::atlas(&photo, std::slice::from_ref(&found.cup))
         .1
