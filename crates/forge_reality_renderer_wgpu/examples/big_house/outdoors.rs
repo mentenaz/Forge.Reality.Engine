@@ -244,7 +244,7 @@ fn paths(b: &mut Builder) {
     // Along the porch from the drive to the front walk.
     walk(b, [7.3, 7.0], [-0.9, 7.0], 1.0);
     // From the porch step, round the left of the house, to the pool.
-    walk(b, [-2.2, 7.0], [-11.9, 7.0], 1.0);
+    walk(b, [-2.1, 7.0], [-11.9, 7.0], 1.0);
     walk(b, [-12.4, 7.5], [-12.4, -7.4], 1.0);
     walk(b, [-12.9, -7.8], [-6.6, -7.8], 1.0);
     // And from the back door.
