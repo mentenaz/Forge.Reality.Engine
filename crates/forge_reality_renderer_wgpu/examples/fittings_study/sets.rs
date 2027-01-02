@@ -532,9 +532,8 @@ fn mixer(b: &mut Builder, [x, y, z]: V, reach: f32, high: f32) {
     );
 }
 
-/// Three basins: a steel kitchen sink with two bowls and a drainer, a bowl
-/// standing on a wooden stand, and a basin on a pedestal.
-pub fn basins(b: &mut Builder) {
+/// The kitchen sink: two bowls and a draining board on their cupboard.
+pub fn sink(b: &mut Builder) {
     // The kitchen sink, its top made round the two bowls.
     let (left, right) = (-1.08, 0.14);
     carcase(b, [left, right], 0.66);
@@ -594,6 +593,12 @@ pub fn basins(b: &mut Builder) {
         steel(b, [x, high + 0.002, 0.33], [0.009, 0.004, 0.17], 0.004);
     }
     mixer(b, [-0.67, high, 0.075], 0.2, 0.26);
+}
+
+/// Three basins: a steel kitchen sink with two bowls and a drainer, a bowl
+/// standing on a wooden stand, and a basin on a pedestal.
+pub fn basins(b: &mut Builder) {
+    sink(b);
 
     // A bowl on an open wooden stand.
     let x = 0.43;

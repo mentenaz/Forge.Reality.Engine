@@ -14,6 +14,10 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### A big house
+
+`--example big_house` is a house on its own plot, built of triangles: three bedrooms, a washroom, a kitchen with ovens, fridge, sink, washing machine and an island, a lounge, a separate dining room and a garage with a car in it. Outside are a porch, a walk through the garden to a pool with loungers, a drive, lamps that light up at night, and a fence with a garden gate and a pair of drive gates. The pool mirrors the house, the fence and the sky in rippled water. Look on from above (drag, `WASD`, scroll; `C` takes the roof off) or walk about with `Tab`; doors and gates open with a click or `E`.
+
 ### A bathroom study
 
 `--example bathroom_study` shows a bathroom built of triangles, to look at close to: a roll-top bath on brass feet with taps, water and froth; a basin on a pedestal under a round mirror and two lamps; a toilet with an oak seat; a ladder towel rail; a shelf of bottles, rolled towels and candles; tiled walls and a chequered floor. In the cottage it is a room of its own on the left-hand end, with its own roof and lamp, behind a door from the living room that opens on a click; the small window there moved to the bathroom's end wall.

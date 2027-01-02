@@ -101,7 +101,10 @@ const SHADOW_REACH: f32 = 9.0;
 /// How many looks are taken across each pixel's edges.
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SHADER: &str = include_str!("cottage.wgsl");
+const SHADER: &str = concat!(
+    include_str!("cottage.wgsl"),
+    include_str!("cottage_rooms.wgsl")
+);
 
 /// The walls' finishes, brick first and then the plaster's colours.
 const WALLS: [&str; 7] = [

@@ -90,6 +90,8 @@ pub struct Walker {
     pub fixed: Vec<[f32; 4]>,
     /// What else is in the way, besides walls and furniture.
     pub blocked: Vec<[f32; 4]>,
+    /// Whether the cottage's own front and back doors stand in the way.
+    pub cottage_doors: bool,
     /// A door inside the house, if there is one.
     pub inner: Option<Inner>,
     stepped: Instant,
@@ -105,6 +107,7 @@ impl Default for Walker {
             held: HashSet::new(),
             fixed: SOLIDS.to_vec(),
             blocked: Vec::new(),
+            cottage_doors: true,
             inner: None,
             stepped: Instant::now(),
         }
@@ -195,7 +198,8 @@ impl Walker {
                 self.keep_from(nearest, BODY);
             }
             let inner = self.inner.map(|door| door.leaf(open));
-            for (from, to) in leaves(open).into_iter().chain(inner) {
+            let outer = self.cottage_doors.then(|| leaves(open));
+            for (from, to) in outer.into_iter().flatten().chain(inner) {
                 let along = [to[0] - from[0], to[1] - from[1]];
                 let length = along[0] * along[0] + along[1] * along[1];
                 let part = ((self.at[0] - from[0]) * along[0] + (self.at[1] - from[1]) * along[1])

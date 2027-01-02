@@ -47,6 +47,17 @@ impl Tiling {
         samples: u32,
         shadow_map: &wgpu::TextureView,
     ) -> Self {
+        Self::sighted(device, format, samples, shadow_map, 1.0)
+    }
+
+    /// The same, seeing clearly `sight` times as far.
+    pub fn sighted(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        shadow_map: &wgpu::TextureView,
+        sight: f32,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("tiling"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -106,6 +117,7 @@ impl Tiling {
             }),
         ];
         // Tiles are seen from either side, so nothing is culled.
+        let seen = [("SIGHT", f64::from(sight))];
         let pipeline = |layout: &wgpu::BindGroupLayout,
                         vertex: &str,
                         fragment: Option<&str>,
@@ -125,13 +137,19 @@ impl Tiling {
                     module: &shader,
                     entry_point: Some(vertex),
                     buffers,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &seen,
+                        ..Default::default()
+                    },
                 },
                 fragment: fragment.map(|entry| wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(entry),
                     targets: &targets,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &seen,
+                        ..Default::default()
+                    },
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {

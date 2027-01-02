@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What cottage.wgsl needs to know of the big house. Read after it, and after
+// the lists of rooms, lamps, lights and windows written out from plan.rs.
+
+const HAZE: vec2<f32> = vec2<f32>(60.0, 150.0);
+// The plaster is new.
+const WEAR: f32 = 0.0;
+
+// The room a place is in, counted from 0, or -1 out of doors.
+fn room_of(p: vec3<f32>) -> i32 {
+    var rooms = ROOM_FLOORS;
+    for (var i = 0; i < ROOM_COUNT; i++) {
+        let r = rooms[i];
+        if p.x > r.x - 0.07 && p.x < r.y + 0.07 && p.z > r.z - 0.07 && p.z < r.w + 0.07 {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn indoors(p: vec3<f32>) -> bool {
+    return room_of(p) >= 0;
+}
+
+fn lamp_of(p: vec3<f32>) -> vec3<f32> {
+    var lamps = ROOM_LAMPS;
+    let room = max(room_of(p), 0);
+    if room != PASSAGE && room != ENTRY && room != KITCHEN {
+        return lamps[room];
+    }
+    // These have several fittings between them: the nearest lights a place.
+    var fittings = FITTINGS;
+    var nearest = fittings[0];
+    for (var i = 1; i < FITTING_COUNT; i++) {
+        if distance(p.xz, fittings[i].xz) < distance(p.xz, nearest.xz) {
+            nearest = fittings[i];
+        }
+    }
+    return nearest;
+}
+
+fn streaked(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    return 0.0;
+}
+
+fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let room = room_of(p);
+    if room < 0 {
+        return 0.65 + 0.35 * smoothstep(0.0, 0.25, p.y + max(normal.y, 0.0));
+    }
+    var rooms = ROOM_FLOORS;
+    let r = rooms[room];
+    let within = vec2<f32>(min(p.x - r.x, r.y - p.x), min(p.z - r.z, r.w - p.z));
+    var open = 1.0;
+    // Under a ceiling the sky is only seen through the windows.
+    if view.sun.w > 0.5 && p.y < HEIGHT {
+        var windows = WINDOWS;
+        var near = 0.0;
+        for (var i = 0; i < WINDOW_COUNT; i++) {
+            near = max(near, 1.0 - smoothstep(0.4, 3.0, distance(p, windows[i])));
+        }
+        open = mix(0.38, 0.85, near);
+    }
+    if abs(normal.x) < 0.5 {
+        open *= 0.65 + 0.35 * smoothstep(0.0, 0.35, within.x);
+    }
+    if abs(normal.z) < 0.5 {
+        open *= 0.65 + 0.35 * smoothstep(0.0, 0.35, within.y);
+    }
+    return open;
+}
+
+// What the garden lights and the windows throw on the ground at night.
+fn spill(p: vec3<f32>) -> vec3<f32> {
+    var lights = LIGHTS;
+    var reach = 0.0;
+    for (var i = 0; i < LIGHT_COUNT; i++) {
+        let off = p - lights[i];
+        reach += 1.4 / (1.0 + 1.6 * dot(off, off));
+    }
+    var windows = WINDOWS;
+    for (var i = 0; i < WINDOW_COUNT; i++) {
+        let off = p - windows[i];
+        reach += 0.35 / (1.0 + 0.8 * dot(off, off));
+    }
+    return vec3<f32>(1.0, 0.66, 0.3) * reach * 2.2;
+}
+
+fn ground_surface(p: vec3<f32>) -> Surface {
+    let grass = cloudy(p.xz * 2.3) * 0.6 + grain(p.xz * 45.0) * 0.4;
+    return Surface(mix(vec3<f32>(0.035, 0.085, 0.016), vec3<f32>(0.13, 0.23, 0.045), grass), 0.0, vec2<f32>(0.0));
+}
+
+fn rug_surface(p: vec3<f32>) -> Surface {
+    let diamond = abs(fract(p.x / 0.34) - 0.5) + abs(fract(p.z / 0.34) - 0.5);
+    let rug = mix(vec3<f32>(0.24, 0.045, 0.04), vec3<f32>(0.5, 0.4, 0.25), step(abs(diamond - 0.4), 0.05));
+    return Surface(rug * (0.85 + 0.3 * grain(p.xz * 260.0)), 0.01, vec2<f32>(0.0));
+}

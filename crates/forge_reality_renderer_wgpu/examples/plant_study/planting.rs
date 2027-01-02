@@ -59,6 +59,20 @@ impl Planting {
         vertices: &[Vertex],
         batches: &[Batch],
     ) -> Self {
+        Self::sighted(device, format, samples, shadow_map, vertices, batches, 1.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// The same, seeing clearly `sight` times as far.
+    pub fn sighted(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        shadow_map: &wgpu::TextureView,
+        vertices: &[Vertex],
+        batches: &[Batch],
+        sight: f32,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("planting"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -104,6 +118,7 @@ impl Planting {
         ];
         let standing = wgpu::vertex_attr_array![6 => Float32x3, 7 => Float32, 8 => Float32];
         // Leaves are seen from both sides, so nothing is culled.
+        let seen = [("SIGHT", f64::from(sight))];
         let pipeline = |layout: &wgpu::BindGroupLayout,
                         vertex: &str,
                         fragment: &str,
@@ -133,13 +148,19 @@ impl Planting {
                             attributes: &standing,
                         }),
                     ],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &seen,
+                        ..Default::default()
+                    },
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fragment),
                     targets: if target.is_some() { &targets } else { &[] },
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &seen,
+                        ..Default::default()
+                    },
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -249,6 +270,14 @@ impl Planting {
     pub fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.shadow_pipeline);
         pass.set_bind_group(0, &self.plain, &[]);
+        self.draw_all(pass, self.shadowless);
+    }
+
+    /// All but what is too fine to show far off, as in a mirror.
+    #[allow(dead_code)] // Only the big house has a mirror.
+    pub fn draw_coarse(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.shaded, &[]);
         self.draw_all(pass, self.shadowless);
     }
 

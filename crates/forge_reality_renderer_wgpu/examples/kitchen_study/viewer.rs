@@ -19,7 +19,10 @@ use crate::legend;
 use crate::shapes::{V, Vertex, add, cross, dot, scale, unit};
 
 /// The shader is the cottage's, so the furniture looks the same in both.
-const SHADER: &str = include_str!("../building_triangles/cottage.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../building_triangles/cottage.wgsl"),
+    include_str!("../building_triangles/cottage_rooms.wgsl")
+);
 /// How wide an angle is seen, top to bottom.
 const FIELD: f32 = 0.55;
 const SUN: [f32; 2] = [0.45, 0.85];

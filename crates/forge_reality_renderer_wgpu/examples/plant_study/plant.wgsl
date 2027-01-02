@@ -3,6 +3,9 @@
 // drawn, a sun with a map of its shadows, light through the thin ones, and a
 // gentle wind.
 
+// How many times further than about the cottage things are seen clearly.
+override SIGHT: f32 = 1.0;
+
 struct Uniforms {
     // From the world to the screen, and to the sun's map of shadows.
     screen: mat4x4<f32>,
@@ -338,7 +341,7 @@ fn plant_fragment(corner: Corner) -> @location(0) vec4<f32> {
     } else {
         let away = length(corner.world - view.eye.xyz);
         let far_off = select(vec3<f32>(0.55, 0.68, 0.85), vec3<f32>(0.02, 0.03, 0.065), night);
-        color = mix(color, far_off, smoothstep(22.0, 55.0, away));
+        color = mix(color, far_off, smoothstep(22.0 * SIGHT, 55.0 * SIGHT, away));
     }
     return vec4<f32>(color / (1.0 + color * 0.22) * 1.12, 1.0);
 }

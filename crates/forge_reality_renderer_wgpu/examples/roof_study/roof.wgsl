@@ -2,6 +2,9 @@
 // Roof tiles: fired clay, split slate, cedar and concrete worked out on their
 // faces, weathered with age, under a sun with a map of its shadows.
 
+// How many times further than about the cottage things are seen clearly.
+override SIGHT: f32 = 1.0;
+
 struct Uniforms {
     // From the world to the screen, and to the sun's map of shadows.
     screen: mat4x4<f32>,
@@ -229,7 +232,7 @@ fn tile_fragment(corner: Corner) -> @location(0) vec4<f32> {
     let half = normalize(sun - ray);
     color += vec3<f32>(1.0, 0.94, 0.82) * what.shine * direct * select(1.0, 0.2, night) * pow(max(dot(normal, half), 0.0), 40.0);
     let away = length(corner.world - view.eye.xyz);
-    color = mix(color, sky(0.05), smoothstep(22.0, 55.0, away));
+    color = mix(color, sky(0.05), smoothstep(22.0 * SIGHT, 55.0 * SIGHT, away));
     return vec4<f32>(color / (1.0 + color * 0.22) * 1.12, 1.0);
 }
 
