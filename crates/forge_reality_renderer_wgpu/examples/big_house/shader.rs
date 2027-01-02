@@ -3,7 +3,9 @@
 
 use std::fmt::Write as _;
 
-use crate::plan::{DOOR_HIGH, FITTINGS, Fill, HOUSE, LIGHTS, RISE, ROOMS, WALLS, WICKS};
+use crate::plan::{
+    DOOR_HIGH, FITTINGS, Fill, HOUSE, LIGHTS, RISE, ROAD, ROOMS, STREET_LAMPS, WALLS, WICKS,
+};
 use crate::shapes::V;
 
 fn list(into: &mut String, name: &str, kind: &str, entries: impl Iterator<Item = String>) {
@@ -74,6 +76,19 @@ pub fn source() -> String {
         let at = room(name);
         let _ = writeln!(all, "const {}: i32 = {at};", name.to_uppercase());
     }
+    list(
+        &mut all,
+        "STREET_LAMPS",
+        "vec3<f32>",
+        STREET_LAMPS.iter().map(|&l| place(l)),
+    );
+    let _ = writeln!(
+        all,
+        "const STREET_LAMP_COUNT: i32 = {};",
+        STREET_LAMPS.len()
+    );
+    let [near, far] = ROAD;
+    let _ = writeln!(all, "const ROAD: vec2<f32> = vec2<f32>({near:?}, {far:?});");
     let windows: Vec<V> = WALLS
         .iter()
         .flat_map(|wall| {

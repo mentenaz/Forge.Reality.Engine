@@ -273,7 +273,7 @@ fn walk(b: &mut Builder, from: [f32; 2], to: [f32; 2], wide: f32) {
 
 fn paths(b: &mut Builder) {
     // The front gate to the porch.
-    walk(b, [-1.5, 11.9], [-1.5, 6.55], 1.2);
+    walk(b, [-1.5, 12.2], [-1.5, 6.55], 1.2);
     // Along the porch from the drive to the front walk.
     walk(b, [7.3, 7.0], [-0.9, 7.0], 1.0);
     // From the porch step, round the left of the house, to the pool.
@@ -283,7 +283,7 @@ fn paths(b: &mut Builder) {
     // The drive to the garage, in setts.
     let mut z = 4.1;
     let mut row = 0;
-    while z < 11.95 {
+    while z < 12.2 {
         let mut x: f32 = 7.3 - if row % 2 == 1 { 0.2 } else { 0.0 };
         while x < 10.7 {
             let tint = 0.8 + 0.4 * ((row * 5 + (x * 10.0) as usize) % 7) as f32 / 7.0;

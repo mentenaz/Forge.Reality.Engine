@@ -22,6 +22,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - The dining table is laid with wine glasses and tumblers, and its candles burn.
 - The bath is heaped with billowing foam, and a path runs from the drive to the front walk.
 - The house stands up on a stone base, with steps to the porch and the back door.
+- A street before the plot: a road, sidewalks on both sides, street lamps and the drive's crossing.
 
 ### A bathroom study
 

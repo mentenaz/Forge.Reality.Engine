@@ -105,10 +105,27 @@ fn spill(p: vec3<f32>) -> vec3<f32> {
         let off = p - windows[i];
         reach += 0.35 / (1.0 + 0.8 * dot(off, off));
     }
+    var street = STREET_LAMPS;
+    for (var i = 0; i < STREET_LAMP_COUNT; i++) {
+        let off = p - street[i];
+        // Thrown downward, and gone a good way off.
+        let flat_off = dot(off.xz, off.xz);
+        reach += 0.75 * (1.0 - smoothstep(0.0, 0.5, off.y)) / (1.0 + 0.09 * flat_off * flat_off / 4.0 + 0.1 * flat_off);
+    }
     return vec3<f32>(1.0, 0.66, 0.3) * reach * 2.2;
 }
 
 fn ground_surface(p: vec3<f32>) -> Surface {
+    if p.z > ROAD.x && p.z < ROAD.y {
+        // Asphalt: pale stones in dark tar, worn where wheels run.
+        let grit = grain(p.xz * 90.0);
+        let stones = step(0.72, grain(p.xz * 37.0));
+        let cloud = cloudy(p.xz * 0.7);
+        let lane = (p.z - ROAD.x) / (ROAD.y - ROAD.x);
+        let track = 1.0 - smoothstep(0.02, 0.09, abs(abs(fract(lane * 2.0) - 0.5) - 0.2));
+        let tar = vec3<f32>(0.028, 0.029, 0.032) * (0.7 + 0.6 * grit) * (0.8 + 0.4 * cloud) * (1.0 + 0.3 * track);
+        return Surface(tar + vec3<f32>(0.07, 0.065, 0.058) * stones, 0.06 + 0.06 * track, vec2<f32>(0.0));
+    }
     let grass = cloudy(p.xz * 2.3) * 0.6 + grain(p.xz * 45.0) * 0.4;
     return Surface(mix(vec3<f32>(0.035, 0.085, 0.016), vec3<f32>(0.13, 0.23, 0.045), grass), 0.0, vec2<f32>(0.0));
 }

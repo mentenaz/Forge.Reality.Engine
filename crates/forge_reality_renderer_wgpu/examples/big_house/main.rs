@@ -40,6 +40,7 @@ mod shader;
 #[allow(dead_code)]
 #[path = "../building_triangles/shapes.rs"]
 mod shapes;
+mod street;
 #[allow(dead_code)]
 #[path = "../roof_study/tiles.rs"]
 mod tiles;

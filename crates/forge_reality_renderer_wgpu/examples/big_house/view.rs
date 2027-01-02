@@ -28,6 +28,7 @@ use crate::{
     planting::{self, Planting},
     plants, shader,
     shapes::{Builder, V, Vertex, add, cross, dot, scale, sub, unit},
+    street,
     tiles::{self, Kind, SORTS},
     tiling::{self, Tiling},
     walk::{self, Walker},
@@ -850,7 +851,7 @@ impl Viewer {
         self.target[0] =
             (self.target[0] + (-sin * forward + cos * sideways) * by).clamp(-16.0, 16.0);
         self.target[2] =
-            (self.target[2] + (-cos * forward - sin * sideways) * by).clamp(-16.0, 16.0);
+            (self.target[2] + (-cos * forward - sin * sideways) * by).clamp(-16.0, 24.0);
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -1186,6 +1187,7 @@ impl Viewer {
                         let mut all = plan::solids();
                         all.extend(furniture::solids());
                         all.extend(outdoors::solids());
+                        all.extend(street::solids());
                         let mut walker = Walker::among(all);
                         walker.cottage_doors = false;
                         walker.at = ARRIVE;
@@ -1273,6 +1275,7 @@ fn build() -> (Builder, Builder) {
     house::build(&mut built, &mut roof);
     furniture::build(&mut built);
     outdoors::build(&mut built);
+    street::build(&mut built);
     (built, roof)
 }
 

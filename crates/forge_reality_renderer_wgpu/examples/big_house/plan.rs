@@ -53,6 +53,17 @@ pub const STEPS: [([f32; 4], f32); 4] = [
     ([5.0, 6.2, -6.3, -6.0], RISE * 2.0 / 3.0),
     ([5.0, 6.2, -6.6, -6.3], RISE / 3.0),
 ];
+/// The road before the plot, from its near side to its far one.
+pub const ROAD: [f32; 2] = [14.4, 20.4];
+/// The heads of the street lamps, which hang over the road.
+pub const STREET_LAMPS: [V; 6] = [
+    [-17.0, 4.2, 14.8],
+    [-5.0, 4.2, 14.8],
+    [5.0, 4.2, 14.8],
+    [17.0, 4.2, 14.8],
+    [-11.0, 4.2, 20.0],
+    [11.0, 4.2, 20.0],
+];
 /// How high the walls are, and how thick outside and in.
 pub const HEIGHT: f32 = 2.61;
 pub const OUTER: f32 = 0.2;
@@ -427,7 +438,7 @@ mod tests {
         let mut next = VecDeque::from([(square(from[0]), square(from[1]))]);
         while let Some((i, j)) = next.pop_front() {
             let (x, z) = (i as f32 * STEP, j as f32 * STEP);
-            let outside = x.abs() > 16.0 || z.abs() > 16.0;
+            let outside = x.abs() > 16.0 || !(-16.0..24.0).contains(&z);
             let met = blocked
                 .iter()
                 .any(|&[bx, bz, w, d]| (x - bx).abs() < w + BODY && (z - bz).abs() < d + BODY);
@@ -484,11 +495,22 @@ mod tests {
     }
 
     #[test]
+    fn the_street_is_walked_to_through_the_gate_and_across() {
+        let mut blocked = solids();
+        blocked.extend(crate::street::solids());
+        let seen = reached([-1.5, 10.0], &blocked);
+        // The near sidewalk and the far one.
+        assert!(holds(&seen, [-2.0, -1.0, 13.0, 14.0]));
+        assert!(holds(&seen, [-2.0, -1.0, 21.0, 22.0]));
+    }
+
+    #[test]
     fn the_furniture_and_plants_leave_every_room_and_the_pool_side_reachable() {
         let mut blocked = solids();
         blocked.extend(crate::furniture::solids());
         blocked.extend(crate::outdoors::solids());
         blocked.extend(crate::garden::solids(&crate::plants::build()));
+        blocked.extend(crate::street::solids());
         let seen = reached([-1.5, 13.6], &blocked);
         for room in &ROOMS {
             assert!(holds(&seen, room.floor), "{} cannot be got into", room.name);
