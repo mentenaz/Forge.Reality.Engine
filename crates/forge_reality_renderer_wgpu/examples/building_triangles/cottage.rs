@@ -686,8 +686,15 @@ fn coffee_table(b: &mut Builder) {
         stuff::SHINY,
         [0.07, 0.17, 0.03],
     );
-    // The mug the engine drafted from a photo.
-    engine_mug::stand(b, [-0.28, 0.414, 0.08]);
+    // Mugs the engine drafted from a photo: one as it was, one glazed blue.
+    engine_mug::stand(b, [-0.28, 0.414, 0.08], 0.0, None, engine_mug::COFFEE);
+    engine_mug::stand(
+        b,
+        [0.4, 0.414, 0.16],
+        -0.7,
+        Some([0.05, 0.12, 0.27]),
+        engine_mug::TEA,
+    );
 }
 
 fn armchair(b: &mut Builder) {
@@ -782,6 +789,26 @@ fn dining_table(b: &mut Builder, at: Frame) {
         stuff::SHINY,
         [0.42, 0.15, 0.065],
     );
+    // Breakfast for three.
+    for (x, z, turn, glaze, drink) in [
+        (
+            -0.4,
+            0.27,
+            2.6,
+            Some([0.36, 0.06, 0.035]),
+            engine_mug::MILKY,
+        ),
+        (0.38, 0.25, 0.5, None, engine_mug::CHOCOLATE),
+        (
+            0.36,
+            -0.27,
+            -0.4,
+            Some([0.16, 0.26, 0.12]),
+            engine_mug::COFFEE,
+        ),
+    ] {
+        engine_mug::stand(b, [x, 0.762, z], turn, glaze, drink);
+    }
     for x in [-0.36, 0.36] {
         for (z, turn) in [(0.55, std::f32::consts::PI), (-0.55, 0.0)] {
             b.frame = Some(at.turned([x, 0.0, z], turn));
