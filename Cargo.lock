@@ -1704,9 +1704,11 @@ dependencies = [
  "forge-reality-engine",
  "image",
  "naga 30.0.0",
+ "png",
  "pollster 0.4.0",
  "wgpu 30.0.0",
  "winit",
+ "zune-jpeg",
 ]
 
 [[package]]

@@ -23,6 +23,8 @@ pub mod stuff {
     /// Brushed stainless steel, its grain running level.
     #[allow(dead_code)] // Only the fittings study has steel.
     pub const STEEL: u32 = 16;
+    #[allow(dead_code)] // Only the cup study has copper this bright.
+    pub const COPPER: u32 = 17;
 }
 
 #[repr(C)]

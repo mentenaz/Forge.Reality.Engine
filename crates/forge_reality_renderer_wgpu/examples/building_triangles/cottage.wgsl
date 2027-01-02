@@ -41,6 +41,7 @@ const BULB: u32 = 13u;
 const METAL: u32 = 14u;
 const ENAMEL: u32 = 15u;
 const STEEL: u32 = 16u;
+const COPPER: u32 = 17u;
 // Where the bulb of the lamp over the table hangs.
 const LAMP: vec3<f32> = vec3<f32>(1.15, 2.02, 0.2);
 
@@ -349,6 +350,9 @@ fn surface(corner: Corner) -> Surface {
             let grain = brushed(p, n, corner.world);
             return Surface(color * 0.2 * (1.0 + grain * 0.5), 0.0, vec2<f32>(0.0));
         }
+        case 17u: {
+            return Surface(color * 0.05, 0.25, vec2<f32>(0.0));
+        }
         case 15u: {
             return Surface(color * (0.96 + 0.08 * cloudy((p.xy + p.z) * 25.0)), 0.6, vec2<f32>(0.0));
         }
@@ -648,6 +652,22 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     }
     // Metal and glaze mirror the room: dark floor, pale walls and the bright
     // of the windows, and the lamp where it is lit.
+    if corner.look == COPPER {
+        // Polished copper mirrors a white studio: a pale floor and ceiling, and
+        // upright bands of light and dark round about.
+        let back = reflect(ray, normal);
+        let turn = atan2(back.x, back.z);
+        let band = 0.12 + 1.1 * smoothstep(0.25, 0.8, 0.5 + 0.5 * sin(turn * 3.0 + 0.6))
+            + 0.6 * pow(0.5 + 0.5 * sin(turn * 7.0 + 2.0), 6.0);
+        var room = mix(0.45, 0.85, smoothstep(-0.6, 0.6, back.y)) * band;
+        room *= select(1.0, 0.18, night());
+        let facing = clamp(-dot(ray, normal), 0.0, 1.0);
+        color += corner.color * room + vec3<f32>(0.5, 0.42, 0.36) * pow(1.0 - facing, 4.0) * room;
+        if lamp > 0.5 && indoors(corner.world) {
+            let toward = max(dot(back, normalize(KITCHEN_LAMP - corner.world)), 0.0);
+            color += corner.color * vec3<f32>(1.0, 0.75, 0.45) * pow(toward, 30.0) * 2.0;
+        }
+    }
     if corner.look == METAL || corner.look == ENAMEL {
         let back = reflect(ray, normal);
         var room = mix(vec3<f32>(0.1, 0.06, 0.035), vec3<f32>(0.6, 0.55, 0.47), smoothstep(-0.35, 0.35, back.y));

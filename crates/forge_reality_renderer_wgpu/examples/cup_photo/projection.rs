@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Where the two cups of one particular photo stand, and how its pixels are
+//! painted onto them.
+//!
+//! Everything is in the photo's camera: the eye at the origin looking along
+//! -z, x right and y up. The places were solved from points marked on the rims
+//! and sides in the photo, so they suit that photo alone.
+
+use std::f32::consts::{PI, TAU};
+
+/// The focal length in pixels taken for a photo of this size: a long lens, as
+/// pictures of goods are taken with.
+pub fn focal(size: [u32; 2]) -> f32 {
+    3.0 * size[0].max(size[1]) as f32
+}
+
+/// The radius at the mouth before a cup is scaled.
+pub const MOUTH: f32 = 0.34;
+const THICK: f32 = 0.008;
+/// Texels round and along each surface; two cups, outside and in, fill the
+/// square atlas.
+pub const SIDE: usize = 1024;
+
+type V = [f32; 3];
+
+fn add(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+fn sub(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn scale(a: V, by: f32) -> V {
+    a.map(|v| v * by)
+}
+fn dot(a: V, b: V) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn unit(a: V) -> V {
+    scale(a, 1.0 / dot(a, a).sqrt().max(1.0e-9))
+}
+
+/// A tapered cup: the middle of its mouth, the way from there to its base, and
+/// its radii and length.
+#[derive(Clone, Copy, Debug)]
+pub struct Cup {
+    pub mouth: V,
+    pub axis: V,
+    pub wide: f32,
+    pub narrow: f32,
+    pub long: f32,
+}
+
+impl Cup {
+    pub fn new(mouth: V, axis: V, size: f32, narrow: f32, long: f32) -> Self {
+        Self {
+            mouth,
+            axis: unit(axis),
+            wide: MOUTH * size,
+            narrow: narrow * size,
+            long: long * size,
+        }
+    }
+
+    /// Two ways square to the axis and to each other.
+    fn sides(&self) -> [V; 2] {
+        let u = unit(cross(self.axis, [0.0, 0.0, 1.0]));
+        [u, cross(self.axis, u)]
+    }
+
+    /// The place at an angle round and a share of the way from mouth to base,
+    /// `inset` inside the outer face, and the way out from there.
+    pub fn point(&self, angle: f32, along: f32, inset: f32) -> (V, V) {
+        let [u, v] = self.sides();
+        let (sin, cos) = angle.sin_cos();
+        let out = add(scale(u, cos), scale(v, sin));
+        let radius = self.wide + (self.narrow - self.wide) * along - inset;
+        let at = add(
+            add(self.mouth, scale(self.axis, along * self.long)),
+            scale(out, radius),
+        );
+        let lean = (self.narrow - self.wide) / self.long;
+        (at, unit(sub(out, scale(self.axis, lean))))
+    }
+
+    /// Whether the wall or the base comes between the eye and a place.
+    pub fn hides(&self, place: V) -> bool {
+        const NEAR: f32 = 0.995;
+        let from = scale(self.mouth, -1.0);
+        let (h0, hd) = (dot(from, self.axis), dot(place, self.axis));
+        // The base.
+        if hd.abs() > 1.0e-6 {
+            let t = (self.long - h0) / hd;
+            if t > 0.0 && t < NEAR {
+                let off = sub(add(from, scale(place, t)), scale(self.axis, self.long));
+                if dot(off, off) < self.narrow * self.narrow {
+                    return true;
+                }
+            }
+        }
+        // The wall, where the distance from the axis is the radius there.
+        let w0 = sub(from, scale(self.axis, h0));
+        let wd = sub(place, scale(self.axis, hd));
+        let lean = (self.narrow - self.wide) / self.long;
+        let r0 = self.wide + lean * h0;
+        let a = dot(wd, wd) - lean * lean * hd * hd;
+        let b = 2.0 * (dot(w0, wd) - lean * hd * r0);
+        let c = dot(w0, w0) - r0 * r0;
+        let under = b * b - 4.0 * a * c;
+        if a.abs() < 1.0e-9 || under < 0.0 {
+            return false;
+        }
+        [-1.0, 1.0].iter().any(|sign| {
+            let t = (-b + sign * under.sqrt()) / (2.0 * a);
+            let h = h0 + t * hd;
+            t > 0.0 && t < NEAR && h > 0.0 && h < self.long
+        })
+    }
+}
+
+/// Where a place falls in the photo, in pixels from its top left.
+pub fn project([x, y, z]: V, size: [u32; 2]) -> [f32; 2] {
+    let focal = focal(size);
+    [
+        size[0] as f32 / 2.0 - focal * x / z,
+        size[1] as f32 / 2.0 + focal * y / z,
+    ]
+}
+
+/// A photo, four bytes a pixel, top row first.
+pub struct Photo {
+    pub size: [u32; 2],
+    pub rgba: Vec<u8>,
+}
+
+/// The photo's colour there, unless that is off it or on what is behind, which
+/// is marked as clear.
+pub fn colour(photo: &Photo, [x, y]: [f32; 2]) -> Option<[u8; 4]> {
+    let [width, height] = photo.size.map(|side| side as usize);
+    let (x, y) = (x - 0.5, y - 0.5);
+    if !(0.0..(width - 1) as f32).contains(&x) || !(0.0..(height - 1) as f32).contains(&y) {
+        return None;
+    }
+    let (left, top) = (x as usize, y as usize);
+    let (fx, fy) = (x.fract(), y.fract());
+    let nearest = (y.round() as usize) * width + x.round() as usize;
+    if photo.rgba[nearest * 4 + 3] < 128 {
+        return None;
+    }
+    let mut out = [255; 4];
+    for (channel, value) in out.iter_mut().take(3).enumerate() {
+        let at = |dx, dy| f32::from(photo.rgba[((top + dy) * width + left + dx) * 4 + channel]);
+        let upper = at(0, 0) + (at(1, 0) - at(0, 0)) * fx;
+        let lower = at(0, 1) + (at(1, 1) - at(0, 1)) * fx;
+        *value = (upper + (lower - upper) * fy) as u8;
+    }
+    Some(out)
+}
+
+/// Walks out both ways from a texel that has none to what is seen, and tiles
+/// the gap with that, back and forth, so that the hammering carries on into it
+/// without being stretched.
+fn borrow(
+    line: impl Fn(usize) -> Option<[u8; 4]>,
+    at: usize,
+    long: usize,
+    wraps: bool,
+) -> Option<[u8; 4]> {
+    /// The most of what is seen that is gone over.
+    const PATCH: usize = 160;
+    const SKIP: usize = 24;
+    let step = |from: usize, by: isize| {
+        let to = from as isize + by;
+        if wraps {
+            Some(to.rem_euclid(long as isize) as usize)
+        } else {
+            (0..long as isize).contains(&to).then_some(to as usize)
+        }
+    };
+    let seen = |place: Option<usize>| place.and_then(&line);
+    for far in 1..long {
+        for way in [-1_isize, 1] {
+            let Some(edge) = step(at, way * far as isize) else {
+                continue;
+            };
+            if line(edge).is_none() {
+                continue;
+            }
+            // Step in past the very edge, where the shine of a rim is.
+            let edge = (1..=SKIP)
+                .rev()
+                .find_map(|k| step(edge, way * k as isize).filter(|&to| line(to).is_some()))
+                .unwrap_or(edge);
+            let run = (0..PATCH)
+                .take_while(|&k| seen(step(edge, way * k as isize)).is_some())
+                .count();
+            let mut back = (far - 1) % (2 * run);
+            if back >= run {
+                back = 2 * run - 1 - back;
+            }
+            return seen(step(edge, way * back as isize));
+        }
+    }
+    None
+}
+
+/// Paints one surface of one cup: what the camera saw, and the rest borrowed.
+fn surface(photo: &Photo, cups: &[Cup], which: usize, inner: bool) -> Vec<[u8; 4]> {
+    let cup = &cups[which];
+    let facing = if inner { -1.0 } else { 1.0 };
+    let inset = if inner { THICK } else { 0.0 };
+    let angle = |column: usize| (column as f32 + 0.5) / SIDE as f32 * TAU;
+    let seen: Vec<Option<[u8; 4]>> = (0..SIDE * SIDE)
+        .map(|i| {
+            let along = (i / SIDE) as f32 / (SIDE - 1) as f32;
+            let (place, out) = cup.point(angle(i % SIDE), along, inset);
+            let toward = facing * -dot(out, unit(place));
+            // The rim itself shines far brighter than the inside below it.
+            if toward < 0.1 || (inner && along < 0.03) || cup.hides(place) {
+                return None;
+            }
+            // Keep well clear of the other cup's edge, which the places do not
+            // follow to the pixel.
+            let margin = 14.0 * -place[2] / focal(photo.size);
+            let near = [
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [-1.0, 0.0],
+                [0.0, 1.0],
+                [0.0, -1.0],
+                [0.7, 0.7],
+                [-0.7, 0.7],
+                [0.7, -0.7],
+                [-0.7, -0.7],
+            ];
+            let beside = cups.iter().enumerate().filter(|&(i, _)| i != which);
+            if beside.into_iter().any(|(_, other)| {
+                near.iter()
+                    .any(|[x, y]| other.hides(add(place, [x * margin, y * margin, 0.0])))
+            }) {
+                return None;
+            }
+            colour(photo, project(place, photo.size))
+        })
+        .collect();
+
+    // First from higher or lower, which keeps the upright streaks.
+    let mut filled = seen.clone();
+    for column in 0..SIDE {
+        for row in 0..SIDE {
+            if filled[row * SIDE + column].is_none() {
+                filled[row * SIDE + column] = borrow(|r| seen[r * SIDE + column], row, SIDE, false);
+            }
+        }
+    }
+    // A column never seen is a back: mirror the front onto it.
+    let [u, v] = cup.sides();
+    let eye = scale(cup.mouth, -1.0);
+    let front = dot(eye, v).atan2(dot(eye, u)) + if inner { PI } else { 0.0 };
+    for row in 0..SIDE {
+        let line: Vec<Option<[u8; 4]>> = filled[row * SIDE..(row + 1) * SIDE].to_vec();
+        for column in 0..SIDE {
+            if line[column].is_none() {
+                let off = (angle(column) - front + PI).rem_euclid(TAU) - PI;
+                let mirrored = front + off.signum() * (PI - off.abs());
+                let from = (mirrored.rem_euclid(TAU) / TAU * SIDE as f32) as usize % SIDE;
+                filled[row * SIDE + column] =
+                    line[from].or_else(|| borrow(|c| line[c], column, SIDE, true));
+            }
+        }
+    }
+    // What nothing reaches takes the middling colour of what was seen.
+    let count = seen.iter().flatten().count().max(1);
+    let middling = std::array::from_fn(|k| {
+        let sum: usize = seen.iter().flatten().map(|c| usize::from(c[k])).sum();
+        (sum / count) as u8
+    });
+    filled.into_iter().map(|c| c.unwrap_or(middling)).collect()
+}
+
+/// The atlas of all the surfaces: the cups side by side, the outsides above
+/// the insides.
+pub fn atlas(photo: &Photo, cups: &[Cup]) -> Vec<u8> {
+    let wide = SIDE * cups.len();
+    let mut atlas = vec![0; wide * SIDE * 8];
+    for which in 0..cups.len() {
+        for inner in [false, true] {
+            let painted = surface(photo, cups, which, inner);
+            for (row, line) in painted.chunks(SIDE).enumerate() {
+                let start = ((usize::from(inner) * SIDE + row) * wide + which * SIDE) * 4;
+                atlas[start..start + SIDE * 4].copy_from_slice(line.as_flattened());
+            }
+        }
+    }
+    atlas
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex {
+    pub position: V,
+    pub uv: [f32; 2],
+}
+
+/// The triangles of both cups: outside, inside, the lip and the base.
+pub fn mesh(cups: &[Cup]) -> Vec<Vertex> {
+    const AROUND: usize = 240;
+    const ALONG: usize = 60;
+    let mut out = Vec::new();
+    for (which, cup) in cups.iter().enumerate() {
+        let angle = |i: usize| i as f32 / AROUND as f32 * TAU;
+        // The place in this cup's quarter, kept half a texel inside it.
+        let uv = |i: usize, along: f32, inner: bool| {
+            let half = 0.5 / SIDE as f32;
+            let inside = |t: f32| half + t.clamp(0.0, 1.0) * (1.0 - 2.0 * half);
+            [
+                (which as f32 + inside(i as f32 / AROUND as f32)) / cups.len() as f32,
+                (f32::from(u8::from(inner)) + inside(along)) / 2.0,
+            ]
+        };
+        let corner = |i: usize, along: f32, inner: bool| Vertex {
+            position: cup
+                .point(angle(i), along, if inner { THICK } else { 0.0 })
+                .0,
+            uv: uv(i, along, inner),
+        };
+        let mut quad = |[a, b, c, d]: [Vertex; 4]| out.extend([a, b, c, a, c, d]);
+        for i in 0..AROUND {
+            for j in 0..ALONG {
+                let [from, to] = [j, j + 1].map(|j| j as f32 / ALONG as f32);
+                for inner in [false, true] {
+                    quad([
+                        corner(i, from, inner),
+                        corner(i + 1, from, inner),
+                        corner(i + 1, to, inner),
+                        corner(i, to, inner),
+                    ]);
+                }
+            }
+            // The lip takes the colour of the top of the outside.
+            let lip = |i: usize, inset: f32| Vertex {
+                position: cup.point(angle(i), 0.0, inset).0,
+                uv: uv(i, 0.004, false),
+            };
+            quad([
+                lip(i, 0.0),
+                lip(i + 1, 0.0),
+                lip(i + 1, THICK),
+                lip(i, THICK),
+            ]);
+        }
+        // The base takes a flat patch of the front of the outside.
+        let [u, v] = cup.sides();
+        let eye = scale(cup.mouth, -1.0);
+        let front = dot(eye, v).atan2(dot(eye, u)).rem_euclid(TAU) / TAU;
+        let centre = add(cup.mouth, scale(cup.axis, cup.long));
+        let flat = |at: V| {
+            let off = sub(at, centre);
+            let [x, y] = [u, v].map(|way| dot(off, way) / cup.narrow);
+            let column = front.clamp(0.15, 0.85) + x * 0.14;
+            let row = 0.55 + y * 0.2;
+            Vertex {
+                position: at,
+                uv: [(which as f32 + column) / cups.len() as f32, row / 2.0],
+            }
+        };
+        for i in 0..AROUND {
+            let rim = |i: usize| flat(cup.point(angle(i), 1.0, 0.0).0);
+            out.extend([flat(centre), rim(i), rim(i + 1)]);
+        }
+    }
+    out
+}

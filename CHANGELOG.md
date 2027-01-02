@@ -14,6 +14,16 @@ has been published to crates.io: `forge-reality-engine-demo` and
 
 ## [Unreleased]
 
+### Copper tumbler study
+
+`--example cup_study` shows two hammered copper tumblers, one standing and one
+on its side, to look round in 3D.
+
+`--example cup_photo -- <cups.png>` paints one particular photo of such cups,
+kept outside the repository, onto 3D shapes to look round.
+`--example cup_auto -- <cup.png or .jpg>` does it for a photo of any one upright
+tapered cup on white, finding the cup by itself, and a mug's handle.
+
 ### A fuller cottage kitchen
 
 The cottage kitchen of `building_triangles` now has a dresser of plates and

@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A mug's handle, seen from the side: its middle line traced round the hole in
+//! it, made into a bent bar in the plane through the cup's upright.
+
+use std::f32::consts::TAU;
+
+use crate::projection::{Cup, Photo, SIDE, Vertex, colour, focal};
+use crate::window::Extra;
+
+/// Steps round the bar.
+const ROUND: usize = 24;
+
+type V = [f32; 3];
+
+/// The middle line of a handle in the picture, and half its thickness along it,
+/// both in pixels.
+pub struct Handle {
+    pub line: Vec<[f32; 2]>,
+    pub half: Vec<f32>,
+}
+
+impl Handle {
+    /// The way across the bar, in the picture, at a point of its line.
+    fn across(&self, i: usize) -> [f32; 2] {
+        let from = self.line[i.saturating_sub(1)];
+        let to = self.line[(i + 1).min(self.line.len() - 1)];
+        let [x, y] = [to[0] - from[0], to[1] - from[1]];
+        let long = x.hypot(y).max(1.0e-6);
+        [-y / long, x / long]
+    }
+
+    /// The handle's triangles and colours. The camera saw one side of it; the
+    /// other is given the same.
+    pub fn build(&self, photo: &Photo, cup: &Cup) -> Extra {
+        let focal = focal(photo.size);
+        // The plane holding the cup's axis and the way across the picture.
+        let [_, ay, az] = cup.axis;
+        let long = az.hypot(ay).max(1.0e-6);
+        let normal = [0.0, az / long, -ay / long];
+        let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let points = self.line.len();
+        // Where each point of the line is, and the bar's radius there.
+        let placed: Vec<(V, f32)> = (0..points)
+            .map(|i| {
+                let [u, v] = self.line[i];
+                let ray = [
+                    (u - photo.size[0] as f32 / 2.0) / focal,
+                    -(v - photo.size[1] as f32 / 2.0) / focal,
+                    -1.0,
+                ];
+                let far = dot(cup.mouth, normal) / dot(ray, normal);
+                (ray.map(|r| r * far), self.half[i] * far / focal)
+            })
+            .collect();
+        let corner = |i: usize, j: usize| {
+            let (sin, cos) = (j as f32 / ROUND as f32 * TAU).sin_cos();
+            let (at, radius) = placed[i];
+            let [x, y] = self.across(i);
+            // Across the picture is x and down; toward the eye is the normal.
+            let out = [x, -y, 0.0];
+            let toward = if dot(normal, at) < 0.0 { 1.0 } else { -1.0 };
+            Vertex {
+                position: std::array::from_fn(|k| {
+                    at[k] + radius * (cos * out[k] + sin * toward * normal[k])
+                }),
+                uv: [
+                    (j as f32 + 0.5) / (ROUND + 1) as f32,
+                    (i as f32 + 0.5) / points as f32,
+                ],
+            }
+        };
+        let mut corners = Vec::new();
+        for i in 0..points - 1 {
+            for j in 0..ROUND {
+                let [a, b, c, d] = [
+                    corner(i, j),
+                    corner(i, j + 1),
+                    corner(i + 1, j + 1),
+                    corner(i + 1, j),
+                ];
+                corners.extend([a, b, c, a, c, d]);
+            }
+        }
+        let colours = (0..SIDE * SIDE * 2)
+            .map(|texel| {
+                let (column, row) = (texel % SIDE, texel / SIDE);
+                let along = row as f32 / (SIDE * 2) as f32 * points as f32 - 0.5;
+                let i = (along.max(0.0) as usize).min(points - 2);
+                let share = (along - i as f32).clamp(0.0, 1.0);
+                let turn = column as f32 / SIDE as f32 * (ROUND + 1) as f32 - 0.5;
+                let cos = (turn / ROUND as f32 * TAU).cos();
+                // Kept a little inside the edges, which the white runs into.
+                let pixel = |i: usize| {
+                    let [x, y] = self.across(i);
+                    let out = cos * self.half[i] * 0.82;
+                    [self.line[i][0] + x * out, self.line[i][1] + y * out]
+                };
+                let (from, to) = (pixel(i), pixel(i + 1));
+                let at = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * share);
+                colour(photo, at)
+                    .or_else(|| colour(photo, self.line[i]))
+                    .unwrap_or([200, 200, 200, 255])
+            })
+            .collect();
+        Extra { colours, corners }
+    }
+}
