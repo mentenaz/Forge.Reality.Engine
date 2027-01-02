@@ -131,8 +131,9 @@ pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) 
         let out = add(scale(right, cos), scale(front, sin));
         let centre = placed(add(middle, scale(out, radius * share)));
         let wide = radius * bubble * size;
+        const SIDES: usize = 20;
         let dome = |i: usize| {
-            let (sin, cos) = (i as f32 / 8.0 * std::f32::consts::TAU).sin_cos();
+            let (sin, cos) = (i as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos();
             let way = [cos, 0.0, sin];
             (
                 add(centre, scale(way, wide)),
@@ -140,7 +141,7 @@ pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) 
             )
         };
         let top = (add(centre, [0.0, wide * 0.6, 0.0]), flat);
-        for i in 0..8 {
+        for i in 0..SIDES {
             b.triangle([top, dome(i), dome(i + 1)], stuff::LIQUID, froth);
         }
     }
