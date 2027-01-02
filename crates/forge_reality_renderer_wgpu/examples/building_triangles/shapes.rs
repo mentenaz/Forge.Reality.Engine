@@ -25,6 +25,10 @@ pub mod stuff {
     pub const STEEL: u32 = 16;
     #[allow(dead_code)] // Only the cup study has copper this bright.
     pub const COPPER: u32 = 17;
+    /// The face of a drink: wet, and mirroring the room more the flatter it
+    /// is seen.
+    #[allow(dead_code)] // Only the cottage's mugs hold drinks.
+    pub const LIQUID: u32 = 18;
 }
 
 #[repr(C)]
@@ -146,6 +150,23 @@ impl Builder {
             color,
             look,
         }));
+    }
+
+    /// A triangle of one face, each corner with a colour of its own.
+    #[allow(dead_code)] // Only the cottage's drinks are shaded so.
+    pub fn shaded(&mut self, corners: [(V, V); 3], normal: V, stuff: u32) {
+        let before = self.solid.len();
+        self.triangle(corners.map(|(p, _)| (p, normal)), stuff, corners[0].1);
+        let frame = self.frame();
+        // The corners may have been put in another order.
+        for vertex in &mut self.solid[before..] {
+            for (p, color) in corners {
+                let gap = sub(vertex.position, frame.place(p));
+                if dot(gap, gap) < 1.0e-12 {
+                    vertex.color = color;
+                }
+            }
+        }
     }
 
     /// A flat four-cornered face, corners given in turn round it.

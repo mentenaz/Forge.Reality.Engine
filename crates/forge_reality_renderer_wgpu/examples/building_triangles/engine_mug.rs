@@ -4,6 +4,7 @@
 //! which way it is turned are chosen here.
 
 use crate::mug::mug;
+use crate::shape::Mug;
 use crate::shapes::{Builder, V, add, cross, dot, scale, stuff, sub, unit};
 
 /// The radius of its mouth in the cottage, in metres.
@@ -38,11 +39,30 @@ pub const CHOCOLATE: Drink = Drink {
 /// which is also the third of the draft's rings.
 const FILL: usize = 2;
 
+/// Where the bubbles are: turns round the mug, how far out, and how big, both
+/// as shares of the drink's radius.
+const BUBBLES: [(f32, f32, f32); 9] = [
+    (0.02, 0.86, 0.083),
+    (0.055, 0.9, 0.048),
+    (0.09, 0.84, 0.036),
+    (0.31, 0.89, 0.06),
+    (0.345, 0.85, 0.033),
+    (0.58, 0.91, 0.042),
+    (0.74, 0.87, 0.068),
+    (0.77, 0.91, 0.036),
+    (0.8, 0.82, 0.027),
+];
+
+/// How much the draft is shrunk to stand in the cottage.
+fn size(mug: &Mug) -> f32 {
+    MOUTH / mug.profile[0]
+}
+
 /// Stands a mug of `drink` with the middle of its base at `at` and its handle
 /// toward +x turned by `turn`. Without a glaze it keeps the photo's colour.
 pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) {
     let mug = mug();
-    let size = MOUTH / mug.profile[0];
+    let size = size(&mug);
     // The draft is as the photo's camera saw it: its own right, up and front.
     let right = unit(sub([1.0, 0.0, 0.0], scale(mug.axis, mug.axis[0])));
     let up = scale(mug.axis, -1.0);
@@ -74,15 +94,55 @@ pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) 
         placed(add(middle, scale(out, radius * share)))
     };
     let flat = turned(up);
-    for i in 0..ROUND {
-        let [a, c] = [round(i, 0.78), round(i + 1, 0.78)];
-        let [d, e] = [round(i, 1.0), round(i + 1, 1.0)];
-        let tri = |b: &mut Builder, corners: [V; 3], color: V| {
-            b.triangle(corners.map(|p| (p, flat)), stuff::SHINY, color);
+    // Out from the middle, the colour passing softly into the edge's, and a
+    // dark line where it wets the wall.
+    let mixed = |share: f32| -> V {
+        std::array::from_fn(|k| drink.middle[k] + (drink.edge[k] - drink.middle[k]) * share)
+    };
+    let rings = [
+        (0.0, mixed(0.0)),
+        (0.45, mixed(0.04)),
+        (0.68, mixed(0.22)),
+        (0.84, mixed(0.65)),
+        (0.94, mixed(1.0)),
+        (1.0, mixed(1.0).map(|v| v * 0.55)),
+    ];
+    for pair in rings.windows(2) {
+        let [(near, inner), (far, outer)] = [pair[0], pair[1]];
+        for i in 0..ROUND {
+            let [a, c] = [round(i, near), round(i + 1, near)];
+            let [d, e] = [round(i, far), round(i + 1, far)];
+            let mut tri = |corners: [(V, V); 3]| {
+                let [p, q, r] = corners;
+                b.shaded([p, q, r], flat, stuff::LIQUID);
+            };
+            if near > 0.0 {
+                tri([(a, inner), (d, outer), (e, outer)]);
+                tri([(a, inner), (e, outer), (c, inner)]);
+            } else {
+                tri([(a, inner), (d, outer), (e, outer)]);
+            }
+        }
+    }
+    // Small bubbles gathered by the wall, each a low dome.
+    let froth = mixed(1.0).map(|v| (v * 1.7 + 0.04).min(0.85));
+    for (turn, share, bubble) in BUBBLES {
+        let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+        let out = add(scale(right, cos), scale(front, sin));
+        let centre = placed(add(middle, scale(out, radius * share)));
+        let wide = radius * bubble * size;
+        let dome = |i: usize| {
+            let (sin, cos) = (i as f32 / 8.0 * std::f32::consts::TAU).sin_cos();
+            let way = [cos, 0.0, sin];
+            (
+                add(centre, scale(way, wide)),
+                unit(add(way, [0.0, 0.5, 0.0])),
+            )
         };
-        tri(b, [placed(middle), a, c], drink.middle);
-        tri(b, [a, d, e], drink.edge);
-        tri(b, [a, e, c], drink.edge);
+        let top = (add(centre, [0.0, wide * 0.6, 0.0]), flat);
+        for i in 0..8 {
+            b.triangle([top, dome(i), dome(i + 1)], stuff::LIQUID, froth);
+        }
     }
     for triangle in mug.mesh().as_chunks::<3>().0 {
         let inside = usize::from(triangle[0].normal[3] > 0.5);
@@ -109,10 +169,11 @@ mod tests {
         stand(&mut b, [1.0, 2.0, 3.0], 0.0, None, COFFEE);
         assert!(!b.solid.is_empty());
         // The drink lies level, below the rim.
-        let drink: Vec<_> = b.solid.iter().filter(|v| v.look == stuff::SHINY).collect();
+        let drink: Vec<_> = b.solid.iter().filter(|v| v.look == stuff::LIQUID).collect();
         assert!(!drink.is_empty());
         let level = drink[0].position[1];
-        assert!(drink.iter().all(|v| (v.position[1] - level).abs() < 1.0e-4));
+        // Level but for the bubbles, which stand barely proud of it.
+        assert!(drink.iter().all(|v| (v.position[1] - level).abs() < 2.0e-3));
         assert!(level > 2.05 && level < 2.1, "{level}");
         let ends = |k: usize| {
             let values = b.solid.iter().map(|v| v.position[k]);

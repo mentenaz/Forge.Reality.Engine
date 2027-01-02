@@ -42,6 +42,7 @@ const METAL: u32 = 14u;
 const ENAMEL: u32 = 15u;
 const STEEL: u32 = 16u;
 const COPPER: u32 = 17u;
+const LIQUID: u32 = 18u;
 // Where the bulb of the lamp over the table hangs.
 const LAMP: vec3<f32> = vec3<f32>(1.15, 2.02, 0.2);
 
@@ -355,6 +356,11 @@ fn surface(corner: Corner) -> Surface {
         }
         case 15u: {
             return Surface(color * (0.96 + 0.08 * cloudy((p.xy + p.z) * 25.0)), 0.6, vec2<f32>(0.0));
+        }
+        case 18u: {
+            // A drink: faintly clouded, as milk and crema lie unevenly in it.
+            let swirl = cloudy(p.xz * 75.0 + grain(p.xz * 130.0));
+            return Surface(color * (0.72 + 0.56 * swirl), 0.9, vec2<f32>(0.0));
         }
         default: {
             return Surface(color, 0.15, vec2<f32>(0.0));
@@ -748,6 +754,21 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
         }
         let edge = pow(1.0 - clamp(-dot(ray, normal), 0.0, 1.0), 5.0);
         color += corner.color * room * (1.0 + grain * 0.35) + room * edge * 0.4 + shone * (1.0 + grain);
+    }
+    // A drink's face is a dark mirror: the room shows in it, faintly from
+    // above and brightly seen low across.
+    if corner.look == LIQUID {
+        let back = reflect(ray, normal);
+        var room = mix(vec3<f32>(0.05, 0.03, 0.02), vec3<f32>(0.3, 0.27, 0.23), smoothstep(-0.1, 0.6, back.y));
+        // The windows, as two soft bright patches.
+        room += vec3<f32>(0.8, 0.86, 0.95) * pow(max(dot(back, normalize(vec3<f32>(0.35, 0.6, 0.72))), 0.0), 24.0);
+        room += vec3<f32>(0.5, 0.54, 0.6) * pow(max(dot(back, normalize(vec3<f32>(-0.8, 0.55, -0.2))), 0.0), 60.0);
+        room *= select(1.0, 0.18, night());
+        let facing = clamp(-dot(ray, normal), 0.0, 1.0);
+        color += room * (0.02 + 0.6 * pow(1.0 - facing, 4.0));
+        // A window seen in it, small and clear.
+        let pane = dot(back, normalize(vec3<f32>(-0.25, 0.8, -0.55)));
+        color += vec3<f32>(0.5, 0.55, 0.62) * smoothstep(0.955, 0.985, pane) * select(1.0, 0.15, night());
     }
     if corner.look == BULB && lamp > 0.5 {
         color = vec3<f32>(3.2, 2.5, 1.4);
