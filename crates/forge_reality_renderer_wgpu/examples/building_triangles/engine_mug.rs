@@ -35,6 +35,49 @@ pub const CHOCOLATE: Drink = Drink {
     edge: [0.24, 0.12, 0.065],
 };
 
+/// A drink's surface as a photo showed it, seen from straight above: a square
+/// of colours, as light.
+pub struct Picture {
+    side: usize,
+    colours: Vec<V>,
+    /// How far round it is laid in, so two cups of one picture differ.
+    turn: f32,
+}
+
+impl Picture {
+    /// The picture saved as `target/cottage-drinks/coffee.png`, if there is
+    /// one; see `cup_auto --drink`.
+    pub fn saved(turn: f32) -> Option<Self> {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/cottage-drinks");
+        let picture = image::open(format!("{folder}/coffee.png")).ok()?.to_rgba8();
+        let light = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        (picture.width() == picture.height() && picture.width() > 1).then(|| Self {
+            side: picture.width() as usize,
+            turn,
+            colours: picture
+                .pixels()
+                .map(|p| [light(p.0[0]), light(p.0[1]), light(p.0[2])])
+                .collect(),
+        })
+    }
+
+    /// The colour at a place, each way from -1 to 1 across the drink.
+    fn at(&self, x: f32, y: f32) -> V {
+        let (sin, cos) = self.turn.sin_cos();
+        // Just inside the picture's edge, where the cup's wall begins.
+        let [x, y] = [x * cos - y * sin, x * sin + y * cos].map(|v| v * 0.94);
+        let pixel = |v: f32| (((v + 1.0) / 2.0 * self.side as f32) as usize).min(self.side - 1);
+        self.colours[pixel(y) * self.side + pixel(x)]
+    }
+}
+
 /// How far down the drink stands, as a share of the mug's height: an eighth,
 /// which is also the third of the draft's rings.
 const FILL: usize = 2;
@@ -60,7 +103,14 @@ fn size(mug: &Mug) -> f32 {
 
 /// Stands a mug of `drink` with the middle of its base at `at` and its handle
 /// toward +x turned by `turn`. Without a glaze it keeps the photo's colour.
-pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) {
+pub fn stand(
+    b: &mut Builder,
+    at: V,
+    turn: f32,
+    glaze: Option<V>,
+    drink: Drink,
+    picture: Option<&Picture>,
+) {
     let mug = mug();
     let size = size(&mug);
     // The draft is as the photo's camera saw it: its own right, up and front.
@@ -74,12 +124,17 @@ pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) 
         [x * cos - z * sin, y, x * sin + z * cos]
     };
     let placed = |p: V| add(at, scale(turned(sub(p, base)), size));
-    // The photo's colour, without its light: the cottage has its own.
+    // The photo's colour, without its light: the cottage has its own. The
+    // lighter half of the shades is nearest the glaze's own colour, the rest
+    // being where it turned from the light.
     let colors: [V; 2] = std::array::from_fn(|side| {
         let shades = &mug.material[side];
         glaze.unwrap_or_else(|| {
             std::array::from_fn(|k| {
-                shades.iter().map(|shade| shade[k]).sum::<f32>() / shades.len() as f32
+                let mut light: Vec<f32> = shades.iter().map(|shade| shade[k]).collect();
+                light.sort_by(f32::total_cmp);
+                let half = &light[light.len() / 2..];
+                half.iter().sum::<f32>() / half.len() as f32
             })
         })
     });
@@ -94,6 +149,26 @@ pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) 
         placed(add(middle, scale(out, radius * share)))
     };
     let flat = turned(up);
+    if let Some(picture) = picture {
+        // Squares fine enough that the bubbles keep their shapes, their
+        // corners outside the drink drawn in to its edge.
+        const CELLS: usize = 150;
+        let corner = |i: usize, j: usize| {
+            let [x, y] = [i, j].map(|n| n as f32 / CELLS as f32 * 2.0 - 1.0);
+            let inward = x.hypot(y).max(1.0).recip();
+            let [x, y] = [x * inward, y * inward];
+            let out = add(scale(right, x), scale(front, y));
+            (placed(add(middle, scale(out, radius))), picture.at(x, y))
+        };
+        for j in 0..CELLS {
+            for i in 0..CELLS {
+                let [a, c] = [corner(i, j), corner(i + 1, j)];
+                let [d, e] = [corner(i, j + 1), corner(i + 1, j + 1)];
+                b.shaded([a, d, e], flat, stuff::PICTURE);
+                b.shaded([a, e, c], flat, stuff::PICTURE);
+            }
+        }
+    }
     // Out from the middle, the colour passing softly into the edge's, and a
     // dark line where it wets the wall.
     let mixed = |share: f32| -> V {
@@ -107,7 +182,8 @@ pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) 
         (0.94, mixed(1.0)),
         (1.0, mixed(1.0).map(|v| v * 0.55)),
     ];
-    for pair in rings.windows(2) {
+    let drawn = if picture.is_some() { 0 } else { rings.len() };
+    for pair in rings[..drawn].windows(2) {
         let [(near, inner), (far, outer)] = [pair[0], pair[1]];
         for i in 0..ROUND {
             let [a, c] = [round(i, near), round(i + 1, near)];
@@ -126,7 +202,8 @@ pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) 
     }
     // Small bubbles gathered by the wall, each a low dome.
     let froth = mixed(1.0).map(|v| (v * 1.7 + 0.04).min(0.85));
-    for (turn, share, bubble) in BUBBLES {
+    let bubbles = if picture.is_some() { 0 } else { BUBBLES.len() };
+    for &(turn, share, bubble) in &BUBBLES[..bubbles] {
         let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
         let out = add(scale(right, cos), scale(front, sin));
         let centre = placed(add(middle, scale(out, radius * share)));
@@ -169,7 +246,7 @@ mod tests {
             frame: None,
             part: 0,
         };
-        stand(&mut b, [1.0, 2.0, 3.0], 0.0, None, COFFEE);
+        stand(&mut b, [1.0, 2.0, 3.0], 0.0, None, COFFEE, None);
         assert!(!b.solid.is_empty());
         // Every face of the mug is left wound as its mesh has it. The builder
         // leaves out faces of no size, so they are left out here too.
@@ -210,6 +287,33 @@ mod tests {
         let [low, high] = ends(1);
         assert!((low - 2.0).abs() < 0.01, "{low}");
         assert!(high - low > 0.07 && high - low < 0.13, "{high}");
+        // A picture of the drink is laid in the way it was seen, in place of
+        // the drawn one.
+        let quarters = Picture {
+            side: 2,
+            colours: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0; 3]],
+            turn: 0.0,
+        };
+        let mut pictured = Builder {
+            solid: Vec::new(),
+            glass: Vec::new(),
+            frame: None,
+            part: 0,
+        };
+        stand(&mut pictured, [0.0; 3], 0.0, None, COFFEE, Some(&quarters));
+        assert!(pictured.solid.iter().all(|v| v.look != stuff::LIQUID));
+        // Right and toward the eye is the last quarter, white.
+        assert!(pictured.solid.iter().any(|v| v.look == stuff::PICTURE
+            && v.position[0] > 0.02
+            && v.position[2] > 0.02
+            && v.color == [1.0; 3]));
+        // No hole is left in the middle.
+        assert!(
+            pictured
+                .solid
+                .iter()
+                .any(|v| v.look == stuff::PICTURE && v.position[0].hypot(v.position[2]) < 0.001)
+        );
         // The handle reaches further to the right than the mug to the left.
         let [left, right] = ends(0);
         assert!(right - 1.0 > 1.0 - left);

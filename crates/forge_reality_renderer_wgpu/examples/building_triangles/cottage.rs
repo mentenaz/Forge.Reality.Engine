@@ -687,13 +687,22 @@ fn coffee_table(b: &mut Builder) {
         [0.07, 0.17, 0.03],
     );
     // Mugs the engine drafted from a photo: one as it was, one glazed blue.
-    engine_mug::stand(b, [-0.28, 0.414, 0.08], 0.0, None, engine_mug::COFFEE);
+    // The coffees hold what was cut from a photo, where one has been saved.
+    engine_mug::stand(
+        b,
+        [-0.28, 0.414, 0.08],
+        0.0,
+        None,
+        engine_mug::COFFEE,
+        engine_mug::Picture::saved(0.0).as_ref(),
+    );
     engine_mug::stand(
         b,
         [0.4, 0.414, 0.16],
         -0.7,
         Some([0.05, 0.12, 0.27]),
         engine_mug::TEA,
+        None,
     );
 }
 
@@ -807,7 +816,11 @@ fn dining_table(b: &mut Builder, at: Frame) {
             engine_mug::COFFEE,
         ),
     ] {
-        engine_mug::stand(b, [x, 0.762, z], turn, glaze, drink);
+        // The last of them is the other coffee.
+        let picture = (x > 0.0 && z < 0.0)
+            .then(|| engine_mug::Picture::saved(2.2))
+            .flatten();
+        engine_mug::stand(b, [x, 0.762, z], turn, glaze, drink, picture.as_ref());
     }
     for x in [-0.36, 0.36] {
         for (z, turn) in [(0.55, std::f32::consts::PI), (-0.55, 0.0)] {
@@ -998,6 +1011,39 @@ pub fn build() -> Cottage {
 #[cfg(test)]
 mod tests {
     use super::{PARTS, build};
+    use crate::shapes::stuff;
+
+    #[test]
+    fn a_mug_stands_wherever_the_shader_shades_one() {
+        let shader = include_str!("cottage.wgsl");
+        let list = shader.split("const MUGS = ").nth(1).expect("the list");
+        let list = list.split(");").next().expect("its end");
+        let mugs: Vec<[f32; 3]> = list
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("vec3<f32>("))
+            .map(|line| {
+                let mut numbers = line
+                    .trim_end_matches(['(', ')', ','])
+                    .split(", ")
+                    .map(|n| n.parse().expect("a number"));
+                std::array::from_fn(|_| numbers.next().expect("three"))
+            })
+            .collect();
+        assert_eq!(mugs.len(), 5);
+        let cottage = build();
+        for [x, y, z] in mugs {
+            // The lowest enamel there is the mug's base, on the table.
+            let base = cottage
+                .solid
+                .iter()
+                .filter(|v| v.look & 255 == stuff::ENAMEL)
+                .filter(|v| (v.position[0] - x).hypot(v.position[2] - z) < 0.035)
+                .filter(|v| (v.position[1] - y).abs() < 0.08)
+                .map(|v| v.position[1])
+                .fold(f32::MAX, f32::min);
+            assert!((base - y).abs() < 0.003, "{x} {y} {z}: {base}");
+        }
+    }
 
     #[test]
     fn every_corner_is_on_a_known_part() {

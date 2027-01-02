@@ -43,6 +43,7 @@ const ENAMEL: u32 = 15u;
 const STEEL: u32 = 16u;
 const COPPER: u32 = 17u;
 const LIQUID: u32 = 18u;
+const PICTURE: u32 = 19u;
 // Where the bulb of the lamp over the table hangs.
 const LAMP: vec3<f32> = vec3<f32>(1.15, 2.02, 0.2);
 
@@ -119,6 +120,74 @@ fn on_face(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
         return p.xz;
     }
     return p.xy;
+}
+
+// How far a drink's face reaches from the middle of its mug.
+const DRINK_RADIUS: f32 = 0.0401;
+
+// How far a place is from the nearest bubble's middle, as a share of that
+// bubble's radius: one to a cell, set off its middle by chance.
+fn bubbles(at: vec2<f32>) -> f32 {
+    let cell = floor(at);
+    var nearest = 9.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let here = cell + vec2<f32>(f32(x), f32(y));
+            let middle = here + vec2<f32>(chance(here + 3.1), chance(here + 8.7));
+            let radius = 0.3 + 0.36 * chance(here + 5.9);
+            nearest = min(nearest, distance(at, middle) / radius);
+        }
+    }
+    return nearest;
+}
+
+// Froth as it lies on black coffee: packed bubbles in a ring against the wall,
+// wider to one side, with fine ones outermost; and on a dark drink a soft arc
+// of light in the middle. Milky drinks froth less, and tea not at all.
+fn froth(p: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
+    var mugs = MUGS;
+    var strength = array<f32, 5>(1.0, 0.0, 0.45, 0.55, 1.0);
+    var crema = array<vec3<f32>, 5>(
+        vec3<f32>(0.45, 0.17, 0.022),
+        vec3<f32>(0.4, 0.15, 0.02),
+        vec3<f32>(0.5, 0.31, 0.13),
+        vec3<f32>(0.3, 0.13, 0.055),
+        vec3<f32>(0.45, 0.17, 0.022),
+    );
+    for (var i = 0; i < 5; i++) {
+        let q = (p.xz - mugs[i].xz) / DRINK_RADIUS;
+        let far = length(q);
+        if far > 1.1 || abs(p.y - mugs[i].y - 0.081) > 0.01 {
+            continue;
+        }
+        let turn = atan2(q.y, q.x);
+        let own = f32(i) * 1.7;
+        var drink = color;
+        // The arc of light, on coffee and tea.
+        if i != 2 {
+            let arc = exp(-pow((far - 0.46) / 0.07, 2.0)) * pow(max(cos(turn + 2.0), 0.0), 3.0);
+            drink += vec3<f32>(0.07, 0.05, 0.04) * arc;
+        }
+        let inner = 0.7 - 0.2 * (0.5 + 0.5 * cos(turn - 2.4 - own)) + 0.16 * (cloudy(q * 3.5 + own) - 0.5);
+        let ring = smoothstep(inner - 0.07, inner + 0.05, far) * strength[i];
+        if ring <= 0.0 {
+            return drink;
+        }
+        // Too far off to tell the bubbles apart, the froth is only its colour.
+        let near = 1.0 - smoothstep(1.2, 2.8, distance(p, view.eye.xyz));
+        let fine = smoothstep(inner + 0.12, 0.92, far);
+        let big = bubbles(q * 9.0 + own * 11.0);
+        let small = bubbles(q * 21.0 + own * 23.0);
+        let size = mix(big, small, step(0.5, fine));
+        var foam = crema[i] * (0.75 + 0.5 * cloudy(q * 11.0 + own));
+        // Each bubble: a dark window into the drink, a bright skin round it.
+        let hole = (1.0 - smoothstep(0.62, 0.8, size)) * (1.0 - 0.45 * fine);
+        let skin = smoothstep(0.75, 0.9, size) * (1.0 - smoothstep(0.95, 1.15, size));
+        foam = mix(foam, crema[i] * 0.1, hole * near * select(1.0, 0.35, i == 2));
+        foam += crema[i] * 0.7 * skin * near;
+        return mix(drink, foam, ring);
+    }
+    return color;
 }
 
 struct Surface {
@@ -360,7 +429,7 @@ fn surface(corner: Corner) -> Surface {
         case 18u: {
             // A drink: faintly clouded, as milk and crema lie unevenly in it.
             let swirl = cloudy(p.xz * 75.0 + grain(p.xz * 130.0));
-            return Surface(color * (0.72 + 0.56 * swirl), 0.9, vec2<f32>(0.0));
+            return Surface(froth(p, color * (0.72 + 0.56 * swirl)), 0.25, vec2<f32>(0.0));
         }
         default: {
             return Surface(color, 0.15, vec2<f32>(0.0));
@@ -432,6 +501,15 @@ fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
 }
 
 // The middles of the bases of the mugs on the tables, and their radius.
+const MUGS = array<vec3<f32>, 5>(
+    // On the coffee table.
+    vec3<f32>(-1.84, 0.444, -0.35),
+    vec3<f32>(-1.16, 0.444, -0.27),
+    // On the dining table.
+    vec3<f32>(0.88, 0.792, -0.2),
+    vec3<f32>(0.9, 0.792, 0.58),
+    vec3<f32>(1.42, 0.792, 0.56),
+);
 const MUG_RADIUS: f32 = 0.042;
 
 // How much light a table top keeps round the foot of each mug, which shuts out
@@ -440,15 +518,7 @@ fn under_the_mugs(p: vec3<f32>, normal: vec3<f32>) -> f32 {
     if normal.y < 0.9 {
         return 1.0;
     }
-    var mugs = array<vec3<f32>, 5>(
-        // On the coffee table.
-        vec3<f32>(-1.84, 0.444, -0.35),
-        vec3<f32>(-1.16, 0.444, -0.27),
-        // On the dining table.
-        vec3<f32>(0.88, 0.792, -0.2),
-        vec3<f32>(0.9, 0.792, 0.58),
-        vec3<f32>(1.42, 0.792, 0.56),
-    );
+    var mugs = MUGS;
     var kept = 1.0;
     for (var i = 0; i < 5; i++) {
         if abs(p.y - mugs[i].y) < 0.004 {
@@ -766,9 +836,6 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
         room *= select(1.0, 0.18, night());
         let facing = clamp(-dot(ray, normal), 0.0, 1.0);
         color += room * (0.02 + 0.6 * pow(1.0 - facing, 4.0));
-        // A window seen in it, small and clear.
-        let pane = dot(back, normalize(vec3<f32>(-0.25, 0.8, -0.55)));
-        color += vec3<f32>(0.5, 0.55, 0.62) * smoothstep(0.955, 0.985, pane) * select(1.0, 0.15, night());
     }
     if corner.look == BULB && lamp > 0.5 {
         color = vec3<f32>(3.2, 2.5, 1.4);
@@ -776,6 +843,10 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     var seen = rolled(color);
     if view.finish.z > 0.5 {
         seen = firelit(seen, corner.world);
+    }
+    // A picture taken from a photo was lit when it was taken.
+    if corner.look == PICTURE {
+        seen = corner.color * select(1.0, 0.4, night());
     }
     // Only the wood: the floor inside the mug is all but level with it.
     if corner.look == WOOD {
@@ -836,6 +907,22 @@ struct Puff {
     @location(2) own: f32,
 };
 
+// A wisp of steam rising off one of the drinks, thin and swaying.
+fn steam(corner: vec2<f32>, wisp: u32, own: f32) -> Puff {
+    var mugs = MUGS;
+    let mug = wisp % 5u;
+    // Twelve to a mug, following one another up.
+    let age = fract(view.finish.y * 0.4 + f32(wisp / 5u) / 12.0 + f32(mug) * 0.37);
+    let sway = sin(age * 8.0 + f32(mug) * 2.1 + view.finish.y * 1.4);
+    var place = mugs[mug] + vec3<f32>(0.0, 0.085 + 0.13 * age, 0.0);
+    place.x += (own - 0.5) * 0.02 + 0.016 * age * sway;
+    place.z += 0.012 * age * cos(age * 7.0 + own * 6.3 + view.finish.y);
+    let size = 0.007 + 0.016 * age;
+    let world = place + normalize(view.right.xyz) * corner.x * size + normalize(view.up.xyz) * corner.y * size * 1.8;
+    // Its own number past 1 marks it as steam.
+    return Puff(view.screen * vec4<f32>(world, 1.0), corner, age, own + 2.0);
+}
+
 @vertex
 fn smoke_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) puff: u32) -> Puff {
     var corners = array<vec2<f32>, 6>(
@@ -843,6 +930,10 @@ fn smoke_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) puf
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
     );
     let own = chance(vec2<f32>(f32(puff), 3.7));
+    // Past the chimney's puffs are the wisps over the drinks.
+    if puff >= u32(PUFFS) {
+        return steam(corners[vertex], puff - u32(PUFFS), own);
+    }
     // Each puff rises for five seconds and begins again. A fifth of a turn a
     // second comes out whole when the clock goes round.
     let age = fract(view.finish.y * 0.2 + f32(puff) / PUFFS);
@@ -863,6 +954,10 @@ fn smoke_fragment(puff: Puff) -> @location(0) vec4<f32> {
     let churn = cloudy(puff.at * 2.2 + puff.own * 40.0 + vec2<f32>(0.0, -view.finish.y * 0.6));
     let round = 1.0 - smoothstep(0.35, 1.0, length(puff.at) + 0.55 * (churn - 0.5));
     let fade = smoothstep(0.0, 0.08, puff.age) * (1.0 - puff.age) * (1.0 - puff.age);
+    if puff.own > 1.5 {
+        let white = vec3<f32>(0.82, 0.83, 0.85) * select(1.0, 0.5, night());
+        return vec4<f32>(white, round * fade * 0.08);
+    }
     var grey = mix(vec3<f32>(0.2, 0.19, 0.19), vec3<f32>(0.62, 0.64, 0.68), puff.age) * (0.85 + 0.35 * churn);
     if night() {
         grey *= 0.2;

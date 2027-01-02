@@ -87,6 +87,8 @@ const TARGET: V = [1.0, 1.5, 0.0];
 const SWING: f32 = 0.7;
 /// How many puffs of smoke there are; the shader counts the same.
 const PUFFS: u32 = 90;
+/// And how many wisps of steam over the drinks, drawn the same way.
+const STEAM: u32 = 60;
 /// How often the fire is drawn anew.
 const FLICKER: Duration = Duration::from_millis(33);
 /// The side of the sun's map of shadows, and how far from the middle it sees.
@@ -1005,6 +1007,8 @@ impl Viewer {
                 pass.set_pipeline(&self.pipelines.smoke);
                 pass.draw(0..6, 0..PUFFS);
             }
+            pass.set_pipeline(&self.pipelines.smoke);
+            pass.draw(0..6, PUFFS..PUFFS + STEAM);
         }
         if self.listed {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

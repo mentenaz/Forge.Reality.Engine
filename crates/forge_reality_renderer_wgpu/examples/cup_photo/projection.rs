@@ -664,10 +664,10 @@ pub fn mesh(cups: &[Cup]) -> Vec<Vertex> {
 /// How far a mug's handle reaches from its middle line, in the plane of its
 /// bend and sideways. `half` is half the thickness seen from the side, which is
 /// kept as it is; how broad it is cannot be seen from there, and is taken to be
-/// rather more, as handles are.
+/// a good deal more, as handles are.
 #[allow(dead_code)]
 pub fn handle_section(half: f32) -> [f32; 2] {
-    [half, half * 1.4]
+    [half, half * 1.8]
 }
 
 /// How much a point of a handle takes the shading of the wall it runs into:

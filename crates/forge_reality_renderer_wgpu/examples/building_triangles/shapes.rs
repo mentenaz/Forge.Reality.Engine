@@ -29,6 +29,9 @@ pub mod stuff {
     /// is seen.
     #[allow(dead_code)] // Only the cottage's mugs hold drinks.
     pub const LIQUID: u32 = 18;
+    /// Colours taken from a photo, which has its own light, and so given none.
+    #[allow(dead_code)] // Only the cottage's mugs hold drinks.
+    pub const PICTURE: u32 = 19;
 }
 
 #[repr(C)]

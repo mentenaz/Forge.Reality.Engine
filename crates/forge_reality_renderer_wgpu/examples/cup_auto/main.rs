@@ -13,6 +13,11 @@
 //!
 //! With `--write <file>` after the photo, a plain cup is written out as a draft
 //! for the `mug` example instead of being shown.
+//!
+//! With `--drink <file.png>` after the photo, the drink's surface is saved as a
+//! picture instead. Saved as `target/cottage-drinks/coffee.png`, it is what the
+//! coffees in `building_triangles` then hold. It is cut from your photo, so
+//! keep it out of the repository unless the photo may be published.
 
 mod draft;
 mod fit;
@@ -31,9 +36,16 @@ fn main() -> anyhow::Result<()> {
     let path = arguments
         .first()
         .context("give the photo: -- <cup.png or .jpg>")?;
-    let write = match arguments.get(1).map(String::as_str) {
-        None => None,
-        Some("--write") => Some(arguments.get(2).context("--write wants a file")?),
+    let (write, drink_file) = match arguments.get(1).map(String::as_str) {
+        None => (None, None),
+        Some("--write") => (
+            Some(arguments.get(2).context("--write wants a file")?),
+            None,
+        ),
+        Some("--drink") => (
+            None,
+            Some(arguments.get(2).context("--drink wants a file")?),
+        ),
         Some(other) => anyhow::bail!("{other} is not understood"),
     };
     let mut photo = window::photo(path)?;
@@ -53,6 +65,20 @@ fn main() -> anyhow::Result<()> {
         handle.mark(&mut photo);
         built
     });
+    if let Some(file) = drink_file {
+        let drink = liquid::find(&mut photo, &found.cup).context("no drink is seen in this cup")?;
+        let side = liquid::ACROSS as u32;
+        if let Some(folder) = std::path::Path::new(file).parent() {
+            std::fs::create_dir_all(folder)
+                .with_context(|| format!("cannot make {}", folder.display()))?;
+        }
+        image::RgbaImage::from_raw(side, side, drink.picture.concat())
+            .context("the picture is the wrong size")?
+            .save(file)
+            .with_context(|| format!("cannot write {file}"))?;
+        println!("wrote {file}");
+        return Ok(());
+    }
     let Some(file) = write else {
         let mut extras: Vec<_> = handle.into_iter().collect();
         let mut steam = None;

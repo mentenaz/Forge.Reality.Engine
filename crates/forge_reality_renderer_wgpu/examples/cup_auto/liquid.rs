@@ -10,7 +10,7 @@ use crate::window::Extra;
 /// How far down from the rim the surface is, as a share of the cup's length.
 const LEVEL: f32 = 0.04;
 /// Across the surface's colours, before they are spread over the atlas.
-const ACROSS: usize = SIDE / 2;
+pub const ACROSS: usize = SIDE / 2;
 /// Steps from the middle of the surface to its edge.
 const RINGS_ACROSS: usize = 48;
 /// The furthest down a drink's surface is looked for.
@@ -21,6 +21,9 @@ const WITHIN: f32 = 0.95;
 /// How open the surface must look, its height to its width, to be laid in as it
 /// is and not made into rings.
 const WELL_SEEN: f32 = 0.2;
+/// Steps out from the middle, and round it, that the drink is sampled at.
+const OUT: usize = 96;
+const ROUNDS: usize = 360;
 
 type V = [f32; 3];
 type P = [f32; 2];
@@ -54,9 +57,33 @@ fn within([x, y]: P, outline: &[P]) -> bool {
         .is_some()
 }
 
+/// A colour for a place on the surface that cannot be seen, from one as far
+/// from the middle: froth and crema lie in rings, which carry on so. The
+/// nearest way round that shows is mirrored, so that its grain runs on.
+fn carried_round([x, y]: P, clear: impl Fn(f32, f32) -> Option<[u8; 4]>) -> Option<[u8; 4]> {
+    let (far, turn) = (x.hypot(y), y.atan2(x));
+    [1.0, 0.96, 0.9, 0.82, 0.7].into_iter().find_map(|share| {
+        let at = |turn: f32| {
+            let (sin, cos) = turn.sin_cos();
+            clear(far * share * cos, far * share * sin)
+        };
+        (1..=90).find_map(|step| {
+            [-1.0, 1.0].into_iter().find_map(|way| {
+                let round = way * step as f32 * TAU / 180.0;
+                at(turn + round)?;
+                // A little past the edge of what shows, then as far again.
+                at(turn + round * 2.0).or_else(|| at(turn + round * 1.15))
+            })
+        })
+    })
+}
+
 /// What was found in the cup.
 pub struct Drink {
     pub surface: Extra,
+    /// The surface seen from straight above, as a square of colours: right
+    /// across, and toward the eye down.
+    pub picture: Vec<[u8; 4]>,
     /// Where steam rises from, and how wide, if the photo showed any.
     pub steam: Option<[f32; 4]>,
 }
@@ -291,7 +318,24 @@ pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Drink> {
             .flatten()
             .filter(|c| !rich || x.hypot(y) < 0.72 || lean(c) < 0.45)
     };
-    let eye = [across[1], -across[0]];
+    // What is clear, sampled once by how far out and how far round, as the
+    // places that cannot be seen are many and each is looked for widely.
+    let round: Vec<Option<[u8; 4]>> = if open {
+        (0..OUT * ROUNDS)
+            .map(|i| {
+                let far = (i / ROUNDS) as f32 / (OUT - 1) as f32;
+                let (sin, cos) = ((i % ROUNDS) as f32 / ROUNDS as f32 * TAU).sin_cos();
+                clear(far * cos, far * sin)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let sampled = |x: f32, y: f32| {
+        let far = (x.hypot(y).min(1.0) * (OUT - 1) as f32).round() as usize;
+        let turn = (y.atan2(x) / TAU).rem_euclid(1.0) * ROUNDS as f32;
+        round[far * ROUNDS + turn.round() as usize % ROUNDS]
+    };
     let mut small: Vec<[u8; 4]> = (0..ACROSS * ACROSS)
         .map(|i| {
             let place = |n: usize| (n as f32 + 0.5) / ACROSS as f32 * 2.0 - 1.0;
@@ -299,23 +343,10 @@ pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Drink> {
             let out = x.hypot(y);
             if open {
                 let [x, y] = [x / out.max(1.0), y / out.max(1.0)];
-                // What the near rim hides is taken from as far behind the
-                // middle, or from nearer in.
-                let toward = (x * eye[0] + y * eye[1]).max(0.0);
-                let behind = [x - 2.0 * toward * eye[0], y - 2.0 * toward * eye[1]];
-                // Past the edge of what is clear, the grain just inside it is
-                // mirrored outwards.
-                let mirrored = || {
-                    let back = (1.44 - x.hypot(y)) / x.hypot(y).max(1.0e-6);
-                    (back < 1.0).then(|| clear(x * back, y * back)).flatten()
-                };
+                // What the near rim hides, or lies past the edge of what is
+                // clear, is taken from the same way out but further round.
                 return clear(x, y)
-                    .or_else(mirrored)
-                    .or_else(|| {
-                        (0..40)
-                            .map(|step| 0.96_f32.powi(step))
-                            .find_map(|share| clear(behind[0] * share, behind[1] * share))
-                    })
+                    .or_else(|| carried_round([x, y], sampled))
                     .unwrap_or(middle);
             }
             let at = (out / 0.93).min(1.0) * (RINGS_ACROSS - 1) as f32;
@@ -370,6 +401,24 @@ pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Drink> {
         .collect();
     Some(Drink {
         surface: Extra { colours, corners },
+        picture: small,
         steam: steamy.then(|| [centre[0], centre[1], centre[2], radius]),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::carried_round;
+
+    #[test]
+    fn a_hidden_part_of_a_drink_keeps_its_rings() {
+        // Only the far half shows: a ring of froth round dark coffee.
+        let clear = |x: f32, y: f32| {
+            let froth = x.hypot(y) > 0.7;
+            (y > 0.0).then_some(if froth { [200; 4] } else { [20; 4] })
+        };
+        assert_eq!(carried_round([0.0, -0.85], clear), Some([200; 4]));
+        assert_eq!(carried_round([0.1, -0.4], clear), Some([20; 4]));
+        assert_eq!(carried_round([0.0, -0.5], |_, _| None), None);
+    }
 }
