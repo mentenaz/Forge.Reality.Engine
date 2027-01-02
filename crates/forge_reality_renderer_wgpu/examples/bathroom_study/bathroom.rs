@@ -188,23 +188,22 @@ fn chance(i: u32, salt: u32) -> f32 {
 }
 
 /// The great mounds of foam: where from the bath's middle, how wide and high.
-const MOUNDS: [[f32; 4]; 12] = [
-    [-0.5, 0.05, 0.19, 0.08],
-    [-0.33, -0.1, 0.16, 0.1],
-    [-0.2, 0.08, 0.2, 0.13],
-    [0.02, -0.07, 0.2, 0.25],
-    [0.11, 0.11, 0.17, 0.15],
-    [0.28, 0.02, 0.2, 0.19],
-    [0.3, -0.14, 0.14, 0.14],
-    [0.45, 0.09, 0.18, 0.17],
-    [0.53, -0.05, 0.17, 0.24],
-    [-0.08, 0.17, 0.12, 0.1],
-    [0.18, -0.17, 0.12, 0.1],
-    [-0.48, -0.12, 0.13, 0.05],
+const MOUNDS: [[f32; 4]; 10] = [
+    [0.12, 0.02, 0.13, 0.08],
+    [0.2, -0.1, 0.13, 0.11],
+    [0.24, 0.1, 0.15, 0.15],
+    [0.36, -0.05, 0.17, 0.24],
+    [0.4, 0.14, 0.12, 0.13],
+    [0.47, 0.02, 0.17, 0.18],
+    [0.46, -0.15, 0.12, 0.12],
+    [0.56, 0.08, 0.14, 0.17],
+    [0.6, -0.05, 0.13, 0.21],
+    [0.14, 0.17, 0.1, 0.07],
 ];
 
-/// A bubble bath's foam: soft billows heaped over the water within an oval of
-/// this half length and width, dusted with bubbles.
+/// A bubble bath's foam: soft billows heaped over the far half of the water,
+/// within an oval of this half length and width, dusted with bubbles. The tap
+/// end is left clear, for the water to be seen.
 fn foam(b: &mut Builder, [x, water, z]: V, half: [f32; 2]) {
     // Small lumps over the great mounds, to make them billow.
     let lumps: Vec<[f32; 3]> = (0..220)
@@ -234,7 +233,10 @@ fn foam(b: &mut Builder, [x, water, z]: V, half: [f32; 2]) {
             .fold(0.0_f32, f32::max);
         // Down to the water at the sides of the bath.
         let sides = (1.0 - out * out * out).max(0.0);
-        (0.012 + heaped + lumpy * 0.45) * sides - 0.003
+        // Its edge wanders across the middle of the bath.
+        let edge = 0.03 + 0.035 * (v * 23.0).sin() + 0.02 * (v * 57.0).sin();
+        let within = ((u - edge) / 0.12).clamp(0.0, 1.0);
+        (0.012 + heaped + lumpy * 0.45) * sides * within - 0.003
     };
     const APART: f32 = 0.007;
     let across = (2.0 * half[0] / APART).ceil() as usize;
@@ -279,6 +281,10 @@ fn foam(b: &mut Builder, [x, water, z]: V, half: [f32; 2]) {
             (chance(i, 5) * 2.0 - 1.0) * half[1],
         );
         if (u / half[0]).abs().powf(2.7) + (v / half[1]).abs().powf(2.7) > 0.97 {
+            continue;
+        }
+        // A few have drifted off into the clear water.
+        if height(u, v) <= 0.0 && (u < -0.12 || chance(i, 7) > 0.08) {
             continue;
         }
         let radius = 0.0015 + 0.0045 * chance(i, 6).powi(3);
