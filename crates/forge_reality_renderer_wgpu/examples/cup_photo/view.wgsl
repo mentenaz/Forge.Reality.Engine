@@ -8,6 +8,10 @@ struct Look {
     screen: mat4x4<f32>,
     // The photo's focal length, as a share of its width and of its height.
     lens: vec4<f32>,
+    // The turning from the photo's view.
+    turned: mat3x3<f32>,
+    // A plain thing's colour by how far right it faces, outside then inside.
+    shades: array<vec4<f32>, 64>,
 }
 
 @group(0) @binding(0) var<uniform> look: Look;
@@ -21,6 +25,7 @@ struct Corner {
     // Where this is in the photo camera's world, before any turning.
     @location(1) place: vec3<f32>,
     @location(2) seen: f32,
+    @location(3) normal: vec4<f32>,
 }
 
 @vertex
@@ -28,8 +33,20 @@ fn corner_vertex(
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) seen: f32,
+    @location(3) normal: vec4<f32>,
 ) -> Corner {
-    return Corner(look.screen * vec4<f32>(position, 1.0), uv, position, seen);
+    return Corner(look.screen * vec4<f32>(position, 1.0), uv, position, seen, normal);
+}
+
+// The colour of a plain surface facing the way it now does.
+fn shade(normal: vec4<f32>) -> vec3<f32> {
+    let facing = normalize(look.turned * normal.xyz).x;
+    let step = clamp((facing + 1.0) * 16.0 - 0.5, 0.0, 31.0);
+    let low = u32(step);
+    let first = u32(normal.w + 0.5) * 32u;
+    let here = look.shades[first + low].rgb;
+    let next = look.shades[first + min(low + 1u, 31u)].rgb;
+    return mix(here, next, step - f32(low));
 }
 
 @fragment
@@ -45,5 +62,8 @@ fn corner_fragment(corner: Corner) -> @location(0) vec4<f32> {
     } else if corner.seen > 1.5 {
         share = smoothstep(0.8, 0.97, direct.a);
     }
-    return vec4<f32>(mix(painted.rgb, direct.rgb, share), 1.0);
+    let photographed = mix(painted.rgb, direct.rgb, share);
+    // Turned from the photo's view, a plain thing is painted from its
+    // material, the seen and unseen alike, so that no seam shows between them.
+    return vec4<f32>(mix(photographed, shade(corner.normal), look.lens.z), 1.0);
 }

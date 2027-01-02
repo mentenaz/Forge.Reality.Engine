@@ -17,7 +17,7 @@ use winit::{
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
-use crate::projection::{self, Cup, Photo, SIDE, Vertex, focal};
+use crate::projection::{self, Cup, Material, Photo, SHADES, SIDE, Vertex, focal};
 
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -68,9 +68,26 @@ fn turn([x, y, z]: [f32; 3], angle: f32) -> [[f32; 3]; 3] {
     ]
 }
 
+/// The shader's numbers: the matrix, the lens, the turning and the shades.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Look {
+    screen: [[f32; 4]; 4],
+    lens: [f32; 4],
+    turned: [[f32; 4]; 3],
+    shades: [[[f32; 4]; SHADES]; 2],
+}
+
 /// From the world to the screen, with the cups turned `yaw` and tipped `pitch`
 /// and the view made `zoom` times larger, as the columns a shader takes.
-fn screen(stand: Stand, yaw: f32, pitch: f32, zoom: f32, window: [f32; 2]) -> [[f32; 4]; 4] {
+/// With it, the turning alone.
+fn screen(
+    stand: Stand,
+    yaw: f32,
+    pitch: f32,
+    zoom: f32,
+    window: [f32; 2],
+) -> ([[f32; 4]; 4], [[f32; 3]; 3]) {
     let (round, tip) = (turn(stand.upright, yaw), turn([1.0, 0.0, 0.0], pitch));
     let turned: [[f32; 3]; 3] = std::array::from_fn(|i| {
         std::array::from_fn(|j| (0..3).map(|k| tip[i][k] * round[k][j]).sum())
@@ -97,11 +114,13 @@ fn screen(stand: Stand, yaw: f32, pitch: f32, zoom: f32, window: [f32; 2]) -> [[
         },
         model[2].map(|v| -v),
     ];
-    std::array::from_fn(|column| std::array::from_fn(|row| rows[row][column]))
+    let columns = std::array::from_fn(|column| std::array::from_fn(|row| rows[row][column]));
+    (columns, turned)
 }
 
 struct Study {
     stand: Stand,
+    material: Option<Material>,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -178,7 +197,9 @@ impl Study {
             label: Some("cup_photo"),
             source: wgpu::ShaderSource::Wgsl(include_str!("view.wgsl").into()),
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32];
+        let attributes = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x2, 2 => Float32, 3 => Float32x4
+        ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cup_photo"),
             layout: None,
@@ -216,7 +237,7 @@ impl Study {
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cup_photo"),
-            size: 80,
+            size: size_of::<Look>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -299,6 +320,7 @@ impl Study {
         let targets = targets(&device, format, [configuration.width, configuration.height]);
         Ok(Self {
             stand: app.stand,
+            material: app.material,
             window,
             surface,
             device,
@@ -343,14 +365,26 @@ impl Study {
             self.configuration.width as f32,
             self.configuration.height as f32,
         ];
-        let matrix = screen(self.stand, self.yaw, self.pitch, self.zoom, window);
-        self.queue
-            .write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&matrix));
+        let (matrix, turned) = screen(self.stand, self.yaw, self.pitch, self.zoom, window);
         let [wide, high] = self.stand.size.map(|side| side as f32);
         let focal = focal(self.stand.size);
-        let lens = [focal / wide, focal / high, 0.0, 0.0];
+        // How far round from the photo's view the cups are, from 0 to 1 as
+        // the photo gives way to the material.
+        let trace = turned[0][0] + turned[1][1] + turned[2][2];
+        let angle = ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos();
+        let away = ((angle - 0.04) / 0.45).clamp(0.0, 1.0);
+        let away = away * away * (3.0 - 2.0 * away);
+        let away = if self.material.is_some() { away } else { 0.0 };
+        let look = Look {
+            screen: matrix,
+            lens: [focal / wide, focal / high, away, 0.0],
+            turned: std::array::from_fn(|column| {
+                [turned[0][column], turned[1][column], turned[2][column], 0.0]
+            }),
+            shades: self.material.unwrap_or([[[0.0; 4]; SHADES]; 2]),
+        };
         self.queue
-            .write_buffer(&self.uniforms, 64, bytemuck::cast_slice(&lens));
+            .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&look));
         let shown = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.format),
             ..Default::default()
@@ -436,6 +470,7 @@ impl Study {
 
 struct App {
     stand: Stand,
+    material: Option<Material>,
     columns: usize,
     mesh: Vec<Vertex>,
     atlas: Vec<u8>,
@@ -499,7 +534,7 @@ pub fn run(photo: &Photo, cups: Vec<Cup>, extra: Option<Extra>) -> anyhow::Resul
         upright: cups[0].axis.map(|v| -v),
         size: photo.size,
     };
-    let mut atlas = projection::atlas(photo, &cups);
+    let (mut atlas, material) = projection::atlas(photo, &cups);
     let mut mesh = projection::mesh(&cups);
     let mut columns = cups.len();
     // The extra thing's colours stand beside the cups'.
@@ -523,6 +558,7 @@ pub fn run(photo: &Photo, cups: Vec<Cup>, extra: Option<Extra>) -> anyhow::Resul
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App {
         stand,
+        material,
         columns,
         mesh,
         atlas,
@@ -532,4 +568,13 @@ pub fn run(photo: &Photo, cups: Vec<Cup>, extra: Option<Extra>) -> anyhow::Resul
     };
     event_loop.run_app(&mut app)?;
     app.failed.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_shader_is_accepted() {
+        let read = wgpu::naga::front::wgsl::parse_str(include_str!("view.wgsl"));
+        assert!(read.is_ok(), "{:?}", read.err());
+    }
 }

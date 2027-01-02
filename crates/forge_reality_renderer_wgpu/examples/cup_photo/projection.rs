@@ -16,7 +16,7 @@ pub fn focal(size: [u32; 2]) -> f32 {
 
 /// The radius at the mouth before a cup is scaled.
 pub const MOUTH: f32 = 0.34;
-const THICK: f32 = 0.008;
+pub const THICK: f32 = 0.008;
 /// Texels round and along each surface; two cups, outside and in, fill the
 /// square atlas.
 pub const SIDE: usize = 1024;
@@ -311,9 +311,73 @@ fn feather(marked: &[bool], reach: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Steps in a table of shades, from facing left to facing right.
+pub const SHADES: usize = 32;
+
+/// The colour of a plain surface by the way it faces, from left to right, as
+/// the light that the screen gives off.
+pub type Shades = [[f32; 4]; SHADES];
+
+/// A plain thing's shades, outside and inside: what is needed to paint it from
+/// any side, including those the photo does not show.
+pub type Material = [Shades; 2];
+
+/// The shades of what was seen: for each way of facing, the middle colour of
+/// the texels facing that way, and for the ways not seen, the nearest one's.
+fn shades(seen: &[Option<[u8; 4]>], facing: impl Fn(usize) -> f32) -> Shades {
+    let mut found: Vec<[Vec<u8>; 3]> = (0..SHADES).map(|_| Default::default()).collect();
+    for (i, colour) in seen.iter().enumerate() {
+        let Some(colour) = colour else { continue };
+        let step = ((facing(i) + 1.0) / 2.0 * SHADES as f32) as usize;
+        for (channel, values) in found[step.min(SHADES - 1)].iter_mut().enumerate() {
+            values.push(colour[channel]);
+        }
+    }
+    let middle: Vec<Option<[f32; 3]>> = found
+        .into_iter()
+        .map(|mut channels| {
+            let enough = channels[0].len() > 64;
+            enough.then(|| {
+                std::array::from_fn(|k| {
+                    channels[k].sort_unstable();
+                    let v = f32::from(channels[k][channels[k].len() / 2]) / 255.0;
+                    ((v + 0.055) / 1.055).powf(2.4)
+                })
+            })
+        })
+        .collect();
+    let mut filled: Vec<[f32; 3]> = (0..SHADES)
+        .map(|i| {
+            (0..SHADES)
+                .flat_map(|far| [i.checked_sub(far), Some(i + far)])
+                .flatten()
+                .find_map(|j| middle.get(j).copied().flatten())
+                .unwrap_or([0.5; 3])
+        })
+        .collect();
+    // Softened, so that one step does not show against the next.
+    for _ in 0..3 {
+        filled = (0..SHADES)
+            .map(|i| {
+                let (a, b) = (filled[i.saturating_sub(1)], filled[(i + 1).min(SHADES - 1)]);
+                std::array::from_fn(|k| (a[k] + 2.0 * filled[i][k] + b[k]) / 4.0)
+            })
+            .collect();
+    }
+    std::array::from_fn(|i| {
+        let [r, g, b] = filled[i];
+        [r, g, b, 1.0]
+    })
+}
+
 /// Paints one surface of one cup: what the camera saw, and the rest borrowed.
 /// The alpha of each texel says how surely it was seen.
-fn surface(photo: &Photo, cups: &[Cup], which: usize, inner: bool) -> Vec<[u8; 4]> {
+fn surface(
+    photo: &Photo,
+    cups: &[Cup],
+    which: usize,
+    inner: bool,
+) -> (Vec<[u8; 4]>, Option<Shades>) {
     let cup = &cups[which];
     let facing = if inner { -1.0 } else { 1.0 };
     let inset = if inner { THICK } else { 0.0 };
@@ -363,6 +427,13 @@ fn surface(photo: &Photo, cups: &[Cup], which: usize, inner: bool) -> Vec<[u8; 4
         .map(|(c, &keep)| c.filter(|_| keep))
         .collect();
 
+    let table = plain(&seen).then(|| {
+        shades(&seen, |i| {
+            let along = (i / SIDE) as f32 / (SIDE - 1) as f32;
+            facing * cup.point(angle(i % SIDE), along, inset).1[0]
+        })
+    });
+
     // First from higher or lower, which keeps the upright streaks.
     let mut filled = seen.clone();
     for column in 0..SIDE {
@@ -390,7 +461,7 @@ fn surface(photo: &Photo, cups: &[Cup], which: usize, inner: bool) -> Vec<[u8; 4
     }
     // On a plain glazed thing the borrowed strips show as streaks, so there
     // they are blurred away. A grained thing keeps them, as its grain.
-    if plain(&seen) {
+    if table.is_some() {
         soften(&mut filled, &seen);
     }
     // What nothing reaches takes the middling colour of what was seen.
@@ -399,31 +470,38 @@ fn surface(photo: &Photo, cups: &[Cup], which: usize, inner: bool) -> Vec<[u8; 4
         let sum: usize = seen.iter().flatten().map(|c| usize::from(c[k])).sum();
         (sum / count) as u8
     });
-    filled
+    let texels = filled
         .into_iter()
         .zip(feather(&sure, 8))
         .map(|(c, sureness)| {
             let [r, g, b, _] = c.unwrap_or(middling);
             [r, g, b, sureness]
         })
-        .collect()
+        .collect();
+    (texels, table)
 }
 
 /// The atlas of all the surfaces: the cups side by side, the outsides above
-/// the insides.
-pub fn atlas(photo: &Photo, cups: &[Cup]) -> Vec<u8> {
+/// the insides. With it, the material of a single plain cup.
+pub fn atlas(photo: &Photo, cups: &[Cup]) -> (Vec<u8>, Option<Material>) {
+    let mut tables = Vec::new();
     let wide = SIDE * cups.len();
     let mut atlas = vec![0; wide * SIDE * 8];
     for which in 0..cups.len() {
         for inner in [false, true] {
-            let painted = surface(photo, cups, which, inner);
+            let (painted, table) = surface(photo, cups, which, inner);
+            tables.extend(table);
             for (row, line) in painted.chunks(SIDE).enumerate() {
                 let start = ((usize::from(inner) * SIDE + row) * wide + which * SIDE) * 4;
                 atlas[start..start + SIDE * 4].copy_from_slice(line.as_flattened());
             }
         }
     }
-    atlas
+    let material = match (cups.len(), tables.as_slice()) {
+        (1, &[outside, inside]) => Some([outside, inside]),
+        _ => None,
+    };
+    (atlas, material)
 }
 
 #[repr(C)]
@@ -436,6 +514,8 @@ pub struct Vertex {
     /// atlas agrees; 2 takes the photo whatever the atlas says; below 0 is for
     /// what stands in front of the cups, by as much as it is below.
     pub seen: f32,
+    /// The way out of the surface, and 1 if it takes the inside's shades.
+    pub normal: [f32; 4],
 }
 
 /// The triangles of both cups: outside, inside, the lip and the base.
@@ -469,6 +549,12 @@ pub fn mesh(cups: &[Cup]) -> Vec<Vertex> {
             Vertex {
                 position,
                 uv: uv(i, along, inner),
+                normal: [
+                    facing * out[0],
+                    facing * out[1],
+                    facing * out[2],
+                    f32::from(u8::from(inner)),
+                ],
                 seen: if hidden {
                     0.0
                 } else {
@@ -495,6 +581,7 @@ pub fn mesh(cups: &[Cup]) -> Vec<Vertex> {
                 Vertex {
                     position,
                     uv: uv(i, 0.004, false),
+                    normal: [-cup.axis[0], -cup.axis[1], -cup.axis[2], 0.0],
                     // The camera looks down on the whole of the lip, so it
                     // is taken from the photo however the walls under it are.
                     seen: if behind(position) { 0.0 } else { 2.0 },
@@ -521,6 +608,7 @@ pub fn mesh(cups: &[Cup]) -> Vec<Vertex> {
                 position: at,
                 uv: [(which as f32 + column) / cups.len() as f32, row / 2.0],
                 seen: 0.0,
+                normal: [-cup.axis[0], -cup.axis[1], -cup.axis[2], 1.0],
             }
         };
         for i in 0..AROUND {

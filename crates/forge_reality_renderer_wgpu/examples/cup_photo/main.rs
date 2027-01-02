@@ -64,7 +64,7 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{PHOTO, cups};
-    use crate::projection::{mesh, project};
+    use crate::projection::{Photo, atlas, mesh, project};
 
     #[test]
     fn the_standing_rim_falls_where_the_photo_has_it() {
@@ -99,5 +99,29 @@ mod tests {
         assert!(corners.iter().all(|v| {
             v.position.iter().all(|p| p.is_finite()) && v.uv.iter().all(|t| (0.0..=1.0).contains(t))
         }));
+    }
+
+    #[test]
+    fn a_plain_cup_has_a_material_and_a_grained_one_has_none() {
+        let one = [cups()[0]];
+        let photo = |colour: fn(usize) -> u8| Photo {
+            size: PHOTO,
+            rgba: (0..(PHOTO[0] * PHOTO[1]) as usize)
+                .flat_map(|i| [colour(i), colour(i), colour(i), 255])
+                .collect(),
+        };
+        let (_, plain) = atlas(&photo(|_| 188), &one);
+        let Some([outside, inside]) = plain else {
+            panic!("no material");
+        };
+        // 188 on the screen is about half the light.
+        for shade in outside.iter().chain(&inside) {
+            assert!((shade[1] - 0.5).abs() < 0.01, "{shade:?}");
+        }
+        let checked = |i: usize| {
+            let (x, y) = (i % PHOTO[0] as usize, i / PHOTO[0] as usize);
+            if (x / 6 + y / 6) % 2 == 0 { 40 } else { 220 }
+        };
+        assert!(atlas(&photo(checked), &one).1.is_none());
     }
 }

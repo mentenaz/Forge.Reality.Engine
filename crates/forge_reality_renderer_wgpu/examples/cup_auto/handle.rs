@@ -4,7 +4,7 @@
 
 use std::f32::consts::TAU;
 
-use crate::projection::{Cup, Photo, SIDE, Vertex, colour, focal};
+use crate::projection::{Cup, Photo, SIDE, THICK, Vertex, colour, focal};
 use crate::window::Extra;
 
 /// Steps round the bar.
@@ -17,6 +17,21 @@ type V = [f32; 3];
 pub struct Handle {
     pub line: Vec<[f32; 2]>,
     pub half: Vec<f32>,
+}
+
+/// A place that would be inside the cup, moved out into its wall, so that the
+/// ends of the handle do not come through.
+fn kept_out(cup: &Cup, place: V) -> V {
+    let from: V = std::array::from_fn(|k| place[k] - cup.mouth[k]);
+    let along: f32 = (0..3).map(|k| from[k] * cup.axis[k]).sum();
+    let out: V = std::array::from_fn(|k| from[k] - along * cup.axis[k]);
+    let far = out[0].hypot(out[1]).hypot(out[2]);
+    let share = along / cup.long;
+    let wall = cup.wide + (cup.narrow - cup.wide) * share - THICK / 2.0;
+    if !(0.0..=1.0).contains(&share) || far >= wall || far < 1.0e-6 {
+        return place;
+    }
+    std::array::from_fn(|k| place[k] + out[k] * (wall / far - 1.0))
 }
 
 impl Handle {
@@ -84,10 +99,10 @@ impl Handle {
             // Across the picture is x and down; toward the eye is the normal.
             let out = [x, -y, 0.0];
             let toward = if dot(normal, at) < 0.0 { 1.0 } else { -1.0 };
+            let way: V = std::array::from_fn(|k| cos * out[k] + sin * toward * normal[k]);
             Vertex {
-                position: std::array::from_fn(|k| {
-                    at[k] + radius * (cos * out[k] + sin * toward * normal[k])
-                }),
+                position: kept_out(cup, std::array::from_fn(|k| at[k] + radius * way[k])),
+                normal: [way[0], way[1], way[2], 0.0],
                 uv: [
                     (j as f32 + 0.5) / (ROUND + 1) as f32,
                     (i as f32 + 0.5) / points as f32,
