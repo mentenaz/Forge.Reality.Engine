@@ -151,7 +151,9 @@ pub fn stand(b: &mut Builder, at: V, turn: f32, glaze: Option<V>, drink: Drink) 
             let [x, y, z, _] = triangle[i].normal;
             (placed(triangle[i].position), turned([x, y, z]))
         });
-        b.triangle(corners, stuff::ENAMEL, colors[inside]);
+        // The mesh is wound rightly; round the handle's joins its shading leans
+        // too far to show which side of a face is the front.
+        b.wound(corners, stuff::ENAMEL, colors[inside]);
     }
 }
 
@@ -169,6 +171,28 @@ mod tests {
         };
         stand(&mut b, [1.0, 2.0, 3.0], 0.0, None, COFFEE);
         assert!(!b.solid.is_empty());
+        // Every face of the mug is left wound as its mesh has it. The builder
+        // leaves out faces of no size, so they are left out here too.
+        let mug = mug();
+        let mesh = mug.mesh();
+        let turned = |p: [V; 3]| cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        let least = 1.0e-14 / size(&mug).powi(4);
+        let faces = mesh.as_chunks::<3>().0.iter().filter(|face| {
+            let across = turned(std::array::from_fn(|i| face[i].position));
+            dot(across, across) >= least
+        });
+        let enamel: Vec<_> = b.solid.iter().filter(|v| v.look == stuff::ENAMEL).collect();
+        assert_eq!(enamel.len(), faces.clone().count() * 3);
+        for (face, built) in faces.zip(enamel.as_chunks::<3>().0) {
+            let leaning = |across: V, n: V| dot(unit(across), n);
+            let [x, y, z, _] = face[0].normal;
+            let before = leaning(turned(std::array::from_fn(|i| face[i].position)), [x, y, z]);
+            let after = leaning(
+                turned(std::array::from_fn(|i| built[i].position)),
+                built[0].normal,
+            );
+            assert!((before - after).abs() < 0.05, "{before} {after}");
+        }
         // The drink lies level, below the rim.
         let drink: Vec<_> = b.solid.iter().filter(|v| v.look == stuff::LIQUID).collect();
         assert!(!drink.is_empty());

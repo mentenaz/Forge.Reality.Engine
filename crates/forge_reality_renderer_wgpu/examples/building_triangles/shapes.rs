@@ -128,15 +128,22 @@ impl Builder {
     /// One triangle, its corners given in the frame with the way each faces.
     /// They are put in order so that the front is the side they face.
     pub fn triangle(&mut self, corners: [(V, V); 3], stuff: u32, color: V) {
+        let [a, b, c] = corners;
+        let face = cross(sub(b.0, a.0), sub(c.0, a.0));
+        let toward = add(add(a.1, b.1), c.1);
+        let back = dot(face, toward) < 0.0;
+        self.wound(if back { [a, c, b] } else { corners }, stuff, color);
+    }
+
+    /// One triangle whose corners are already in order, counterclockwise seen
+    /// from its front: for a shape whose smooth shading leans too far from its
+    /// faces to tell the front by.
+    pub fn wound(&mut self, corners: [(V, V); 3], stuff: u32, color: V) {
         let frame = self.frame();
-        let mut placed = corners.map(|(p, n)| (frame.place(p), unit(frame.way(n))));
+        let placed = corners.map(|(p, n)| (frame.place(p), unit(frame.way(n))));
         let face = cross(sub(placed[1].0, placed[0].0), sub(placed[2].0, placed[0].0));
         if dot(face, face) < 1.0e-14 {
             return;
-        }
-        let toward = add(add(placed[0].1, placed[1].1), placed[2].1);
-        if dot(face, toward) < 0.0 {
-            placed.swap(1, 2);
         }
         let look = stuff | (self.part << 8);
         let list = if stuff == stuff::GLASS || stuff == stuff::LEADED {
