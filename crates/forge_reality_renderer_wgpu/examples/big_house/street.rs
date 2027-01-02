@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The street before the plot: a sidewalk each side of the road, their kerbs,
-//! the markings, the drive's crossing and the street lamps.
+//! the markings, the drive's crossing, the street lamps, the mailbox by the
+//! gate and the fire hydrant.
 
 use crate::house::slab;
 use crate::plan::{ROAD, STREET_LAMPS};
@@ -162,6 +163,124 @@ fn lamp(b: &mut Builder, [x, y, z]: V) {
     );
 }
 
+/// Where the mailbox stands, by the front gate, and the hydrant, by the kerb.
+const MAILBOX: [f32; 2] = [-3.0, 12.55];
+const HYDRANT: [f32; 2] = [2.6, 13.8];
+
+const RED: V = [0.5, 0.025, 0.015];
+const BOX: V = [0.03, 0.08, 0.16];
+const BRASS: V = [0.62, 0.42, 0.12];
+
+/// A mailbox on a post, its door and flag toward the street.
+fn mailbox(b: &mut Builder, [x, z]: [f32; 2]) {
+    let under = RAISED + 0.98;
+    b.block(
+        [x, (RAISED + under) / 2.0, z],
+        [0.05, (under - RAISED) / 2.0, 0.05],
+        0.012,
+        stuff::WOOD,
+        [0.2, 0.11, 0.05],
+    );
+    // A flat floor and sides, under a round top.
+    b.block(
+        [x, under + 0.085, z],
+        [0.14, 0.085, 0.24],
+        0.008,
+        stuff::SHINY,
+        BOX,
+    );
+    b.rod(
+        [x, under + 0.17, z - 0.24],
+        [x, under + 0.17, z + 0.24],
+        0.14,
+        stuff::SHINY,
+        BOX,
+    );
+    // The door, standing a little proud, with its catch.
+    b.block(
+        [x, under + 0.09, z + 0.246],
+        [0.125, 0.08, 0.006],
+        0.004,
+        stuff::SHINY,
+        BOX.map(|c| c * 1.5),
+    );
+    b.ball([x, under + 0.2, z + 0.26], 0.022, stuff::METAL, BRASS);
+    // The flag, up.
+    b.rod(
+        [x + 0.15, under + 0.1, z],
+        [x + 0.15, under + 0.42, z],
+        0.009,
+        stuff::METAL,
+        RED,
+    );
+    b.block(
+        [x + 0.153, under + 0.37, z + 0.07],
+        [0.006, 0.05, 0.07],
+        0.003,
+        stuff::SHINY,
+        RED,
+    );
+    // A brass name plate toward the walk.
+    b.block(
+        [x - 0.144, under + 0.09, z],
+        [0.004, 0.035, 0.12],
+        0.002,
+        stuff::METAL,
+        BRASS,
+    );
+}
+
+/// A fire hydrant: a domed barrel with a capped outlet to each side and a
+/// wider one toward the road.
+fn hydrant(b: &mut Builder, [x, z]: [f32; 2]) {
+    let y = RAISED;
+    b.turned(
+        [x, y, z],
+        &[
+            [0.0, 0.0],
+            [0.19, 0.0],
+            [0.19, 0.05],
+            [0.125, 0.07],
+            [0.115, 0.44],
+            [0.15, 0.46],
+            [0.15, 0.52],
+            [0.12, 0.54],
+            [0.11, 0.6],
+            [0.075, 0.67],
+            [0.0, 0.7],
+        ],
+        stuff::SHINY,
+        RED,
+    );
+    // The nut that opens it.
+    b.block(
+        [x, y + 0.72, z],
+        [0.028, 0.028, 0.028],
+        0.006,
+        stuff::METAL,
+        BRASS,
+    );
+    let outlet = |b: &mut Builder, [dx, dz]: [f32; 2], radius: f32| {
+        let at = |far: f32| [x + dx * far, y + 0.33, z + dz * far];
+        b.rod(at(0.08), at(0.18), radius, stuff::SHINY, RED);
+        b.rod(at(0.18), at(0.215), radius * 1.18, stuff::METAL, BRASS);
+        b.ball(at(0.222), radius * 0.35, stuff::METAL, BRASS);
+    };
+    outlet(b, [-1.0, 0.0], 0.055);
+    outlet(b, [1.0, 0.0], 0.055);
+    outlet(b, [0.0, 1.0], 0.08);
+    // Bolts round the foot.
+    for i in 0..8_u8 {
+        let (sin, cos) = (f32::from(i) / 8.0 * std::f32::consts::TAU).sin_cos();
+        b.ball(
+            [x + 0.16 * cos, y + 0.055, z + 0.16 * sin],
+            0.016,
+            stuff::METAL,
+            BRASS,
+        );
+    }
+}
+
 /// How far a lamp's head reaches from its post.
 const LAMP_ARM: f32 = 0.9;
 
@@ -169,6 +288,21 @@ pub fn build(b: &mut Builder) {
     road(b);
     let [near, far] = WALKS;
     let [left, right] = CROSSING;
+    // Mortar under each, so no grass shows between the stones.
+    for [back, front] in [[near[0], ROAD[0]], [ROAD[1], far[1]]] {
+        let corners = [
+            [-FAR, 0.004, front],
+            [FAR, 0.004, front],
+            [FAR, 0.004, back],
+            [-FAR, 0.004, back],
+        ];
+        b.quad(
+            corners,
+            [0.0, 1.0, 0.0],
+            stuff::PLAIN,
+            CONCRETE.map(|c| c * 0.5),
+        );
+    }
     for run in [[-FAR, left], [right, FAR]] {
         paved(b, run, near, RAISED);
         kerb(b, run, near[1], RAISED + 0.01);
@@ -181,9 +315,11 @@ pub fn build(b: &mut Builder) {
     for at in STREET_LAMPS {
         lamp(b, at);
     }
+    mailbox(b, MAILBOX);
+    hydrant(b, HYDRANT);
 }
 
-/// The lamp posts, as things in a walker's way.
+/// The lamp posts, mailbox and hydrant, as things in a walker's way.
 pub fn solids() -> Vec<[f32; 4]> {
     STREET_LAMPS
         .iter()
@@ -195,5 +331,9 @@ pub fn solids() -> Vec<[f32; 4]> {
             };
             [x, post, 0.1, 0.1]
         })
+        .chain([
+            [MAILBOX[0], MAILBOX[1], 0.15, 0.25],
+            [HYDRANT[0], HYDRANT[1], 0.19, 0.19],
+        ])
         .collect()
 }
