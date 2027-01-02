@@ -35,17 +35,52 @@ pub const FITTINGS: [(&str, [f32; 2]); 13] = [
     ("garage", [9.0, 2.0]),
 ];
 /// The water in the bath: its middle, and half its length and width.
-pub const BATH_WATER: (V, [f32; 2]) = ([-2.5, 0.53, -5.33], [0.719, 0.299]);
+pub const BATH_WATER: (V, [f32; 2]) = ([-2.5, 0.53 + RISE, -5.33], [0.719, 0.299]);
 /// The glass over the basin, facing +x: its middle and radius.
-pub const MIRROR: (V, f32) = ([-3.331, 1.58, -3.0], 0.292);
+pub const MIRROR: (V, f32) = ([-3.331, 1.58 + RISE, -3.0], 0.292);
 /// The wicks of the candles on the dining table.
-pub const WICKS: [V; 2] = [[3.3, 1.087, 2.2], [3.9, 1.087, 2.2]];
+pub const WICKS: [V; 2] = [[3.3, 1.087 + RISE, 2.2], [3.9, 1.087 + RISE, 2.2]];
 /// The fence round the property.
 pub const FENCE: [f32; 4] = [-15.0, 15.0, -15.0, 12.0];
+/// How far the house stands above the ground, on its stone base. The garage
+/// stays down, for the drive.
+pub const RISE: f32 = 0.45;
+/// The steps up to the porch and to the back door: each from left to right and
+/// back to front, and the height of its top.
+pub const STEPS: [([f32; 4], f32); 4] = [
+    ([-2.4, -0.6, 6.2, 6.5], RISE * 2.0 / 3.0),
+    ([-2.4, -0.6, 6.5, 6.8], RISE / 3.0),
+    ([5.0, 6.2, -6.3, -6.0], RISE * 2.0 / 3.0),
+    ([5.0, 6.2, -6.6, -6.3], RISE / 3.0),
+];
 /// How high the walls are, and how thick outside and in.
 pub const HEIGHT: f32 = 2.61;
 pub const OUTER: f32 = 0.2;
 pub const INNER: f32 = 0.1;
+/// How far what stands at a place is lifted: all of the house, none of the
+/// garage or the grounds.
+pub fn rise_at(x: f32, z: f32) -> f32 {
+    let [left, right, back, front] = HOUSE;
+    if x >= left && x < right - 0.01 && z >= back && z <= front {
+        RISE
+    } else {
+        0.0
+    }
+}
+
+/// How high the floor underfoot is.
+pub fn floor_at(x: f32, z: f32) -> f32 {
+    let on =
+        |[left, right, back, front]: [f32; 4]| x >= left && x < right && z >= back && z < front;
+    if on(PORCH) {
+        return RISE + 0.07;
+    }
+    STEPS
+        .iter()
+        .find(|&&(step, _)| on(step))
+        .map_or(rise_at(x, z), |&(_, high)| high)
+}
+
 /// How high doorways are.
 pub const DOOR_HIGH: f32 = 2.15;
 
@@ -309,8 +344,8 @@ pub const LIGHTS: [V; 16] = [
     [-2.5, 0.75, 7.5],
     [-0.5, 0.75, 9.5],
     [-2.5, 0.75, 11.2],
-    [-2.3, 1.9, 4.12],
-    [-0.7, 1.9, 4.12],
+    [-2.3, 1.9 + RISE, 4.12],
+    [-0.7, 1.9 + RISE, 4.12],
     [-6.6, 0.75, 6.0],
     [-11.6, 0.75, 3.0],
     [-13.2, 0.75, -3.0],
@@ -409,6 +444,21 @@ mod tests {
             let (x, z) = (i as f32 * STEP, j as f32 * STEP);
             (left..right).contains(&x) && (back..front).contains(&z)
         })
+    }
+
+    #[test]
+    fn the_steps_climb_to_the_porch_and_into_the_house() {
+        use super::{RISE, floor_at};
+        // Up the front walk, over the porch and in at the door.
+        let climb = [6.9, 6.6, 6.3, 5.0].map(|z| floor_at(-1.5, z));
+        assert!(
+            climb
+                .windows(2)
+                .all(|pair| pair[1] > pair[0] && pair[1] - pair[0] < 0.25)
+        );
+        assert!((floor_at(-1.5, 3.0) - RISE).abs() < 1.0e-6);
+        // The garage stays on the ground.
+        assert!(floor_at(9.0, 0.0).abs() < 1.0e-6);
     }
 
     #[test]

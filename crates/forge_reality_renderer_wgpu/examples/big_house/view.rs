@@ -154,13 +154,15 @@ fn picked(eye: V, ray: V, roofed: bool) -> Option<usize> {
         WALLS.iter().any(|wall| {
             meets(eye, ray, wall.along_x, wall.at).is_some_and(|(away, at)| {
                 let along = if wall.along_x { at[0] } else { at[2] };
+                // How high up the wall, from its own foot.
+                let high = at[1] - plan::rise_at(if wall.along_x { along } else { wall.at }, 0.0);
                 away < within - 0.15
-                    && (0.0..=HEIGHT).contains(&at[1])
+                    && (0.0..=HEIGHT).contains(&high)
                     && (wall.run[0]..=wall.run[1]).contains(&along)
                     && !wall
                         .holes
                         .iter()
-                        .any(|h| (along - h.at).abs() < h.half && (h.low..h.high).contains(&at[1]))
+                        .any(|h| (along - h.at).abs() < h.half && (h.low..h.high).contains(&high))
             })
         })
     };
@@ -172,8 +174,9 @@ fn picked(eye: V, ray: V, roofed: bool) -> Option<usize> {
             let (away, at) = meets(eye, ray, door.along_x, if door.along_x { z } else { x })?;
             let off = if door.along_x { at[0] - x } else { at[2] - z };
             let inside = x > HOUSE[0] && x < HOUSE[1] && z > HOUSE[2] + 0.5 && z < HOUSE[3] - 0.5;
-            let hidden = roofed && inside && eye[1] > HEIGHT;
-            (off.abs() <= door.half && (0.0..=DOOR_HIGH).contains(&at[1]) && !hidden)
+            let hidden = roofed && inside && eye[1] > HEIGHT + plan::RISE;
+            let high = at[1] - plan::rise_at(x, z);
+            (off.abs() <= door.half && (0.0..=DOOR_HIGH).contains(&high) && !hidden)
                 .then_some((i, away))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -189,14 +192,16 @@ fn covering() -> Vec<tiles::Batch> {
     };
     let rise = PITCH.to_radians().tan();
     let eaves = HEIGHT + 0.1 - EAVES_OUT * rise;
-    for ([left, right, back, front], [west, east]) in [(HOUSE, [0.12, 0.12]), (GARAGE, [0.0, 0.12])]
-    {
+    for ([left, right, back, front], [west, east], rise_by) in [
+        (HOUSE, [0.12, 0.12], plan::RISE),
+        (GARAGE, [0.0, 0.12], 0.0),
+    ] {
         let (from, to) = (left - west, right + east);
         let slopes = tiles::covering(
             sort,
             (to - from) / 2.0,
             (front - back) / 2.0 + EAVES_OUT,
-            eaves,
+            eaves + rise_by,
         );
         for (vertices, mut lies) in slopes.into_iter().flatten() {
             // Laid about the middle, then moved to its place.
@@ -741,7 +746,12 @@ impl Viewer {
     /// The eye, the three ways of the screen, and how far its edges reach.
     fn camera(&self) -> (V, [V; 3], [f32; 2]) {
         let (eye, forward, field) = match &self.walker {
-            Some(walker) => (walker.eye(), walker.forward(), walk::FIELD),
+            Some(walker) => {
+                // The eyes go up the steps with the feet.
+                let [x, y, z] = walker.eye();
+                let up = plan::floor_at(x, z);
+                ([x, y + up, z], walker.forward(), walk::FIELD)
+            }
             None => {
                 let out = direction(self.view);
                 (

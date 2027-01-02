@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::plan::{DOOR_HIGH, FITTINGS, Fill, LIGHTS, ROOMS, WALLS, WICKS};
+use crate::plan::{DOOR_HIGH, FITTINGS, Fill, HOUSE, LIGHTS, RISE, ROOMS, WALLS, WICKS};
 use crate::shapes::V;
 
 fn list(into: &mut String, name: &str, kind: &str, entries: impl Iterator<Item = String>) {
@@ -26,6 +26,9 @@ fn place([x, y, z]: V) -> String {
 pub fn source() -> String {
     let mut all = String::from(include_str!("../building_triangles/cottage.wgsl"));
     all.push_str(include_str!("rooms.wgsl"));
+    let [_, right, _, _] = HOUSE;
+    let _ = writeln!(all, "const RISE: f32 = {RISE:?};");
+    let _ = writeln!(all, "const HOUSE_RIGHT: f32 = {right:?};");
     list(
         &mut all,
         "ROOM_FLOORS",
@@ -39,7 +42,10 @@ pub fn source() -> String {
         &mut all,
         "ROOM_LAMPS",
         "vec3<f32>",
-        ROOMS.iter().map(|r| place([r.lamp[0], 2.05, r.lamp[1]])),
+        ROOMS.iter().map(|r| {
+            let rise = if r.name == "garage" { 0.0 } else { RISE };
+            place([r.lamp[0], 2.05 + rise, r.lamp[1]])
+        }),
     );
     list(
         &mut all,
@@ -54,7 +60,8 @@ pub fn source() -> String {
         "vec4<f32>",
         FITTINGS.iter().map(|&(name, [x, z])| {
             let r = room(name);
-            format!("vec4<f32>({x:?}, 2.3, {z:?}, {r}.0)")
+            let y = if name == "garage" { 2.3 } else { 2.3 + RISE };
+            format!("vec4<f32>({x:?}, {y:?}, {z:?}, {r}.0)")
         }),
     );
     list(
@@ -75,11 +82,14 @@ pub fn source() -> String {
                 .filter(|h| h.fill == Fill::Window)
                 .map(move |h| {
                     let y = (h.low + DOOR_HIGH) / 2.0;
-                    if wall.along_x {
-                        [h.at, y, wall.at]
+                    let [x, z] = if wall.along_x {
+                        [h.at, wall.at]
                     } else {
-                        [wall.at, y, h.at]
-                    }
+                        [wall.at, h.at]
+                    };
+                    // The garage's window stays down with it.
+                    let rise = if x > HOUSE[1] { 0.0 } else { RISE };
+                    [x, y + rise, z]
                 })
         })
         .collect();

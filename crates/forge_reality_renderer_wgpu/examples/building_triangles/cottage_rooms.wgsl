@@ -7,6 +7,10 @@ const HAZE: vec2<f32> = vec2<f32>(22.0, 55.0);
 // How much the years have done to the plaster.
 const WEAR: f32 = 1.0;
 
+fn ceiling_at(p: vec3<f32>) -> f32 {
+    return HEIGHT;
+}
+
 // Light from anything besides the sun, the sky and the lamps.
 fn extra_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(0.0);

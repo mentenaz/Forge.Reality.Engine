@@ -7,7 +7,9 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use crate::bathroom;
+use crate::house::raised;
 use crate::house::{CREAM, DARK_OAK, OAK, slab};
+use crate::plan::RISE;
 use crate::plan::ROOMS;
 use crate::sets;
 use crate::shapes::{Builder, Frame, V, stuff};
@@ -797,12 +799,14 @@ pub fn build(b: &mut Builder) {
             .find(|r| r.name == name)
             .map_or([0.0; 4], |r| r.floor)
     };
-    lounge(b, floor("lounge"));
-    dining_room(b, floor("dining room"));
-    kitchen(b, floor("kitchen"));
-    washroom(b, floor("washroom"));
-    bedrooms(b);
-    halls(b);
+    raised(b, RISE, |b| {
+        lounge(b, floor("lounge"));
+        dining_room(b, floor("dining room"));
+        kitchen(b, floor("kitchen"));
+        washroom(b, floor("washroom"));
+        bedrooms(b);
+        halls(b);
+    });
     garage(b, floor("garage"));
 }
 

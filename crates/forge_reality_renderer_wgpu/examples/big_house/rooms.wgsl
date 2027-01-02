@@ -34,6 +34,11 @@ fn room_of(p: vec3<f32>) -> i32 {
     return -1;
 }
 
+// How high the ceiling is over a place: the house stands up on its base.
+fn ceiling_at(p: vec3<f32>) -> f32 {
+    return HEIGHT + select(0.0, RISE, p.x < HOUSE_RIGHT - 0.01);
+}
+
 fn indoors(p: vec3<f32>) -> bool {
     return room_of(p) >= 0;
 }
@@ -70,7 +75,7 @@ fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
     let within = vec2<f32>(min(p.x - r.x, r.y - p.x), min(p.z - r.z, r.w - p.z));
     var open = 1.0;
     // Under a ceiling the sky is only seen through the windows.
-    if view.sun.w > 0.5 && p.y < HEIGHT {
+    if view.sun.w > 0.5 && p.y < ceiling_at(p) {
         var windows = WINDOWS;
         var near = 0.0;
         for (var i = 0; i < WINDOW_COUNT; i++) {

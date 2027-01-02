@@ -4,8 +4,8 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use crate::house::{DARK_OAK, OAK, STONE, slab};
-use crate::plan::{FENCE, LEVEL, LIGHTS, POOL};
+use crate::house::{DARK_OAK, OAK, STONE, raised, slab};
+use crate::plan::{FENCE, LEVEL, LIGHTS, POOL, RISE};
 use crate::shapes::{Builder, Frame, V, stuff};
 
 const PAINT: V = [0.7, 0.69, 0.64];
@@ -433,7 +433,8 @@ pub fn build(b: &mut Builder) {
     paths(b);
     boundary(b);
     lights(b);
-    seat(b, [1.0, 4.4], 0.0);
+    // The porch's bench, up on its floor.
+    raised(b, RISE + 0.07, |b| seat(b, [1.0, 4.4], 0.0));
     seat(b, [-13.8, 1.0], -FRAC_PI_2);
 }
 

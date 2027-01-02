@@ -4,6 +4,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
+use crate::plan::RISE;
 use crate::planting::{Batch, Stand};
 use crate::plants::Plants;
 
@@ -173,7 +174,7 @@ pub fn batches(grown: &Plants) -> Vec<Batch> {
                 .filter(|p| p.0 == species.name)
                 .map(|&(_, [x, z], turn, size)| Stand {
                     // The porch's pots stand on its floor.
-                    place: [x, if z == 4.35 { 0.07 } else { 0.0 }, z],
+                    place: [x, if z == 4.35 { RISE + 0.07 } else { 0.0 }, z],
                     turn,
                     size,
                 })

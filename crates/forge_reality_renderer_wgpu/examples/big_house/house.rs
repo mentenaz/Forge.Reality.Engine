@@ -3,8 +3,8 @@
 //! ceiling, porch and gable ends.
 
 use crate::plan::{
-    DOOR_HIGH, DOORS, Door, FITTINGS, Fill, GARAGE, HEIGHT, HOUSE, Hole, OUTER, PORCH, ROOMS,
-    Swing, WALLS, Wall,
+    DOOR_HIGH, DOORS, Door, FITTINGS, Fill, GARAGE, HEIGHT, HOUSE, Hole, OUTER, PORCH, RISE, ROOMS,
+    STEPS, Swing, WALLS, Wall, rise_at,
 };
 use crate::shapes::{Builder, V, stuff};
 
@@ -20,6 +20,31 @@ const GARAGE_DOOR: V = [0.34, 0.37, 0.4];
 pub const PITCH: f32 = 35.0;
 /// How far the roof reaches past the walls.
 pub const EAVES_OUT: f32 = 0.35;
+
+/// Builds, then lifts what was built.
+pub fn raised(b: &mut Builder, rise: f32, build: impl FnOnce(&mut Builder)) {
+    let (solid, glass) = (b.solid.len(), b.glass.len());
+    build(b);
+    let (new_solid, new_glass) = (&mut b.solid[solid..], &mut b.glass[glass..]);
+    for vertex in new_solid.iter_mut().chain(new_glass) {
+        vertex.position[1] += rise;
+    }
+}
+
+/// The stone the house stands on, round under its outer walls.
+fn base(b: &mut Builder) {
+    let [left, right, back, front] = HOUSE;
+    // A touch proud of the walls, but for the side the garage is against.
+    let (l, k, f) = (left - 0.04, back - 0.04, front + 0.04);
+    for sides in [
+        [l, right, front - OUTER, f],
+        [l, right, k, back + OUTER],
+        [l, left + OUTER, back + OUTER, front - OUTER],
+        [right - OUTER, right, back + OUTER, front - OUTER],
+    ] {
+        slab(b, sides, [0.0, RISE], 0.015, stuff::STONE, STONE);
+    }
+}
 
 /// A box from its sides, and from a bottom to a top.
 pub fn slab(
@@ -129,28 +154,39 @@ fn window(b: &mut Builder, wall: &Wall, hole: &Hole) {
 
 fn walls(b: &mut Builder) {
     for wall in &WALLS {
-        let mut from = wall.run[0];
-        for hole in wall.holes {
-            let (left, right) = (hole.at - hole.half, hole.at + hole.half);
-            piece(b, wall, [from, left], [0.0, HEIGHT]);
-            piece(b, wall, [left, right], [0.0, hole.low]);
-            piece(b, wall, [left, right], [hole.high, HEIGHT]);
-            from = right;
-            match hole.fill {
-                Fill::Window => window(b, wall, hole),
-                Fill::Way => {
-                    // A lining round the doorway.
-                    let deep = wall.thick + 0.02;
-                    for x in [left, right - 0.03] {
-                        bar(b, wall, [x, x + 0.03], [0.0, hole.high], deep, DARK_OAK);
-                    }
-                    let head = [hole.high - 0.03, hole.high];
-                    bar(b, wall, [left, right], head, deep, DARK_OAK);
+        let [from, to] = wall.run;
+        let middle = (from + to) / 2.0;
+        let rise = if wall.along_x {
+            rise_at(middle, 0.0)
+        } else {
+            rise_at(wall.at, 0.0)
+        };
+        raised(b, rise, |b| one_wall(b, wall));
+    }
+}
+
+fn one_wall(b: &mut Builder, wall: &Wall) {
+    let mut from = wall.run[0];
+    for hole in wall.holes {
+        let (left, right) = (hole.at - hole.half, hole.at + hole.half);
+        piece(b, wall, [from, left], [0.0, HEIGHT]);
+        piece(b, wall, [left, right], [0.0, hole.low]);
+        piece(b, wall, [left, right], [hole.high, HEIGHT]);
+        from = right;
+        match hole.fill {
+            Fill::Window => window(b, wall, hole),
+            Fill::Way => {
+                // A lining round the doorway.
+                let deep = wall.thick + 0.02;
+                for x in [left, right - 0.03] {
+                    bar(b, wall, [x, x + 0.03], [0.0, hole.high], deep, DARK_OAK);
                 }
+                let head = [hole.high - 0.03, hole.high];
+                bar(b, wall, [left, right], head, deep, DARK_OAK);
             }
         }
-        piece(b, wall, [from, wall.run[1]], [0.0, HEIGHT]);
     }
+    piece(b, wall, [from, wall.run[1]], [0.0, HEIGHT]);
 }
 
 fn floors(b: &mut Builder) {
@@ -165,7 +201,8 @@ fn floors(b: &mut Builder) {
             "entry" | "passage" => (stuff::STONE, [0.34, 0.22, 0.14]),
             _ => (stuff::BOARDS, [1.0; 3]),
         };
-        slab(b, sides, [0.0, 0.03], 0.0, look, color);
+        let rise = if room.name == "garage" { 0.0 } else { RISE };
+        slab(b, sides, [rise, rise + 0.03], 0.0, look, color);
     }
     // Tiles in squares over the stone of the washroom, kitchen and halls.
     for room in ROOMS
@@ -178,7 +215,7 @@ fn floors(b: &mut Builder) {
             slab(
                 b,
                 [x, x + 0.008, back, front],
-                [0.03, 0.031],
+                [RISE + 0.03, RISE + 0.031],
                 0.0,
                 stuff::PLAIN,
                 [0.12, 0.1, 0.09],
@@ -190,7 +227,7 @@ fn floors(b: &mut Builder) {
             slab(
                 b,
                 [left, right, z, z + 0.008],
-                [0.03, 0.0312],
+                [RISE + 0.03, RISE + 0.0312],
                 0.0,
                 stuff::PLAIN,
                 [0.12, 0.1, 0.09],
@@ -308,6 +345,7 @@ pub fn hinge(door: &Door) -> (V, V, f32) {
         Swing::Up => ([x, DOOR_HIGH, z], [1.0, 0.0, 0.0], 1.45),
         Swing::Side(angle) => {
             let off = door.hung * (door.half - 0.035);
+            // Turning about the upright, so its height does not matter.
             let pivot = if door.along_x {
                 [x + off, 0.0, z]
             } else {
@@ -320,16 +358,16 @@ pub fn hinge(door: &Door) -> (V, V, f32) {
 
 /// The porch: a stone floor, a step, posts, a rail and its own low roof.
 fn porch(b: &mut Builder) {
+    slab(b, PORCH, [0.0, RISE + 0.07], 0.015, stuff::STONE, STONE);
+    for (step, high) in STEPS {
+        slab(b, step, [0.0, high], 0.015, stuff::STONE, STONE);
+    }
+    raised(b, RISE, porch_frame);
+}
+
+/// The porch's posts, rails and beam, as from its floor's foot.
+fn porch_frame(b: &mut Builder) {
     let [left, right, back, front] = PORCH;
-    slab(b, PORCH, [0.0, 0.07], 0.015, stuff::STONE, STONE);
-    slab(
-        b,
-        [-2.4, -0.6, front, front + 0.35],
-        [0.0, 0.035],
-        0.012,
-        stuff::STONE,
-        STONE,
-    );
     for x in [left + 0.12, -2.55, -0.45, right - 0.12] {
         let z = front - 0.14;
         b.block(
@@ -426,7 +464,7 @@ fn covers(b: &mut Builder) {
     slab(
         b,
         [left - 0.1, right + 0.1, back, front + 0.1],
-        [2.62, 2.7],
+        [RISE + 2.62, RISE + 2.7],
         0.012,
         stuff::SHINY,
         [0.2, 0.08, 0.05],
@@ -444,14 +482,19 @@ fn covers(b: &mut Builder) {
         slab(
             b,
             sides,
-            [HEIGHT - 0.01, HEIGHT + 0.04],
+            if shared {
+                [HEIGHT - 0.01, HEIGHT + 0.04]
+            } else {
+                [RISE + HEIGHT - 0.01, RISE + HEIGHT + 0.04]
+            },
             0.0,
             stuff::PLAIN,
             [0.72, 0.7, 0.66],
         );
     }
-    for (_, at) in FITTINGS {
-        fitting(b, at);
+    for (name, at) in FITTINGS {
+        let rise = if name == "garage" { 0.0 } else { RISE };
+        raised(b, rise, |b| fitting(b, at));
     }
 }
 
@@ -487,12 +530,14 @@ fn gables(b: &mut Builder, [left, right, back, front]: [f32; 4], ends: &[f32]) {
 /// roof.
 pub fn build(b: &mut Builder, roof: &mut Builder) {
     floors(b);
+    base(b);
     walls(b);
     porch(b);
     for (i, door) in DOORS.iter().enumerate() {
-        leaf(b, door, i as u32 + 1);
+        let [x, z] = door.at;
+        raised(b, rise_at(x, z), |b| leaf(b, door, i as u32 + 1));
     }
     covers(roof);
-    gables(roof, HOUSE, &[-1.0, 1.0]);
+    raised(roof, RISE, |roof| gables(roof, HOUSE, &[-1.0, 1.0]));
     gables(roof, GARAGE, &[1.0]);
 }

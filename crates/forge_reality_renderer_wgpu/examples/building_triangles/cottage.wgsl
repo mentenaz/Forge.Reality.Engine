@@ -673,7 +673,7 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     // In w of the way to the right, 1 while the lamp is on. It lights only what
     // is indoors, under its own ceiling.
     let lamp = view.right.w * view.sun.w;
-    if lamp > 0.5 && indoors(corner.world) && corner.world.y < HEIGHT {
+    if lamp > 0.5 && indoors(corner.world) && corner.world.y < ceiling_at(corner.world) {
         // Each room has its own lamp.
         let lamp_at = lamp_of(corner.world);
         let to = lamp_at - corner.world;
