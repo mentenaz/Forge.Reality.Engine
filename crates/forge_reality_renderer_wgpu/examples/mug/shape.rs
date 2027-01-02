@@ -214,9 +214,7 @@ impl Mug {
         let flat = unit(cross(self.axis, right));
         let middle =
             |[out, down, _]: V| add(self.mouth, add(scale(self.axis, down), scale(right, out)));
-        let gap = |i: usize| self.handle[i][0].abs() - self.radius(self.handle[i][1]);
-        let room = (0..count).map(gap).fold(0.0, f32::max);
-        let section = |i: usize| handle_section(self.handle[i][2], gap(i), room);
+        let section = |i: usize| handle_section(self.handle[i][2]);
         let ring = |i: usize, j: usize| {
             let [before, after] = [i.saturating_sub(1), (i + 1).min(count - 1)];
             let from = middle(self.handle[before]);

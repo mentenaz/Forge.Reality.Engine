@@ -160,14 +160,7 @@ impl Handle {
         let (placed, normal) = self.placed(photo, cup);
         let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let points = self.line.len();
-        // How far each point of the line is from the cup's wall.
-        let gaps: Vec<f32> = self
-            .in_cup(photo, cup)
-            .iter()
-            .map(|&[out, down, _]| out.abs() - cup.radius((down / cup.long).clamp(0.0, 1.0)))
-            .collect();
-        let room = gaps.iter().copied().fold(0.0, f32::max);
-        let section = |i: usize| handle_section(placed[i].1, gaps[i], room);
+        let section = |i: usize| handle_section(placed[i].1);
         let corner = |i: usize, j: usize| {
             let (sin, cos) = (j as f32 / ROUND as f32 * TAU).sin_cos();
             let at = placed[i].0;

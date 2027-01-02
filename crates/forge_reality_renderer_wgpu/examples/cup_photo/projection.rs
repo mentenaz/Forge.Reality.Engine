@@ -662,16 +662,12 @@ pub fn mesh(cups: &[Cup]) -> Vec<Vertex> {
 }
 
 /// How far a mug's handle reaches from its middle line, in the plane of its
-/// bend and sideways. `half` is half the thickness traced from the side, `gap`
-/// how far the line is from the cup's wall there, and `room` the furthest it
-/// ever is. It flares into the wall, and is broader than it is thick, which a
-/// side view cannot show.
+/// bend and sideways. `half` is half the thickness seen from the side, which is
+/// kept as it is; how broad it is cannot be seen from there, and is taken to be
+/// rather more, as handles are.
 #[allow(dead_code)]
-pub fn handle_section(half: f32, gap: f32, room: f32) -> [f32; 2] {
-    let reach = (half * 3.5).min(room * 0.7).max(1.0e-6);
-    let near = 1.0 - (gap / reach).clamp(0.0, 1.0);
-    let flare = near * near;
-    [half * (1.15 + 0.5 * flare), half * (1.5 + 0.2 * flare)]
+pub fn handle_section(half: f32) -> [f32; 2] {
+    [half, half * 1.4]
 }
 
 /// How much a point of a handle takes the shading of the wall it runs into:

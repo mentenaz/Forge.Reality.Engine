@@ -274,6 +274,11 @@ fn trace(
         if at(point(inner + 2.0)).is_none_or(|i| body[i]) {
             continue;
         }
+        // The hole is only its plainly pale part: what is still background past
+        // it is not the handle's.
+        let Some(inner) = walk(inner, &|i| gone[i]) else {
+            continue;
+        };
         let Some(outer) = walk(inner, &|i| !gone[i]) else {
             continue;
         };
@@ -282,6 +287,22 @@ fn trace(
     if found.len() < 12 {
         return None;
     }
+    // A way that crosses the handle on the slant is longer than it is thick.
+    let found: Vec<([f32; 2], f32)> = (0..found.len())
+        .map(|i| {
+            let (a, b) = (
+                found[i.saturating_sub(3)].0,
+                found[(i + 3).min(found.len() - 1)].0,
+            );
+            let along = [b[0] - a[0], b[1] - a[1]];
+            let (mid, half) = found[i];
+            let way = [mid[0] - centre[0], mid[1] - centre[1]];
+            let cross = along[0] * way[1] - along[1] * way[0];
+            let long = along[0].hypot(along[1]) * way[0].hypot(way[1]);
+            (mid, half * (cross.abs() / long.max(1.0e-6)).max(0.6))
+        })
+        .collect();
+    let mut found = found;
     // Where the handle joins, a way can run on into the body and come out far
     // off: those are much too thick.
     let mut halves: Vec<f32> = found.iter().map(|f| f.1).collect();
@@ -312,29 +333,65 @@ fn trace(
     if found.len() < 12 {
         return None;
     }
-    let mut line: Vec<[f32; 2]> = found.iter().map(|f| f.0).collect();
-    // Each end is carried on, the way it was heading, into the body.
-    let into = |from: [f32; 2], behind: [f32; 2], rise: f32| {
-        let [x, y] = [from[0] - behind[0], from[1] - behind[1]];
-        let long = x.hypot(y).max(1.0e-6);
-        // Never so steeply that it runs along the body instead.
-        let toward = (side * x / long).min(-0.6);
-        let slope = (y / long).clamp(-rise, 0.3);
-        let long = toward.hypot(slope);
-        let mut at = from;
+    // The two arms are followed on into the body, a column at a time, so that
+    // their own shape and thickness are kept and not guessed.
+    let arm = |x: f32, y: f32| at([x, y]).is_some_and(|i| !gone[i] && !hollow.contains(&i));
+    let follow = |from: [f32; 2]| -> Vec<[f32; 3]> {
+        let mut columns: Vec<[f32; 3]> = Vec::new();
+        let [mut x, mut y] = from;
+        while clear([x, y]) > 0.0 {
+            x -= side;
+            if !arm(x, y) {
+                break;
+            }
+            let reach = |way: f32| {
+                (1..height)
+                    .map(|k| k as f32)
+                    .find(|&k| !arm(x, y + way * k))
+                    .unwrap_or(0.0)
+            };
+            let [up, down] = [reach(-1.0), reach(1.0)];
+            let half = (up + down - 1.0) / 2.0;
+            // Wider than this and the column has run up into something else.
+            if half > usual * 2.0 {
+                break;
+            }
+            y += (down - up) / 2.0;
+            columns.push([x, y, half]);
+        }
+        // A column cuts a sloping arm on the slant, which is longer than across.
+        (0..columns.len())
+            .map(|i| {
+                let [a, b] = [
+                    columns[i.saturating_sub(6)],
+                    columns[(i + 6).min(columns.len() - 1)],
+                ];
+                let slope = (b[1] - a[1]) / (b[0] - a[0]).abs().max(1.0);
+                let [x, y, half] = columns[i];
+                let across = half / slope.clamp(-1.5, 1.5).hypot(1.0);
+                // A little fuller into the join, as the fillet there is.
+                [x, y, across.min(usual * 1.35)]
+            })
+            .collect()
+    };
+    let traced: Vec<[f32; 3]> = found.iter().map(|f| [f.0[0], f.0[1], usual]).collect();
+    let mut lower = follow(found[0].0);
+    let upper = follow(found[found.len() - 1].0);
+    lower.reverse();
+    let mut line: Vec<[f32; 3]> = lower.into_iter().chain(traced).chain(upper).collect();
+    // Each end is carried on, level, into the body.
+    for first in [true, false] {
+        let [x, y, end] = line[if first { 0 } else { line.len() - 1 }];
+        let mut at = [x, y];
         for _ in 0..width {
             if clear(at) <= -half_body * 0.06 {
                 break;
             }
-            at = [at[0] + side * toward / long, at[1] + slope / long];
+            at[0] -= side;
         }
-        at
-    };
-    // The lower end may head any way; the upper goes in level, not up.
-    let first = into(line[0], line[5], 0.3);
-    let last = into(line[line.len() - 1], line[line.len() - 6], 0.0);
-    line.insert(0, first);
-    line.push(last);
+        let place = if first { 0 } else { line.len() };
+        line.insert(place, [at[0], at[1], end]);
+    }
     let mut line = evenly(&line, POINTS);
     for _ in 0..24 {
         line = (0..POINTS)
@@ -348,19 +405,14 @@ fn trace(
             })
             .collect();
     }
-    // One thickness all along, widening smoothly where it joins.
-    let half = line
-        .iter()
-        .map(|&p| {
-            let near = 1.0 - (clear(p) / (usual * 3.0)).clamp(0.0, 1.0);
-            usual * (1.0 + 0.25 * near * near)
-        })
-        .collect();
+    let half = line.iter().map(|p| p[2]).collect();
+    let line = line.iter().map(|p| [p[0], p[1]]).collect();
     Some((Handle { line, half }, hole))
 }
 
-/// `count` points along a line, the same distance apart.
-fn evenly(line: &[[f32; 2]], count: usize) -> Vec<[f32; 2]> {
+/// `count` points along a line, the same distance apart in the picture; what
+/// is past the first two numbers is carried along with them.
+fn evenly<const N: usize>(line: &[[f32; N]], count: usize) -> Vec<[f32; N]> {
     let mut far = vec![0.0];
     for pair in line.windows(2) {
         let [x, y] = [pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]];
