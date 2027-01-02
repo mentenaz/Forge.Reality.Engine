@@ -65,16 +65,36 @@ pub fn basin(b: &mut Builder) {
     }
 }
 
+/// Where the joints between flags fall from one side of a patch to the other:
+/// its edges, and every 0.6 m between, counted from the plot's middle.
+fn joints(from: f32, to: f32) -> Vec<f32> {
+    const WIDE: f32 = 0.6;
+    let mut all = vec![from];
+    let mut at = (from / WIDE).floor() * WIDE;
+    while at < to - 0.08 {
+        // No slivers at either edge.
+        if at > from + 0.08 {
+            all.push(at);
+        }
+        at += WIDE;
+    }
+    all.push(to);
+    all
+}
+
 fn poolside(b: &mut Builder) {
     let [left, right, back, front] = POOL;
     // Coping stones round the edge, and paving round those.
     let paved = |b: &mut Builder, [x0, x1, z0, z1]: [f32; 4], high: f32, color: V| {
         let (wide, deep) = (x1 - x0, z1 - z0);
-        let (across, along) = ((wide / 0.6).ceil() as usize, (deep / 0.6).ceil() as usize);
-        let (w, d) = (wide / across as f32, deep / along as f32);
-        for i in 0..across {
+        let along = (deep / 0.6).ceil() as usize;
+        let d = deep / along as f32;
+        // The joints along are the same for every patch, so that they run on
+        // from one into the next.
+        let joints = joints(x0, x0 + wide);
+        for (i, pair) in joints.windows(2).enumerate() {
+            let (x, w) = (pair[0], pair[1] - pair[0]);
             for j in 0..along {
-                let x = x0 + w * i as f32;
                 let z = z0 + d * j as f32;
                 let tint = 0.9 + 0.2 * ((i * 7 + j * 13) % 5) as f32 / 5.0;
                 let sides = [x + 0.006, x + w - 0.006, z + 0.006, z + d - 0.006];
@@ -465,4 +485,17 @@ pub fn solids() -> Vec<[f32; 4]> {
             .map(|&[x, _, z]| [x, z, 0.08, 0.08]),
     );
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::joints;
+
+    #[test]
+    fn flags_beside_one_another_share_their_joints() {
+        let (long, short) = (joints(-6.6, 6.6), joints(4.35, 6.6));
+        for at in &short[1..short.len() - 1] {
+            assert!(long.iter().any(|other| (other - at).abs() < 1.0e-4), "{at}");
+        }
+    }
 }
