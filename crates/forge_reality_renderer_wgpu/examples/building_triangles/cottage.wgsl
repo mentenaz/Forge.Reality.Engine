@@ -425,6 +425,20 @@ fn openness(p: vec3<f32>, normal: vec3<f32>) -> f32 {
     return open;
 }
 
+// The middle of the base of the mug on the coffee table, and its radius.
+const MUG: vec3<f32> = vec3<f32>(-1.84, 0.444, -0.35);
+const MUG_RADIUS: f32 = 0.042;
+
+// How much light the table top keeps round the foot of the mug, which shuts
+// out most of it close in: a soft shadow that sets the mug down.
+fn under_the_mug(p: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if normal.y < 0.9 || abs(p.y - MUG.y) > 0.004 {
+        return 1.0;
+    }
+    let away = distance(p.xz, MUG.xz) / MUG_RADIUS;
+    return 1.0 - 0.6 * (1.0 - smoothstep(0.85, 1.9, away));
+}
+
 fn night() -> bool {
     return view.eye.w < 0.0;
 }
@@ -727,6 +741,10 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
     var seen = rolled(color);
     if view.finish.z > 0.5 {
         seen = firelit(seen, corner.world);
+    }
+    // Only the wood: the floor inside the mug is all but level with it.
+    if corner.look == WOOD {
+        seen *= under_the_mug(corner.world, normal);
     }
     return vec4<f32>(seen, 1.0);
 }
