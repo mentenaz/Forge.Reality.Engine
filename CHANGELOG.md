@@ -20,6 +20,7 @@ has been published to crates.io: `forge-reality-engine-demo` and
 - Ceiling lights in the entry, passage, kitchen, lounge and garage.
 - Real reflections in the bath water and the washroom mirror, as in the pool.
 - The dining table is laid with wine glasses and tumblers, and its candles burn.
+- The bath is heaped with billowing foam, and a path runs from the drive to the front walk.
 
 ### A bathroom study
 

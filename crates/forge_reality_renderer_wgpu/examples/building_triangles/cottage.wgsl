@@ -45,6 +45,7 @@ const COPPER: u32 = 17u;
 const LIQUID: u32 = 18u;
 const PICTURE: u32 = 19u;
 const CRYSTAL: u32 = 20u;
+const FOAM: u32 = 21u;
 // Where the bulb of the lamp over the table hangs.
 const LAMP: vec3<f32> = vec3<f32>(1.15, 2.02, 0.2);
 
@@ -310,6 +311,18 @@ fn surface(corner: Corner) -> Surface {
     let uv = on_face(p, n);
     let color = corner.color;
     switch corner.look {
+        case 21u: {
+            // Foam: a crowd of bubbles too small to shape, each catching a
+            // little light or shade. The speckle is laid from the three sides,
+            // so that it does not streak down a slope.
+            var side = abs(normalize(corner.normal));
+            side /= side.x + side.y + side.z;
+            let fine = grain(p.zy * 170.0) * side.x + grain(p.xz * 170.0) * side.y + grain(p.xy * 170.0) * side.z;
+            let soft = grain(p.zy * 60.0) * side.x + grain(p.xz * 60.0) * side.y + grain(p.xy * 60.0) * side.z;
+            let tip = vec2<f32>(grain(p.xy * 90.0) - 0.5, grain(p.zy * 90.0) - 0.5);
+            let bright = 0.93 + 0.06 * fine + 0.05 * soft + 0.1 * smoothstep(0.7, 0.85, fine);
+            return Surface(vec3<f32>(bright), 0.1, tip * 0.25);
+        }
         case 1u: {
             let lines = grain(vec2<f32>(uv.x * 5.0 + p.z * 2.0, uv.y * 75.0 + grain(uv * 7.0) * 5.0));
             return Surface(color * (0.55 + 0.9 * lines) * (0.88 + 0.24 * grain(uv * 2.3)), 0.18, vec2<f32>(0.0));
@@ -638,6 +651,17 @@ fn solid_fragment(corner: Corner) -> @location(0) vec4<f32> {
         let outside = !indoors(corner.world);
         if outside && (view.eye.w < -1.5 || view.finish.z > 0.5) {
             color += what.color * spill(corner.world);
+        }
+    }
+    if corner.look == FOAM {
+        // Light goes all through foam, so its shaded side stays pale.
+        let through = 0.75 + 0.25 * max(dot(bumped, sun), 0.0) * mix(0.35, 1.0, lit);
+        let open = openness(corner.world, normal);
+        // Paler on top, a little deeper down between the billows.
+        let up = 0.9 + 0.12 * bumped.y;
+        color = what.color * up * (vec3<f32>(0.84, 0.83, 0.81) * through * mix(0.75, 1.0, open) + sky_light * 0.22 * open);
+        if night() {
+            color = what.color * vec3<f32>(0.13, 0.17, 0.27) * through;
         }
     }
     let ray = normalize(corner.world - view.eye.xyz);

@@ -35,6 +35,9 @@ pub mod stuff {
     /// A drinking glass: clear, with the room glancing off it.
     #[allow(dead_code)] // Not every study lays a table.
     pub const CRYSTAL: u32 = 20;
+    /// Soap foam: white, soft and finely speckled, with hardly a shadow.
+    #[allow(dead_code)] // Not every study runs a bath.
+    pub const FOAM: u32 = 21;
 }
 
 #[repr(C)]

@@ -58,7 +58,7 @@ fn layout() -> Vec<(&'static str, [f32; 2], f32, f32)> {
         ("ornamental grass", [-4.0, 9.0]),
         ("red maple", [4.0, 8.8]),
         ("sunflowers", [2.0, 10.8]),
-        ("rose bush", [2.6, 7.4]),
+        ("rose bush", [2.6, 8.3]),
         ("hydrangea", [5.6, 10.6]),
         ("golden shrub", [12.4, 9.4]),
         ("conifer", [13.3, 5.0]),
@@ -100,7 +100,8 @@ const LAWN: &str = "lawn grass";
 
 /// Where no grass grows: the house, garage and porch, the walks, the drive and
 /// the pool with its deck.
-const BARE: [[f32; 4]; 10] = [
+const BARE: [[f32; 4]; 11] = [
+    [-0.9, 7.3, 6.45, 7.55],
     [-11.1, 11.1, -6.1, 4.1],
     [-5.1, 2.1, 4.0, 6.6],
     [-2.15, -0.85, 6.5, 12.0],

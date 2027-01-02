@@ -513,16 +513,16 @@ fn washroom(b: &mut Builder, [left, right, back, front]: [f32; 4]) {
     against(b, [mx, back], Faces::Front, |b| {
         bathroom::filled(b, [-0.3, 0.47], false);
         bathroom::towel_rail(b, 0.86);
-        bathroom::dado(b, [-1.15, 1.15], 0.0, 12);
+        bathroom::tiles(b, [-1.15, 1.15], 0.0, 12);
     });
     against(b, [left, -3.0], Faces::Right, |b| {
         bathroom::basin(b, 0.0);
         bathroom::mirror_frame(b, [0.0, 1.55]);
-        bathroom::dado(b, [-2.0, 2.8], 0.0, 12);
+        bathroom::tiles(b, [-2.0, 2.8], 0.0, 12);
     });
     against(b, [right, -3.0], Faces::Left, |b| {
         bathroom::toilet(b, -0.6);
-        bathroom::dado(b, [-2.8, 1.95], 0.0, 12);
+        bathroom::tiles(b, [-2.8, 1.95], 0.0, 12);
     });
     b.block(
         [mx - 0.2, 0.038, back + 1.1],
@@ -542,6 +542,9 @@ fn bedrooms(b: &mut Builder) {
         bed(b, 1.7, NAVY);
         bedside(b, -1.15);
         bedside(b, 1.15);
+    });
+    // By the door: the wall behind the headboard has the window in it.
+    against(b, [-9.7, -1.05], Faces::Back, |b| {
         picture(b, [0.0, 1.65], [1.0, 0.45], [TEAL, CREAM, RUST]);
     });
     against(b, [right, -3.3], Faces::Left, |b| wardrobe(b, 1.8, WHITE));

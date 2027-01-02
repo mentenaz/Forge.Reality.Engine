@@ -241,6 +241,8 @@ fn walk(b: &mut Builder, from: [f32; 2], to: [f32; 2], wide: f32) {
 fn paths(b: &mut Builder) {
     // The front gate to the porch.
     walk(b, [-1.5, 11.9], [-1.5, 6.55], 1.2);
+    // Along the porch from the drive to the front walk.
+    walk(b, [7.3, 7.0], [-0.9, 7.0], 1.0);
     // From the porch step, round the left of the house, to the pool.
     walk(b, [-2.2, 7.0], [-11.9, 7.0], 1.0);
     walk(b, [-12.4, 7.5], [-12.4, -7.4], 1.0);

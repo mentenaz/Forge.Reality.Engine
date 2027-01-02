@@ -180,6 +180,128 @@ fn towel(b: &mut Builder, [x, y, z]: V, half: f32, [front, back]: [f32; 2], colo
     );
 }
 
+/// A number from 0 to 1 that is always the same for the same two.
+fn chance(i: u32, salt: u32) -> f32 {
+    let mixed = (i * 8 + salt).wrapping_mul(0x9e37_79b9);
+    let mixed = (mixed ^ (mixed >> 15)).wrapping_mul(0x85eb_ca6b);
+    (mixed ^ (mixed >> 13)) as f32 / u32::MAX as f32
+}
+
+/// The great mounds of foam: where from the bath's middle, how wide and high.
+const MOUNDS: [[f32; 4]; 12] = [
+    [-0.5, 0.05, 0.19, 0.08],
+    [-0.33, -0.1, 0.16, 0.1],
+    [-0.2, 0.08, 0.2, 0.13],
+    [0.02, -0.07, 0.2, 0.25],
+    [0.11, 0.11, 0.17, 0.15],
+    [0.28, 0.02, 0.2, 0.19],
+    [0.3, -0.14, 0.14, 0.14],
+    [0.45, 0.09, 0.18, 0.17],
+    [0.53, -0.05, 0.17, 0.24],
+    [-0.08, 0.17, 0.12, 0.1],
+    [0.18, -0.17, 0.12, 0.1],
+    [-0.48, -0.12, 0.13, 0.05],
+];
+
+/// A bubble bath's foam: soft billows heaped over the water within an oval of
+/// this half length and width, dusted with bubbles.
+fn foam(b: &mut Builder, [x, water, z]: V, half: [f32; 2]) {
+    // Small lumps over the great mounds, to make them billow.
+    let lumps: Vec<[f32; 3]> = (0..220)
+        .map(|i| {
+            [
+                (chance(i, 1) * 2.0 - 1.0) * half[0],
+                (chance(i, 2) * 2.0 - 1.0) * half[1],
+                0.025 + 0.04 * chance(i, 3),
+            ]
+        })
+        .collect();
+    let dome = |u: f32, v: f32, [at_u, at_v, wide]: [f32; 3]| {
+        let far = ((u - at_u).powi(2) + (v - at_v).powi(2)) / (wide * wide);
+        (1.0 - far).max(0.0).sqrt()
+    };
+    // How high the foam stands over the water, at a place from the middle.
+    let height = |u: f32, v: f32| {
+        let out = (u / half[0]).abs().powf(2.7) + (v / half[1]).abs().powf(2.7);
+        let heaped: f32 = MOUNDS
+            .iter()
+            .map(|&[at_u, at_v, wide, high]| (high * dome(u, v, [at_u, at_v, wide])).powi(3))
+            .sum::<f32>()
+            .cbrt();
+        let lumpy = lumps
+            .iter()
+            .map(|&lump| lump[2] * dome(u, v, lump))
+            .fold(0.0_f32, f32::max);
+        // Down to the water at the sides of the bath.
+        let sides = (1.0 - out * out * out).max(0.0);
+        (0.012 + heaped + lumpy * 0.45) * sides - 0.003
+    };
+    const APART: f32 = 0.007;
+    let across = (2.0 * half[0] / APART).ceil() as usize;
+    let along = (2.0 * half[1] / APART).ceil() as usize;
+    let point = |i: usize, j: usize| -> (V, V) {
+        let u = -half[0] + 2.0 * half[0] * i as f32 / across as f32;
+        let v = -half[1] + 2.0 * half[1] * j as f32 / along as f32;
+        let step = APART / 2.0;
+        let slope_u = (height(u + step, v) - height(u - step, v)) / APART;
+        let slope_v = (height(u, v + step) - height(u, v - step)) / APART;
+        let long = (slope_u * slope_u + slope_v * slope_v + 1.0).sqrt();
+        (
+            [x + u, water + height(u, v), z + v],
+            [-slope_u / long, 1.0 / long, -slope_v / long],
+        )
+    };
+    let grid: Vec<(V, V)> = (0..=along)
+        .flat_map(|j| (0..=across).map(move |i| (i, j)))
+        .map(|(i, j)| point(i, j))
+        .collect();
+    let row = across + 1;
+    for j in 0..along {
+        for i in 0..across {
+            let corner = [
+                grid[j * row + i],
+                grid[j * row + i + 1],
+                grid[(j + 1) * row + i + 1],
+                grid[(j + 1) * row + i],
+            ];
+            // Nothing where it lies under the water.
+            if corner.iter().all(|(at, _)| at[1] <= water) {
+                continue;
+            }
+            b.triangle([corner[0], corner[1], corner[2]], stuff::FOAM, WHITE);
+            b.triangle([corner[0], corner[2], corner[3]], stuff::FOAM, WHITE);
+        }
+    }
+    // Loose bubbles over it all, for a fizzy edge.
+    for i in 0..5000_u32 {
+        let (u, v) = (
+            (chance(i, 4) * 2.0 - 1.0) * half[0],
+            (chance(i, 5) * 2.0 - 1.0) * half[1],
+        );
+        if (u / half[0]).abs().powf(2.7) + (v / half[1]).abs().powf(2.7) > 0.97 {
+            continue;
+        }
+        let radius = 0.0015 + 0.0045 * chance(i, 6).powi(3);
+        let at = [x + u, water + height(u, v).max(0.0) + radius * 0.3, z + v];
+        bubble(b, at, radius);
+    }
+}
+
+/// A bubble too small to need more than eight faces, shaded as a ball.
+fn bubble(b: &mut Builder, middle: V, radius: f32) {
+    for (x, y, z) in (0..8).map(|i| {
+        let side = |bit: u32| if i >> bit & 1 == 0 { 1.0 } else { -1.0 };
+        (side(0), side(1), side(2))
+    }) {
+        let corners = [[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]];
+        let placed = corners.map(|n| {
+            let at = std::array::from_fn(|a| middle[a] + n[a] * radius);
+            (at, n)
+        });
+        b.triangle(placed, stuff::FOAM, WHITE);
+    }
+}
+
 /// A roll-top bath on four feet, filled, with its taps at the left end.
 pub fn bath(b: &mut Builder, at: [f32; 2]) {
     filled(b, at, true);
@@ -239,19 +361,7 @@ pub fn filled(b: &mut Builder, [x, z]: [f32; 2], water_drawn: bool) {
             WATER,
         );
     }
-    // Froth heaped toward the far end.
-    for i in 0..170_u32 {
-        let chance = |salt: f32| ((i as f32 * salt).sin() * 43_758.55).rem_euclid(1.0);
-        let (far, turn) = (chance(12.99).sqrt(), chance(78.23) * std::f32::consts::TAU);
-        let (sin, cos) = turn.sin_cos();
-        let radius = 0.016 + 0.03 * chance(39.42) * (1.0 - far * 0.5);
-        let at = [
-            x + 0.3 + 0.37 * far * cos,
-            water + 0.004,
-            z + 0.25 * far * sin,
-        ];
-        ball(b, at, radius, stuff::PLAIN, WHITE);
-    }
+    foam(b, [x, water, z], [half[0] - 0.066, half[1] - 0.066]);
     for end in [-1.0, 1.0] {
         for side in [-1.0, 1.0] {
             // From under the curve of the tub, out and down to a ball.
@@ -618,6 +728,22 @@ pub fn floor(b: &mut Builder, [left, right]: [f32; 2], [back, front]: [f32; 2]) 
 /// White tiles laid brick-fashion on the face at `wall`, between two places
 /// along x and this many courses high, capped with a dark one.
 pub fn dado(b: &mut Builder, [left, right]: [f32; 2], wall: f32, courses: usize) {
+    tiles(b, [left, right], wall, courses);
+    b.block(
+        [
+            (left + right) / 2.0,
+            0.055 + 0.1 * courses as f32,
+            wall + 0.012,
+        ],
+        [(right - left) / 2.0, 0.025, 0.014],
+        0.01,
+        stuff::SHINY,
+        NAVY,
+    );
+}
+
+/// The same tiles with no dark course over them.
+pub fn tiles(b: &mut Builder, [left, right]: [f32; 2], wall: f32, courses: usize) {
     let (wide, high) = (0.2, 0.1);
     for row in 0..courses {
         let mut x = left - if row % 2 == 1 { wide / 2.0 } else { 0.0 };
@@ -639,17 +765,6 @@ pub fn dado(b: &mut Builder, [left, right]: [f32; 2], wall: f32, courses: usize)
             x += wide;
         }
     }
-    b.block(
-        [
-            (left + right) / 2.0,
-            0.055 + high * courses as f32,
-            wall + 0.012,
-        ],
-        [(right - left) / 2.0, 0.025, 0.014],
-        0.01,
-        stuff::SHINY,
-        NAVY,
-    );
 }
 
 /// The wall and its tiles, and a chequered floor before it.
