@@ -265,12 +265,6 @@ impl Builder {
         }
     }
 
-    /// An upright drum with closed ends.
-    pub fn drum(&mut self, middle: V, radius: f32, half: f32, stuff: u32, color: V) {
-        let outline = [[0.0, -half], [radius, -half], [radius, half], [0.0, half]];
-        self.turned(middle, &outline, stuff, color);
-    }
-
     /// A ball.
     pub fn ball(&mut self, middle: V, radius: f32, stuff: u32, color: V) {
         self.block(middle, [radius; 3], radius, stuff, color);

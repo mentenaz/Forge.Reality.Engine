@@ -15,10 +15,15 @@
 //! back. B puts the sun low, R starts again. The title says how long the last picture took.
 
 mod cottage;
+mod engine_mug;
 mod garden;
 mod kitchen;
 mod larder;
 mod legend;
+#[path = "../mug/mug.rs"]
+mod mug;
+#[path = "../mug/mug_draft.rs"]
+mod mug_draft;
 #[allow(dead_code)]
 #[path = "../kitchen_study/pieces.rs"]
 mod pieces;
@@ -28,7 +33,13 @@ mod planting;
 #[allow(dead_code)]
 #[path = "../plant_study/plants.rs"]
 mod plants;
+#[allow(dead_code)]
+#[path = "../cup_photo/projection.rs"]
+mod projection;
 mod roofing;
+#[allow(dead_code)]
+#[path = "../mug/shape.rs"]
+mod shape;
 mod shapes;
 #[allow(dead_code)]
 #[path = "../roof_study/tiles.rs"]

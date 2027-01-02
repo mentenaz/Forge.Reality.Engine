@@ -13,6 +13,11 @@ const LEVEL: f32 = 0.04;
 const ACROSS: usize = SIDE / 2;
 /// Steps from the middle of the surface to its edge.
 const RINGS_ACROSS: usize = 48;
+/// The furthest down a drink's surface is looked for.
+const DEEPEST: f32 = 0.22;
+/// How much of the surface's width its colours are taken from, as the lip of a
+/// cup is thicker than the wall it is drawn with.
+const WITHIN: f32 = 0.95;
 /// How open the surface must look, its height to its width, to be laid in as it
 /// is and not made into rings.
 const WELL_SEEN: f32 = 0.2;
@@ -122,12 +127,85 @@ fn clear_steam(colours: &mut [[u8; 4]]) -> f32 {
     heavy as f32 / veil.len() as f32
 }
 
+/// How far down the cup the drink's surface is, as a share of its length: read
+/// from where the back of it shows, looking up from its front edge.
+fn level(photo: &Photo, cup: &Cup) -> f32 {
+    let around = |along: f32, inset: f32| {
+        (0..90).map(move |i| {
+            let angle = i as f32 / 90.0 * TAU;
+            project(cup.point(angle, along, inset).0, photo.size)
+        })
+    };
+    let body = average((0..400).filter_map(|i| {
+        let along = 0.25 + 0.5 * (i / 20) as f32 / 20.0;
+        let angle = (i % 20) as f32 / 20.0 * TAU;
+        let place = cup.point(angle, along, 0.0).0;
+        (!cup.hides(place))
+            .then(|| colour(photo, project(place, photo.size)))
+            .flatten()
+    }));
+    let Some(body) = body else {
+        return LEVEL;
+    };
+    let front = around(0.0, cup.wide * 0.06)
+        .map(|p| p[1])
+        .fold(f32::MIN, f32::max);
+    let middle = project(cup.mouth, photo.size)[0];
+    let half = around(0.0, 0.0)
+        .map(|p| (p[0] - middle).abs())
+        .fold(0.0, f32::max);
+    // Read at several places across, and the shallowest taken: steam or a pale
+    // pattern can hide the back edge at one and make the drink look deeper.
+    [-0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6]
+        .into_iter()
+        .filter_map(|share| {
+            let x = middle + share * half;
+            // The highest row of drink that carries on up from near the front,
+            // over gaps no wider than a glint.
+            let (mut back, mut gap) = (None, 0);
+            let mut y = front - half * 0.15;
+            while y > 0.0 && gap < 8 {
+                let drink = colour(photo, [x, y]).is_some_and(|c| {
+                    let [tint, light] = tint_and_light(c);
+                    tint > body[0] + 30.0 || light < body[1] * 0.4
+                });
+                if drink {
+                    (back, gap) = (Some(y), 0);
+                } else {
+                    gap += 1;
+                }
+                y -= 1.0;
+            }
+            let back = back?;
+            // A surface further down shows its back edge lower in the picture.
+            let top = |along: f32| {
+                around(along, THICK)
+                    .filter(|p| (p[0] - x).abs() < half * 0.08)
+                    .map(|p| p[1])
+                    .fold(f32::MAX, f32::min)
+            };
+            let (mut high, mut low) = (LEVEL, DEEPEST);
+            for _ in 0..20 {
+                let between = (high + low) / 2.0;
+                if top(between) < back {
+                    high = between;
+                } else {
+                    low = between;
+                }
+            }
+            Some(high)
+        })
+        .min_by(f32::total_cmp)
+        .unwrap_or(LEVEL)
+}
+
 /// The drink in the cup, if there seems to be one. Its pixels are marked in the
 /// photo, so that the inside of the cup is not painted with them.
 pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Drink> {
     let [u, v] = cup.sides();
-    let radius = cup.radius(LEVEL) - THICK;
-    let centre: V = std::array::from_fn(|k| cup.mouth[k] + cup.axis[k] * LEVEL * cup.long);
+    let level = level(photo, cup);
+    let radius = cup.radius(level) - THICK;
+    let centre: V = std::array::from_fn(|k| cup.mouth[k] + cup.axis[k] * level * cup.long);
     let at = |x: f32, y: f32| -> V {
         std::array::from_fn(|k| centre[k] + (u[k] * x + v[k] * y) * radius)
     };
@@ -207,7 +285,7 @@ pub fn find(photo: &mut Photo, cup: &Cup) -> Option<Drink> {
     rich.sort_by(f32::total_cmp);
     let rich = rich.get(rich.len() / 4).is_some_and(|&l| l < 0.4);
     let clear = |x: f32, y: f32| {
-        let place = at(x, y);
+        let place = at(x * WITHIN, y * WITHIN);
         within(project(place, photo.size), &mouth_inner)
             .then(|| seen(photo, place))
             .flatten()

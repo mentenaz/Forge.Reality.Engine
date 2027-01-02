@@ -2,14 +2,18 @@
 //! Finds one upright cup in a photo: what is not the white background, the
 //! outline of that, and then the cup whose own outline falls on it.
 
+use std::f32::consts::TAU;
+
 use anyhow::ensure;
 
 use crate::handle::Handle;
-use crate::projection::{Cup, MOUTH, Photo, RINGS, focal, project};
+use crate::projection::{self, Cup, MOUTH, Photo, RINGS, focal, project};
 
 /// Points of the outline compared, and points round each rim of a tried cup.
 const OUTLINE: usize = 180;
 const ROUND: usize = 64;
+/// The width of a cup's lip, as a share of the mouth's radius.
+const LIP: f32 = 0.06;
 /// Points along a handle.
 const POINTS: usize = 48;
 /// How far off straight sides may be, as a share of the width, before curved
@@ -684,7 +688,14 @@ fn rim_front(photo: &Photo, body: &[bool]) -> Option<f32> {
 /// measure as the outlines' distance.
 fn rim_apart(cup: &Cup, front: Option<f32>, size: [u32; 2]) -> f32 {
     front.map_or(0.0, |front| {
-        let lowest = ring(cup, 0.0, size).map(|p| p[1]).fold(f32::MIN, f32::max);
+        // What is seen of the drink ends at the inside of the lip, not at
+        // the outside of the rim.
+        let lowest = (0..ROUND)
+            .map(|i| {
+                let angle = i as f32 / ROUND as f32 * TAU;
+                projection::project(cup.point(angle, 0.0, cup.wide * LIP).0, size)[1]
+            })
+            .fold(f32::MIN, f32::max);
         (lowest - front) * (lowest - front) * 0.3
     })
 }

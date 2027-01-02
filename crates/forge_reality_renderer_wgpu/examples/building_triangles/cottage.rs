@@ -2,6 +2,7 @@
 //! The cottage of the `building` example, built as triangles: the same walls,
 //! windows, doors and furniture, in the same places.
 
+use crate::engine_mug;
 use crate::kitchen;
 use crate::shapes::{Builder, Frame, V, add, scale, stuff};
 
@@ -685,13 +686,8 @@ fn coffee_table(b: &mut Builder) {
         stuff::SHINY,
         [0.07, 0.17, 0.03],
     );
-    b.drum(
-        [-0.28, 0.464, 0.08],
-        0.042,
-        0.05,
-        stuff::SHINY,
-        [0.055, 0.12, 0.24],
-    );
+    // The mug the engine drafted from a photo.
+    engine_mug::stand(b, [-0.28, 0.414, 0.08]);
 }
 
 fn armchair(b: &mut Builder) {
