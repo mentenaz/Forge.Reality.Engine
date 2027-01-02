@@ -29,6 +29,31 @@ impl Handle {
         [-y / long, x / long]
     }
 
+    /// Marks the handle's pixels in the photo, so that the cup behind is not
+    /// painted with them.
+    pub fn mark(&self, photo: &mut Photo) {
+        let width = photo.size[0] as usize;
+        let pixels = photo.rgba.as_chunks_mut::<4>().0;
+        for (i, ends) in self.line.windows(2).enumerate() {
+            let [from, to] = [ends[0], ends[1]];
+            let half = self.half[i].max(self.half[i + 1]) * 1.15;
+            let [x, y] = [to[0] - from[0], to[1] - from[1]];
+            let long = (x * x + y * y).max(1.0e-6);
+            let low = |k: usize| (from[k].min(to[k]) - half).max(0.0) as usize;
+            let high = |k: usize| (from[k].max(to[k]) + half).max(0.0) as usize;
+            for row in low(1)..=high(1).min(photo.size[1] as usize - 1) {
+                for column in low(0)..=high(0).min(width - 1) {
+                    let [dx, dy] = [column as f32 + 0.5 - from[0], row as f32 + 0.5 - from[1]];
+                    let along = ((dx * x + dy * y) / long).clamp(0.0, 1.0);
+                    let alpha = &mut pixels[row * width + column][3];
+                    if *alpha > 0 && (dx - along * x).hypot(dy - along * y) < half {
+                        *alpha = 160;
+                    }
+                }
+            }
+        }
+    }
+
     /// The handle's triangles and colours. The camera saw one side of it; the
     /// other is given the same.
     pub fn build(&self, photo: &Photo, cup: &Cup) -> Extra {
@@ -67,6 +92,8 @@ impl Handle {
                     (j as f32 + 0.5) / (ROUND + 1) as f32,
                     (i as f32 + 0.5) / points as f32,
                 ],
+                // The side turned to the camera takes the photo itself.
+                seen: -sin.max(0.0),
             }
         };
         let mut corners = Vec::new();

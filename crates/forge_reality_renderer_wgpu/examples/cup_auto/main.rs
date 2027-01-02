@@ -34,7 +34,9 @@ fn main() -> anyhow::Result<()> {
     );
     let handle = found.handle.map(|handle| {
         println!("and its handle");
-        handle.build(&photo, &found.cup)
+        let built = handle.build(&photo, &found.cup);
+        handle.mark(&mut photo);
+        built
     });
     window::run(&photo, vec![found.cup], handle)
 }

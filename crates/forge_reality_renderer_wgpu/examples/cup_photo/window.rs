@@ -178,7 +178,7 @@ impl Study {
             label: Some("cup_photo"),
             source: wgpu::ShaderSource::Wgsl(include_str!("view.wgsl").into()),
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cup_photo"),
             layout: None,
@@ -216,7 +216,7 @@ impl Study {
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cup_photo"),
-            size: 64,
+            size: 80,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -240,6 +240,25 @@ impl Study {
             wgpu::util::TextureDataOrder::LayerMajor,
             &app.atlas,
         );
+        let taken = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: Some("cup_photo"),
+                size: wgpu::Extent3d {
+                    width: app.stand.size[0],
+                    height: app.stand.size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &app.photo,
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -262,6 +281,12 @@ impl Study {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        &taken.create_view(&Default::default()),
+                    ),
                 },
             ],
         });
@@ -321,6 +346,11 @@ impl Study {
         let matrix = screen(self.stand, self.yaw, self.pitch, self.zoom, window);
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&matrix));
+        let [wide, high] = self.stand.size.map(|side| side as f32);
+        let focal = focal(self.stand.size);
+        let lens = [focal / wide, focal / high, 0.0, 0.0];
+        self.queue
+            .write_buffer(&self.uniforms, 64, bytemuck::cast_slice(&lens));
         let shown = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.format),
             ..Default::default()
@@ -409,6 +439,7 @@ struct App {
     columns: usize,
     mesh: Vec<Vertex>,
     atlas: Vec<u8>,
+    photo: Vec<u8>,
     study: Option<Study>,
     failed: Option<anyhow::Error>,
 }
@@ -495,6 +526,7 @@ pub fn run(photo: &Photo, cups: Vec<Cup>, extra: Option<Extra>) -> anyhow::Resul
         columns,
         mesh,
         atlas,
+        photo: photo.rgba.clone(),
         study: None,
         failed: None,
     };

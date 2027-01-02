@@ -150,7 +150,7 @@ pub fn colour(photo: &Photo, [x, y]: [f32; 2]) -> Option<[u8; 4]> {
     let (left, top) = (x as usize, y as usize);
     let (fx, fy) = (x.fract(), y.fract());
     let nearest = (y.round() as usize) * width + x.round() as usize;
-    if photo.rgba[nearest * 4 + 3] < 128 {
+    if photo.rgba[nearest * 4 + 3] < 200 {
         return None;
     }
     let mut out = [255; 4];
@@ -210,7 +210,109 @@ fn borrow(
     None
 }
 
+/// Whether what was seen has next to no grain: one texel is much like the next.
+fn plain(seen: &[Option<[u8; 4]>]) -> bool {
+    let (mut sum, mut count) = (0_usize, 0_usize);
+    for pair in seen.windows(2) {
+        if let [Some(a), Some(b)] = pair {
+            sum += usize::from(a[1].abs_diff(b[1]));
+            count += 1;
+        }
+    }
+    sum < count * 2
+}
+
+/// Blurs the texels that were borrowed, round the cup and then along it, until
+/// no edges are left among them. What was seen stays as it was.
+fn soften(filled: &mut [Option<[u8; 4]>], seen: &[Option<[u8; 4]>]) {
+    const REACH: usize = 48;
+    for pass in 0..4 {
+        let round = pass % 2 == 0;
+        let place = |line: usize, i: usize| {
+            if round {
+                line * SIDE + i
+            } else {
+                i * SIDE + line
+            }
+        };
+        for line in 0..SIDE {
+            let before: Vec<[u8; 4]> = (0..SIDE)
+                .map(|i| filled[place(line, i)].unwrap_or([255; 4]))
+                .collect();
+            // Round the cup the ends meet; along it they do not.
+            let at = |i: isize| {
+                let i = if round {
+                    i.rem_euclid(SIDE as isize)
+                } else {
+                    i.clamp(0, SIDE as isize - 1)
+                };
+                before[i as usize]
+            };
+            let reach = REACH as isize;
+            let mut sum = [0_usize; 4];
+            for i in -reach..=reach {
+                let c = at(i);
+                sum = std::array::from_fn(|k| sum[k] + usize::from(c[k]));
+            }
+            for i in 0..SIDE {
+                if seen[place(line, i)].is_none() {
+                    filled[place(line, i)] = Some(sum.map(|v| (v / (2 * REACH + 1)) as u8));
+                }
+                let (gone, come) = (at(i as isize - reach), at(i as isize + reach + 1));
+                sum = std::array::from_fn(|k| sum[k] + usize::from(come[k]) - usize::from(gone[k]));
+            }
+        }
+    }
+}
+
+/// Keeps only the marked texels whose neighbours within `reach` are all marked.
+/// The columns meet round the cup; the rows do not.
+fn shrink(marked: &[bool], reach: usize) -> Vec<bool> {
+    let side = SIDE as isize;
+    let near = -(reach as isize)..=reach as isize;
+    let round: Vec<bool> = (0..SIDE * SIDE)
+        .map(|i| {
+            let (x, y) = ((i % SIDE) as isize, i / SIDE);
+            near.clone()
+                .all(|d| marked[y * SIDE + (x + d).rem_euclid(side) as usize])
+        })
+        .collect();
+    (0..SIDE * SIDE)
+        .map(|i| {
+            let (x, y) = (i % SIDE, (i / SIDE) as isize);
+            near.clone()
+                .all(|d| round[(y + d).clamp(0, side - 1) as usize * SIDE + x])
+        })
+        .collect()
+}
+
+/// How much of each texel's neighbourhood is marked, from 0 to 255.
+fn feather(marked: &[bool], reach: usize) -> Vec<u8> {
+    let side = SIDE as isize;
+    let near = -(reach as isize)..=reach as isize;
+    let count = 2 * reach + 1;
+    let round: Vec<usize> = (0..SIDE * SIDE)
+        .map(|i| {
+            let (x, y) = ((i % SIDE) as isize, i / SIDE);
+            near.clone()
+                .filter(|&d| marked[y * SIDE + (x + d).rem_euclid(side) as usize])
+                .count()
+        })
+        .collect();
+    (0..SIDE * SIDE)
+        .map(|i| {
+            let (x, y) = (i % SIDE, (i / SIDE) as isize);
+            let sum: usize = near
+                .clone()
+                .map(|d| round[(y + d).clamp(0, side - 1) as usize * SIDE + x])
+                .sum();
+            (sum * 255 / (count * count)) as u8
+        })
+        .collect()
+}
+
 /// Paints one surface of one cup: what the camera saw, and the rest borrowed.
+/// The alpha of each texel says how surely it was seen.
 fn surface(photo: &Photo, cups: &[Cup], which: usize, inner: bool) -> Vec<[u8; 4]> {
     let cup = &cups[which];
     let facing = if inner { -1.0 } else { 1.0 };
@@ -250,6 +352,17 @@ fn surface(photo: &Photo, cups: &[Cup], which: usize, inner: bool) -> Vec<[u8; 4
         })
         .collect();
 
+    // The fitted shape is a few pixels out here and there, so what is near an
+    // edge of what was seen is not trusted: inside least of all, where the
+    // bright rim is just the other side of the edge.
+    let marked: Vec<bool> = seen.iter().map(Option::is_some).collect();
+    let sure = shrink(&marked, if inner { 12 } else { 3 });
+    let seen: Vec<Option<[u8; 4]>> = seen
+        .into_iter()
+        .zip(&sure)
+        .map(|(c, &keep)| c.filter(|_| keep))
+        .collect();
+
     // First from higher or lower, which keeps the upright streaks.
     let mut filled = seen.clone();
     for column in 0..SIDE {
@@ -275,13 +388,25 @@ fn surface(photo: &Photo, cups: &[Cup], which: usize, inner: bool) -> Vec<[u8; 4
             }
         }
     }
+    // On a plain glazed thing the borrowed strips show as streaks, so there
+    // they are blurred away. A grained thing keeps them, as its grain.
+    if plain(&seen) {
+        soften(&mut filled, &seen);
+    }
     // What nothing reaches takes the middling colour of what was seen.
     let count = seen.iter().flatten().count().max(1);
     let middling = std::array::from_fn(|k| {
         let sum: usize = seen.iter().flatten().map(|c| usize::from(c[k])).sum();
         (sum / count) as u8
     });
-    filled.into_iter().map(|c| c.unwrap_or(middling)).collect()
+    filled
+        .into_iter()
+        .zip(feather(&sure, 8))
+        .map(|(c, sureness)| {
+            let [r, g, b, _] = c.unwrap_or(middling);
+            [r, g, b, sureness]
+        })
+        .collect()
 }
 
 /// The atlas of all the surfaces: the cups side by side, the outsides above
@@ -306,6 +431,11 @@ pub fn atlas(photo: &Photo, cups: &[Cup]) -> Vec<u8> {
 pub struct Vertex {
     pub position: V,
     pub uv: [f32; 2],
+    /// How far the photo itself is to be taken here, rather than the atlas:
+    /// 1 where the camera saw the surface, 0 where it did not, as far as the
+    /// atlas agrees; 2 takes the photo whatever the atlas says; below 0 is for
+    /// what stands in front of the cups, by as much as it is below.
+    pub seen: f32,
 }
 
 /// The triangles of both cups: outside, inside, the lip and the base.
@@ -324,11 +454,27 @@ pub fn mesh(cups: &[Cup]) -> Vec<Vertex> {
                 (f32::from(u8::from(inner)) + inside(along)) / 2.0,
             ]
         };
-        let corner = |i: usize, along: f32, inner: bool| Vertex {
-            position: cup
-                .point(angle(i), along, if inner { THICK } else { 0.0 })
-                .0,
-            uv: uv(i, along, inner),
+        // Whether another cup is in front of a place.
+        let behind = |place: V| {
+            cups.iter()
+                .enumerate()
+                .any(|(other, c)| other != which && c.hides(place))
+        };
+        let corner = |i: usize, along: f32, inner: bool| {
+            let inset = if inner { THICK } else { 0.0 };
+            let (position, out) = cup.point(angle(i), along, inset);
+            let facing = if inner { -1.0 } else { 1.0 };
+            let toward = facing * -dot(out, unit(position));
+            let hidden = cup.hides(position) || behind(position);
+            Vertex {
+                position,
+                uv: uv(i, along, inner),
+                seen: if hidden {
+                    0.0
+                } else {
+                    (toward / 0.06).clamp(0.0, 1.0)
+                },
+            }
         };
         let mut quad = |[a, b, c, d]: [Vertex; 4]| out.extend([a, b, c, a, c, d]);
         for i in 0..AROUND {
@@ -344,9 +490,15 @@ pub fn mesh(cups: &[Cup]) -> Vec<Vertex> {
                 }
             }
             // The lip takes the colour of the top of the outside.
-            let lip = |i: usize, inset: f32| Vertex {
-                position: cup.point(angle(i), 0.0, inset).0,
-                uv: uv(i, 0.004, false),
+            let lip = |i: usize, inset: f32| {
+                let position = cup.point(angle(i), 0.0, inset).0;
+                Vertex {
+                    position,
+                    uv: uv(i, 0.004, false),
+                    // The camera looks down on the whole of the lip, so it
+                    // is taken from the photo however the walls under it are.
+                    seen: if behind(position) { 0.0 } else { 2.0 },
+                }
             };
             quad([
                 lip(i, 0.0),
@@ -368,6 +520,7 @@ pub fn mesh(cups: &[Cup]) -> Vec<Vertex> {
             Vertex {
                 position: at,
                 uv: [(which as f32 + column) / cups.len() as f32, row / 2.0],
+                seen: 0.0,
             }
         };
         for i in 0..AROUND {
