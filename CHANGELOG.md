@@ -22,7 +22,7 @@ on its side, to look round in 3D.
 `--example cup_photo -- <cups.png>` paints one particular photo of such cups,
 kept outside the repository, onto 3D shapes to look round.
 `--example cup_auto -- <cup.png or .jpg>` does it for a photo of any one upright
-tapered cup on white, finding the cup by itself, and a mug's handle. Turned, a plain cup is painted from the shades read off the photo, so that the unseen sides are whole.
+tapered cup on white, finding the cup by itself, and a mug's handle. Turned, a plain cup is painted from the shades read off the photo, so that the unseen sides are whole. `cup_auto --write` saves a plain cup as numbers, which the new `mug` example draws with refinements of its own: a rounded foot and lip, and shine.
 
 ### A fuller cottage kitchen
 

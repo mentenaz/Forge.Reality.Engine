@@ -49,6 +49,18 @@ fn shade(normal: vec4<f32>) -> vec3<f32> {
     return mix(here, next, step - f32(low));
 }
 
+// How much of a glaze's reflection is seen: a lamp up and to the left, and two
+// upright windows, as round things show them.
+fn gloss(normal: vec4<f32>) -> f32 {
+    let facing = normalize(look.turned * normal.xyz);
+    let lamp = pow(max(dot(facing, normalize(vec3<f32>(-0.45, 0.4, 0.8))), 0.0), 90.0);
+    let left = 1.0 - smoothstep(0.03, 0.09, abs(facing.x + 0.62));
+    let right = 1.0 - smoothstep(0.01, 0.05, abs(facing.x - 0.48));
+    // A wall facing up or down shows no window.
+    let upright = 1.0 - smoothstep(0.5, 0.85, abs(facing.y));
+    return clamp(lamp + (left * 0.7 + right * 0.5) * upright, 0.0, 1.0);
+}
+
 @fragment
 fn corner_fragment(corner: Corner) -> @location(0) vec4<f32> {
     let painted = textureSample(atlas, smooth_sampler, corner.uv);
@@ -65,5 +77,6 @@ fn corner_fragment(corner: Corner) -> @location(0) vec4<f32> {
     let photographed = mix(painted.rgb, direct.rgb, share);
     // Turned from the photo's view, a plain thing is painted from its
     // material, the seen and unseen alike, so that no seam shows between them.
-    return vec4<f32>(mix(photographed, shade(corner.normal), look.lens.z), 1.0);
+    let shaded = mix(shade(corner.normal), vec3<f32>(1.0), gloss(corner.normal) * look.lens.w);
+    return vec4<f32>(mix(photographed, shaded, look.lens.z), 1.0);
 }

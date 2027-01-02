@@ -51,10 +51,10 @@ pub fn photo(path: &str) -> anyhow::Result<Photo> {
 /// What turning goes round: a place in the middle of the cups, and the upright
 /// of the first.
 #[derive(Clone, Copy)]
-struct Stand {
-    pivot: [f32; 3],
-    upright: [f32; 3],
-    size: [u32; 2],
+pub struct Stand {
+    pub pivot: [f32; 3],
+    pub upright: [f32; 3],
+    pub size: [u32; 2],
 }
 
 /// A turn by `angle` about a unit `axis` through nothing, as three rows.
@@ -121,6 +121,8 @@ fn screen(
 struct Study {
     stand: Stand,
     material: Option<Material>,
+    painted: bool,
+    shine: f32,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -167,12 +169,12 @@ fn targets(
 
 impl Study {
     fn new(event_loop: &ActiveEventLoop, app: &App) -> anyhow::Result<Self> {
-        let [wide, high] = app.stand.size.map(|side| side as f32);
+        let [wide, high] = app.scene.stand.size.map(|side| side as f32);
         let fit = (1200.0 / wide).min(880.0 / high).min(1.0);
         let window = Arc::new(
             event_loop.create_window(
                 Window::default_attributes()
-                    .with_title("Cups from a photo - drag to turn, R to go back")
+                    .with_title(app.scene.title)
                     .with_inner_size(PhysicalSize::new((wide * fit) as u32, (high * fit) as u32)),
             )?,
         );
@@ -241,7 +243,7 @@ impl Study {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (across, down) = ((SIDE * app.columns) as u32, 2 * SIDE as u32);
+        let (across, down) = ((SIDE * app.scene.columns) as u32, 2 * SIDE as u32);
         let painted = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
@@ -259,15 +261,15 @@ impl Study {
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &app.atlas,
+            &app.scene.atlas,
         );
         let taken = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
                 label: Some("cup_photo"),
                 size: wgpu::Extent3d {
-                    width: app.stand.size[0],
-                    height: app.stand.size[1],
+                    width: app.scene.stand.size[0],
+                    height: app.scene.stand.size[1],
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -278,7 +280,7 @@ impl Study {
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &app.photo,
+            &app.scene.photo,
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -311,7 +313,7 @@ impl Study {
                 },
             ],
         });
-        let mesh = &app.mesh;
+        let mesh = &app.scene.mesh;
         let corners = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cup_photo"),
             contents: bytemuck::cast_slice(mesh),
@@ -319,8 +321,10 @@ impl Study {
         });
         let targets = targets(&device, format, [configuration.width, configuration.height]);
         Ok(Self {
-            stand: app.stand,
-            material: app.material,
+            stand: app.scene.stand,
+            material: app.scene.material,
+            painted: app.scene.painted,
+            shine: app.scene.shine,
             window,
             surface,
             device,
@@ -374,10 +378,14 @@ impl Study {
         let angle = ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos();
         let away = ((angle - 0.04) / 0.45).clamp(0.0, 1.0);
         let away = away * away * (3.0 - 2.0 * away);
-        let away = if self.material.is_some() { away } else { 0.0 };
+        let away = match (self.material, self.painted) {
+            (None, _) => 0.0,
+            (Some(_), true) => 1.0,
+            (Some(_), false) => away,
+        };
         let look = Look {
             screen: matrix,
-            lens: [focal / wide, focal / high, away, 0.0],
+            lens: [focal / wide, focal / high, away, self.shine],
             turned: std::array::from_fn(|column| {
                 [turned[0][column], turned[1][column], turned[2][column], 0.0]
             }),
@@ -468,13 +476,25 @@ impl Study {
     }
 }
 
+/// What a window shows.
+pub struct Scene {
+    pub title: &'static str,
+    pub stand: Stand,
+    pub material: Option<Material>,
+    /// How many `SIDE` wide columns the atlas has.
+    pub columns: usize,
+    pub mesh: Vec<Vertex>,
+    pub atlas: Vec<u8>,
+    /// The photo's pixels, `stand.size` of them.
+    pub photo: Vec<u8>,
+    /// Painted from the material even from the front, as there is no photo.
+    pub painted: bool,
+    /// How strong the gloss added to the material is.
+    pub shine: f32,
+}
+
 struct App {
-    stand: Stand,
-    material: Option<Material>,
-    columns: usize,
-    mesh: Vec<Vertex>,
-    atlas: Vec<u8>,
-    photo: Vec<u8>,
+    scene: Scene,
     study: Option<Study>,
     failed: Option<anyhow::Error>,
 }
@@ -554,15 +574,25 @@ pub fn run(photo: &Photo, cups: Vec<Cup>, extra: Option<Extra>) -> anyhow::Resul
         }));
         columns += 1;
     }
-    let event_loop = EventLoop::new()?;
-    event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App {
+    show(Scene {
+        title: "Cups from a photo - drag to turn, R to go back",
         stand,
         material,
         columns,
         mesh,
         atlas,
         photo: photo.rgba.clone(),
+        painted: false,
+        shine: 0.0,
+    })
+}
+
+/// Shows a scene until the window is closed.
+pub fn show(scene: Scene) -> anyhow::Result<()> {
+    let event_loop = EventLoop::new()?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut app = App {
+        scene,
         study: None,
         failed: None,
     };

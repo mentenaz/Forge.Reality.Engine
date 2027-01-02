@@ -9,7 +9,11 @@
 //! back, Esc to close. A mug's handle is found if it is seen from the side. A
 //! second cup, a dark shadow or a background that is not white will stop it,
 //! and it says so.
+//!
+//! With `--write <file>` after the photo, a plain cup is written out as a draft
+//! for the `mug` example instead of being shown.
 
+mod draft;
 mod fit;
 mod handle;
 #[allow(dead_code)]
@@ -21,10 +25,16 @@ mod window;
 use anyhow::Context as _;
 
 fn main() -> anyhow::Result<()> {
-    let path = std::env::args()
-        .nth(1)
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let path = arguments
+        .first()
         .context("give the photo: -- <cup.png or .jpg>")?;
-    let mut photo = window::photo(&path)?;
+    let write = match arguments.get(1).map(String::as_str) {
+        None => None,
+        Some("--write") => Some(arguments.get(2).context("--write wants a file")?),
+        Some(other) => anyhow::bail!("{other} is not understood"),
+    };
+    let mut photo = window::photo(path)?;
     let found = fit::find(&mut photo)?;
     println!(
         "found a cup: base {:.2} and length {:.2} of its mouth's width, outline off by {:.1} pixels",
@@ -32,11 +42,22 @@ fn main() -> anyhow::Result<()> {
         found.cup.long / (2.0 * found.cup.wide),
         found.off
     );
+    let mut line = Vec::new();
     let handle = found.handle.map(|handle| {
         println!("and its handle");
+        line = handle.in_cup(&photo, &found.cup);
         let built = handle.build(&photo, &found.cup);
         handle.mark(&mut photo);
         built
     });
-    window::run(&photo, vec![found.cup], handle)
+    let Some(file) = write else {
+        return window::run(&photo, vec![found.cup], handle);
+    };
+    let material = projection::atlas(&photo, std::slice::from_ref(&found.cup))
+        .1
+        .context("only a plain thing, with no grain or print, can be written as a draft")?;
+    std::fs::write(file, draft::text(photo.size, &found.cup, &line, &material))
+        .with_context(|| format!("cannot write {file}"))?;
+    println!("wrote {file}");
+    Ok(())
 }

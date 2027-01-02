@@ -69,18 +69,16 @@ impl Handle {
         }
     }
 
-    /// The handle's triangles and colours. The camera saw one side of it; the
-    /// other is given the same.
-    pub fn build(&self, photo: &Photo, cup: &Cup) -> Extra {
+    /// Where each point of the line is, with the bar's radius there, and the
+    /// way out of the plane they lie in.
+    fn placed(&self, photo: &Photo, cup: &Cup) -> (Vec<(V, f32)>, V) {
         let focal = focal(photo.size);
         // The plane holding the cup's axis and the way across the picture.
         let [_, ay, az] = cup.axis;
         let long = az.hypot(ay).max(1.0e-6);
         let normal = [0.0, az / long, -ay / long];
         let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        let points = self.line.len();
-        // Where each point of the line is, and the bar's radius there.
-        let placed: Vec<(V, f32)> = (0..points)
+        let placed = (0..self.line.len())
             .map(|i| {
                 let [u, v] = self.line[i];
                 let ray = [
@@ -92,6 +90,31 @@ impl Handle {
                 (ray.map(|r| r * far), self.half[i] * far / focal)
             })
             .collect();
+        (placed, normal)
+    }
+
+    /// The line as the cup has it: how far out from the axis (to the right, or
+    /// to the left if below 0), how far down from the mouth, and the radius.
+    pub fn in_cup(&self, photo: &Photo, cup: &Cup) -> Vec<[f32; 3]> {
+        self.placed(photo, cup)
+            .0
+            .into_iter()
+            .map(|(at, radius)| {
+                let from: V = std::array::from_fn(|k| at[k] - cup.mouth[k]);
+                let down: f32 = (0..3).map(|k| from[k] * cup.axis[k]).sum();
+                let out: V = std::array::from_fn(|k| from[k] - down * cup.axis[k]);
+                let far = out[0].hypot(out[1]).hypot(out[2]);
+                [far.copysign(out[0]), down, radius]
+            })
+            .collect()
+    }
+
+    /// The handle's triangles and colours. The camera saw one side of it; the
+    /// other is given the same.
+    pub fn build(&self, photo: &Photo, cup: &Cup) -> Extra {
+        let (placed, normal) = self.placed(photo, cup);
+        let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let points = self.line.len();
         let corner = |i: usize, j: usize| {
             let (sin, cos) = (j as f32 / ROUND as f32 * TAU).sin_cos();
             let (at, radius) = placed[i];
